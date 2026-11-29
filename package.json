@@ -21,17 +21,17 @@
     "icons": "node scripts/gen-icons.js"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.83",
-    "@ai-sdk/google": "^4.0.100",
-    "@ai-sdk/openai": "^4.0.97",
+    "@ai-sdk/anthropic": "^4.0.110",
+    "@ai-sdk/google": "^4.0.128",
+    "@ai-sdk/openai": "^4.0.125",
     "agent-do": "^0.7.0",
-    "ai": "^7.0.145",
+    "ai": "^7.0.183",
     "sharp": "^0.35.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/chrome": "^0.3.5",
+    "@types/chrome": "^0.3.8",
     "esbuild": "^0.28.2",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   }
 }
