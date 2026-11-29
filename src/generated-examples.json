@@ -107,20 +107,33 @@
     "id": "example-clipboard-phrase-via-command",
     "slug": "clipboard-phrase-via-command",
     "name": "Clipboard Phrase via Command",
-    "description": "Keyboard-shortcut-driven phrase library. Press the configured shortcut; get a menu of canned phrases and copy the chosen one to the clipboard.",
+    "description": "Keyboard-shortcut-driven phrase library that copies canned phrases to your clipboard.",
     "prompt": "# Clipboard Phrase via Command\n\nKeyboard-shortcut-driven phrase library. Press the configured shortcut; get a menu of canned phrases and copy the chosen one to the clipboard.\n\nBecause commands in MV3 can only fire one-shot events (no interactive menu), this prompt uses multiple named commands — one per phrase family. The user invokes each with its own shortcut.\n\n## Commands (declared in manifest)\n\n```\n\"commands\": {\n  \"insert-signature\":   { \"description\": \"Copy email signature to clipboard\",       \"suggested_key\": { \"default\": \"Ctrl+Shift+Period\" } },\n  \"insert-thanks\":      { \"description\": \"Copy polite thanks to clipboard\" },\n  \"insert-scheduling\":  { \"description\": \"Copy scheduling blurb to clipboard\" }\n}\n```\n\n## Phrases\n\nMaintain in `chrome.storage.local` under key `phrases`:\n\n```json\n{\n  \"insert-signature\":   \"Cheers,\\nPaul\\n— https://paul.kinlan.me\",\n  \"insert-thanks\":      \"Thanks — appreciate the details. I'll get back to you shortly.\",\n  \"insert-scheduling\":  \"Happy to chat — my calendar: https://cal.com/paulkinlan\"\n}\n```\n\nDefault values populate on first run if the key is missing.\n\n## On `commands.onCommand` events\n\n1. The event payload has `command` (the command name).\n2. Look up the phrase in `phrases[command]`.\n3. `clipboard_write` the phrase (via offscreen document).\n4. `notification_show` briefly: \"Phrase copied: <first 40 chars>\".\n\n## Constraints\n- Never log phrases anywhere. They may contain personal info.\n- If the phrase for a command is missing, notify \"No phrase configured for <command>\".\n\n## Required permissions\n`notifications`, `clipboardWrite`, `offscreen`.\n\n(Commands are declared in manifest's top-level `commands` block, not in `permissions`.)\n",
     "permissions": [
       "storage",
       "alarms",
+      "offscreen",
+      "sidePanel",
       "notifications",
-      "clipboardWrite",
-      "offscreen"
+      "clipboardWrite"
     ],
     "optional_permissions": [],
-    "host_permissions": [
-      "<all_urls>"
-    ],
-    "alarmMinutes": 30
+    "host_permissions": [],
+    "alarmMinutes": 30,
+    "commands": {
+      "insert-signature": {
+        "description": "Copy email signature to clipboard",
+        "suggested_key": {
+          "default": "Ctrl+Shift+Period"
+        }
+      },
+      "insert-thanks": {
+        "description": "Copy polite thanks to clipboard"
+      },
+      "insert-scheduling": {
+        "description": "Copy scheduling blurb to clipboard"
+      }
+    }
   },
   {
     "id": "example-context-menu-save-quote",
@@ -251,10 +264,7 @@
       "sidePanel"
     ],
     "optional_permissions": [
-      "fontSettings",
-      "proxy",
       "tts",
-      "declarativeNetRequest",
       "bookmarks",
       "contextMenus",
       "downloads",
@@ -263,7 +273,6 @@
       "webNavigation",
       "cookies",
       "browsingData",
-      "contentSettings",
       "system.cpu",
       "system.memory",
       "system.storage",
@@ -272,13 +281,9 @@
       "readingList",
       "pageCapture",
       "management",
-      "privacy",
       "power",
       "search",
-      "webRequest",
-      "userScripts",
-      "clipboardWrite",
-      "nativeMessaging"
+      "clipboardWrite"
     ],
     "host_permissions": [
       "<all_urls>",
@@ -309,6 +314,7 @@
       "showSidePanelStatusBar": true,
       "showActivityDrawer": true,
       "showRecentRuns": true,
+      "autoRunOnSidePanelOpen": true,
       "showOnboardingBanner": true,
       "showProviderSelector": true,
       "showApiKeyInput": true,
@@ -346,10 +352,7 @@
       "sidePanel"
     ],
     "optional_permissions": [
-      "fontSettings",
-      "proxy",
       "tts",
-      "declarativeNetRequest",
       "bookmarks",
       "contextMenus",
       "downloads",
@@ -358,7 +361,6 @@
       "webNavigation",
       "cookies",
       "browsingData",
-      "contentSettings",
       "system.cpu",
       "system.memory",
       "system.storage",
@@ -367,13 +369,9 @@
       "readingList",
       "pageCapture",
       "management",
-      "privacy",
       "power",
       "search",
-      "webRequest",
-      "userScripts",
       "clipboardWrite",
-      "nativeMessaging",
       "tabGroups",
       "scripting",
       "activeTab",
@@ -472,11 +470,13 @@
     "id": "example-omnibox-ask",
     "slug": "omnibox-ask",
     "name": "Omnibox Ask",
-    "description": "Type `ask` in the Chrome address bar, press space, type a question, press Enter. Get the answer as a desktop notification. No new tabs, no page loads — just the answer.",
+    "description": "Type 'ask <question>' in the Chrome address bar to get a quick desktop notification answer.",
     "prompt": "# Omnibox Ask\n\nType `ask` in the Chrome address bar, press space, type a question, press Enter. Get the answer as a desktop notification. No new tabs, no page loads — just the answer.\n\nThis example relies on the manifest declaring an `omnibox` block with a keyword:\n\n```json\n\"omnibox\": { \"keyword\": \"ask\" }\n```\n\n## On `omnibox.onInputEntered` events\n\n1. Extract `text` (the user's question) from the event payload.\n2. Answer it directly from your own knowledge — no tools needed, unless the question needs a tool to answer (e.g. \"how many tabs do I have?\" calls `tab_list`).\n3. `notification_show`:\n   - `title`: the question (truncated to 60 chars)\n   - `message`: your answer (plain text, no markdown, ≤ 300 chars)\n\n## Tool-backed questions\n\nIf the question obviously needs local browser data:\n- \"how many tabs?\" → `tab_list`, count\n- \"how many bookmarks?\" → `bookmark_list`, count\n- \"any downloads today?\" → `download_list`\n- \"last thing I read\" → `reading_list_query`, most recent\n\nFor anything else, answer from your knowledge and keep it short.\n\n## Constraints\n- One notification per question.\n- No long-form answers. If the question needs an essay, notify \"Too complex for a notification — try asking in a chat interface\" and stop.\n- Never open tabs, never navigate. The interaction is address bar in, notification out.\n\n## Required permissions\n`notifications`, plus whatever the tool-backed questions need (`tabs`, `bookmarks`, `downloads`, `readingList` are good defaults).\n\n(The `omnibox` block in the manifest is not a permission — it's its own block.)\n",
     "permissions": [
       "storage",
       "alarms",
+      "offscreen",
+      "sidePanel",
       "notifications",
       "tabs",
       "bookmarks",
@@ -484,10 +484,11 @@
       "readingList"
     ],
     "optional_permissions": [],
-    "host_permissions": [
-      "<all_urls>"
-    ],
-    "alarmMinutes": 30
+    "host_permissions": [],
+    "alarmMinutes": 30,
+    "omnibox": {
+      "keyword": "ask"
+    }
   },
   {
     "id": "example-page-sentiment-log",
@@ -606,10 +607,7 @@
       "history"
     ],
     "optional_permissions": [
-      "fontSettings",
-      "proxy",
       "tts",
-      "declarativeNetRequest",
       "bookmarks",
       "contextMenus",
       "downloads",
@@ -617,7 +615,6 @@
       "webNavigation",
       "cookies",
       "browsingData",
-      "contentSettings",
       "system.cpu",
       "system.memory",
       "system.storage",
@@ -626,13 +623,9 @@
       "readingList",
       "pageCapture",
       "management",
-      "privacy",
       "power",
       "search",
-      "webRequest",
-      "userScripts",
-      "clipboardWrite",
-      "nativeMessaging"
+      "clipboardWrite"
     ],
     "host_permissions": [
       "<all_urls>",
@@ -641,6 +634,46 @@
       "https://api.openai.com/*"
     ],
     "alarmMinutes": 15,
+    "agentSettings": [
+      {
+        "id": "preferExistingGroups",
+        "label": "Fit into existing groups first",
+        "hint": "Match newly opened ungrouped tabs into relevant existing tab groups before creating any new group.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "sortMode",
+        "label": "Sorting Scope",
+        "hint": "Only sort ungrouped tabs (never pull tabs out of existing groups) or re-evaluate all tabs across groups.",
+        "type": "select",
+        "default": "ungrouped_only",
+        "options": [
+          {
+            "label": "Only ungrouped tabs (keep existing groups)",
+            "value": "ungrouped_only"
+          },
+          {
+            "label": "Re-evaluate all tabs (full reshuffle)",
+            "value": "status_quo"
+          }
+        ]
+      },
+      {
+        "id": "usePageContent",
+        "label": "Use page content (tab_read)",
+        "hint": "Inspect page body text for ambiguous tabs (slower). Off by default for instant single-step sorting.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "id": "waitForIdle",
+        "label": "Wait for browser idle",
+        "hint": "Only run automatic scheduled sorting when the browser is idle so active work isn't interrupted.",
+        "type": "boolean",
+        "default": false
+      }
+    ],
     "uiConfig": {
       "showAgentUI": false,
       "showStudio": false,

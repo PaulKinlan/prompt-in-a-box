@@ -35,6 +35,15 @@ export interface IconBrief {
   aiImageDataUrl?: string;
 }
 
+export interface ManifestCommandSpec {
+  suggested_key?: Record<string, string>;
+  description?: string;
+}
+
+export interface ManifestOmniboxSpec {
+  keyword: string;
+}
+
 export interface ExtensionProjectData {
   id: string;
   name: string;
@@ -47,6 +56,8 @@ export interface ExtensionProjectData {
   optional_permissions: string[];
   host_permissions?: string[];
   optional_host_permissions?: string[];
+  commands?: Record<string, ManifestCommandSpec>;
+  omnibox?: ManifestOmniboxSpec;
   agentSettings?: any[];
   iconBrief?: IconBrief;
   uiConfig?: Record<string, boolean>;
@@ -432,6 +443,115 @@ export interface CompiledExtensionResult {
   config: Record<string, unknown>;
 }
 
+export function buildCompiledManifest(
+  project: ExtensionProjectData,
+  effectiveVersion: string,
+): Record<string, unknown> {
+  const corePerms = new Set(['storage', 'alarms', 'offscreen', 'sidePanel']);
+  for (const p of project.permissions || []) {
+    const cap = CAPABILITIES.find((c) => c.id === p);
+    if (cap) {
+      for (const cp of cap.permissions) corePerms.add(cp);
+    } else {
+      corePerms.add(p);
+    }
+  }
+
+  const optPerms = new Set<string>();
+  for (const cap of CAPABILITIES) {
+    for (const cp of cap.permissions) {
+      if (!corePerms.has(cp)) optPerms.add(cp);
+    }
+  }
+  for (const p of project.optional_permissions || []) {
+    const cap = CAPABILITIES.find((c) => c.id === p);
+    if (cap) {
+      for (const cp of cap.permissions) {
+        if (!corePerms.has(cp)) optPerms.add(cp);
+      }
+    } else if (!corePerms.has(p)) {
+      optPerms.add(p);
+    }
+  }
+
+  const manifestData: Record<string, unknown> = {
+    manifest_version: 3,
+    name: project.name,
+    version: effectiveVersion,
+    description: project.description || `Standalone ${project.name} extension powered by Prompt in a Box.`,
+    icons: {
+      '16': 'icon-16.png',
+      '32': 'icon-32.png',
+      '48': 'icon-48.png',
+      '128': 'icon-128.png',
+      '512': 'icon-512.png',
+    },
+    action: {
+      default_title: project.name,
+      default_popup: 'dist/popup.html',
+      default_icon: {
+        '16': 'icon-16.png',
+        '32': 'icon-32.png',
+        '48': 'icon-48.png',
+        '128': 'icon-128.png',
+        '512': 'icon-512.png',
+      },
+    },
+    background: {
+      service_worker: 'dist/background.js',
+      type: 'module',
+    },
+    options_ui: {
+      page: 'dist/options.html',
+      open_in_tab: true,
+    },
+    side_panel: {
+      default_path: 'dist/sidepanel.html',
+    },
+    sandbox: {
+      pages: ['dist/sandbox.html'],
+    },
+    content_security_policy: {
+      extension_pages:
+        "script-src 'self'; object-src 'none'; frame-src 'self' about: blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com;",
+      sandbox:
+        "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:;",
+    },
+    permissions: Array.from(corePerms),
+    optional_permissions: Array.from(optPerms),
+  };
+
+  if (project.commands && Object.keys(project.commands).length > 0) {
+    manifestData.commands = project.commands;
+  }
+
+  if (project.omnibox && project.omnibox.keyword) {
+    manifestData.omnibox = project.omnibox;
+  }
+
+  const baseHostPerms = [
+    'https://generativelanguage.googleapis.com/*',
+    'https://api.openai.com/*',
+    'https://api.anthropic.com/*',
+  ];
+  const requestedHosts =
+    project.host_permissions !== undefined ? project.host_permissions : ['<all_urls>'];
+  const mergedHostPerms = new Set([...requestedHosts, ...baseHostPerms]);
+  manifestData.host_permissions = Array.from(mergedHostPerms);
+
+  if (project.optional_host_permissions && project.optional_host_permissions.length > 0) {
+    const optHostSet = new Set(project.optional_host_permissions);
+    for (const reqHp of mergedHostPerms) {
+      optHostSet.delete(reqHp);
+    }
+    if (optHostSet.size > 0) {
+      manifestData.optional_host_permissions = Array.from(optHostSet);
+    }
+  }
+
+  return manifestData;
+}
+
 export async function compileExtensionProject(
   project: ExtensionProjectData,
   options: { forceBump?: boolean } = {}
@@ -565,6 +685,8 @@ export async function compileExtensionProject(
     optional_permissions: project.optional_permissions,
     host_permissions: project.host_permissions,
     optional_host_permissions: project.optional_host_permissions,
+    commands: project.commands,
+    omnibox: project.omnibox,
     alarmMinutes: project.alarmMinutes,
     iconBrief: project.iconBrief,
   });
@@ -578,119 +700,11 @@ export async function compileExtensionProject(
   baseConfig.version = effectiveVersion;
   baseConfig.pack_hash = contentHash;
 
-  // 4. Build manifest.json (pure standard MV3 manifest without non-standard prompt_in_a_box)
-  // Permissions selected in Studio go into `permissions` so they are enabled out-of-the-box
-  // on install and appear checked in Settings. Remaining capabilities go into `optional_permissions`
-  // so users can still toggle extra capabilities at runtime in Settings.
-  const corePerms = new Set(['storage', 'alarms', 'offscreen', 'sidePanel']);
-  for (const p of project.permissions || []) {
-    const cap = CAPABILITIES.find((c) => c.id === p);
-    if (cap) {
-      for (const cp of cap.permissions) corePerms.add(cp);
-    } else {
-      corePerms.add(p);
-    }
-  }
-
-  const optPerms = new Set<string>();
-  for (const cap of CAPABILITIES) {
-    for (const cp of cap.permissions) {
-      if (!corePerms.has(cp)) optPerms.add(cp);
-    }
-  }
-  for (const p of project.optional_permissions || []) {
-    const cap = CAPABILITIES.find((c) => c.id === p);
-    if (cap) {
-      for (const cp of cap.permissions) {
-        if (!corePerms.has(cp)) optPerms.add(cp);
-      }
-    } else if (!corePerms.has(p)) {
-      optPerms.add(p);
-    }
-  }
-
-  const manifestData: Record<string, unknown> = {
-    manifest_version: 3,
-    name: project.name,
-    version: effectiveVersion,
-    description: project.description || `Standalone ${project.name} extension powered by Prompt in a Box.`,
-    icons: {
-      '16': 'icon-16.png',
-      '32': 'icon-32.png',
-      '48': 'icon-48.png',
-      '128': 'icon-128.png',
-      '512': 'icon-512.png',
-    },
-    action: {
-      default_title: project.name,
-      default_popup: 'dist/popup.html',
-      default_icon: {
-        '16': 'icon-16.png',
-        '32': 'icon-32.png',
-        '48': 'icon-48.png',
-        '128': 'icon-128.png',
-        '512': 'icon-512.png',
-      },
-    },
-    background: {
-      service_worker: 'dist/background.js',
-      type: 'module',
-    },
-    options_ui: {
-      page: 'dist/options.html',
-      open_in_tab: true,
-    },
-    side_panel: {
-      default_path: 'dist/sidepanel.html',
-    },
-    sandbox: {
-      pages: ['dist/sandbox.html'],
-    },
-    content_security_policy: {
-      extension_pages:
-        "script-src 'self'; object-src 'none'; frame-src 'self' about: blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com;",
-      sandbox:
-        "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:;",
-    },
-    permissions: Array.from(corePerms),
-    optional_permissions: Array.from(optPerms),
-    web_accessible_resources: [
-      {
-        resources: [
-          'config.json',
-          'prompt.md',
-          'icon.png',
-          'icon-16.png',
-          'icon-32.png',
-          'icon-48.png',
-          'icon-128.png',
-          'icon-512.png',
-        ],
-        matches: ['<all_urls>'],
-      },
-    ],
-  };
-
-  const baseHostPerms = [
-    'https://generativelanguage.googleapis.com/*',
-    'https://api.openai.com/*',
-    'https://api.anthropic.com/*',
-  ];
-  const mergedHostPerms = new Set(baseHostPerms);
-  for (const hp of project.host_permissions || ['<all_urls>']) {
-    mergedHostPerms.add(hp);
-  }
-  manifestData.host_permissions = Array.from(mergedHostPerms);
-
-  if (project.optional_host_permissions && project.optional_host_permissions.length > 0) {
-    const optHostSet = new Set(project.optional_host_permissions);
-    for (const reqHp of mergedHostPerms) {
-      optHostSet.delete(reqHp);
-    }
-    if (optHostSet.size > 0) {
-      manifestData.optional_host_permissions = Array.from(optHostSet);
-    }
-  }
+  // 4. Build manifest.json (pure standard MV3 manifest without non-standard prompt_in_a_box
+  //    or unnecessary web_accessible_resources exposure)
+  const manifestData = buildCompiledManifest(project, effectiveVersion);
+  const corePerms = manifestData.permissions as string[];
+  const optPerms = manifestData.optional_permissions as string[];
 
   // 5. Build prompt.md
   files.set('prompt.md', new TextEncoder().encode(project.prompt));

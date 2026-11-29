@@ -88,6 +88,7 @@
     "showSidePanelStatusBar": true,
     "showActivityDrawer": true,
     "showRecentRuns": true,
+    "autoRunOnSidePanelOpen": true,
     "showOnboardingBanner": true,
     "showProviderSelector": true,
     "showApiKeyInput": true,

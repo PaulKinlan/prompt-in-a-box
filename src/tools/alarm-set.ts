@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { getConfig } from '../config';
+import { SYSTEM_ALARM_NAME } from '../scheduling';
 
 export const alarmSet = tool({
   description:
@@ -11,8 +12,8 @@ export const alarmSet = tool({
     periodMinutes: z.number().positive().optional(),
   }),
   execute: async ({ name, delayMinutes, periodMinutes }) => {
-    if (name === 'prompt-in-a-box-tick') {
-      return { ok: false, error: "Cannot modify or overwrite system schedule alarm 'prompt-in-a-box-tick'." };
+    if (name === SYSTEM_ALARM_NAME) {
+      return { ok: false, error: `Cannot modify or overwrite system schedule alarm '${SYSTEM_ALARM_NAME}'.` };
     }
     const cfg = await getConfig();
     if (cfg.alarmMinutes <= 0) {

@@ -12,9 +12,9 @@
  * Default workspace is built under dist/ and zipped into prompt-in-a-box.zip.
  */
 import { execSync } from 'node:child_process';
-import { existsSync, rmSync, statSync, mkdirSync, cpSync, readdirSync } from 'node:fs';
+import { existsSync, rmSync, statSync, mkdirSync, cpSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { syncVersionOnPack } from './version.js';
+import { syncVersionOnPack, computeExtensionContentHash } from './version.js';
 
 const repoRoot = resolve(new URL('..', import.meta.url).pathname);
 process.chdir(repoRoot);
@@ -68,17 +68,23 @@ if (exampleName) {
     }
   }
 
-  // 1b. Check content hash and sync/bump version if contents changed
-  const versionInfo = syncVersionOnPack(exampleName, {
-    forceBump: args.includes('--force-bump'),
-    noBump: args.includes('--no-bump'),
-    releaseType: args.includes('--minor') ? 'minor' : args.includes('--major') ? 'major' : 'patch',
-  });
-
   const exampleDir = join('examples', exampleName);
+  const builtExampleDir = join('dist', 'examples', exampleName);
+  const absoluteExampleDir = resolve(exampleDir);
+  const absoluteBuiltDir = resolve(builtExampleDir);
+
+  // 1b. Read version and content hash from the built standalone output (never mutating source partial manifests)
+  const builtManifestPath = join(absoluteBuiltDir, 'manifest.json');
+  const builtManifest = existsSync(builtManifestPath)
+    ? JSON.parse(readFileSync(builtManifestPath, 'utf8'))
+    : {};
+  const versionInfo = {
+    version: builtManifest.version || '0.1.0',
+    hash: computeExtensionContentHash(absoluteBuiltDir),
+  };
+
   const versionedZipName = `${exampleName}-${versionInfo.version}.zip`;
   const canonicalZipName = `${exampleName}.zip`;
-  const absoluteExampleDir = resolve(exampleDir);
   const absoluteVersionedZipPath = join(absoluteExampleDir, versionedZipName);
   const absoluteCanonicalZipPath = join(absoluteExampleDir, canonicalZipName);
 
@@ -91,7 +97,7 @@ if (exampleName) {
     }
   }
 
-  // Ensure all required files exist
+  // Ensure all required files exist in the built standalone directory
   const REQUIRED = [
     'manifest.json',
     'prompt.md',
@@ -116,23 +122,23 @@ if (exampleName) {
     'dist/sandbox.js',
   ];
 
-  const missing = REQUIRED.filter((f) => !existsSync(join(exampleDir, f)));
+  const missing = REQUIRED.filter((f) => !existsSync(join(builtExampleDir, f)));
   if (missing.length) {
-    console.error('\n❌ Error: Missing required built files in example directory.');
-    for (const f of missing) console.error('  -', join(exampleDir, f));
+    console.error('\n❌ Error: Missing required built files in standalone example output.');
+    for (const f of missing) console.error('  -', join(builtExampleDir, f));
     process.exit(1);
   }
 
-  console.log(`\n📦 Zipping example extension directly from "${exampleDir}"...`);
+  console.log(`\n📦 Zipping example extension from "${builtExampleDir}"...`);
 
   try {
-    // 3. Zip inside the example directory so all files are at the root level of the zip
+    // 3. Zip inside the built standalone directory so all files are at the root level of the zip
     const excludePatterns = ['"*.map"', '"*.zip"'];
     if (!args.includes('--with-studio')) {
       excludePatterns.push('"*studio*"');
     }
-    execSync(`zip -r ${versionedZipName} . -x ${excludePatterns.join(' ')}`, {
-      cwd: absoluteExampleDir,
+    execSync(`zip -r "${absoluteVersionedZipPath}" . -x ${excludePatterns.join(' ')}`, {
+      cwd: absoluteBuiltDir,
       stdio: 'inherit',
     });
 
@@ -141,7 +147,7 @@ if (exampleName) {
 
     const size = (statSync(absoluteVersionedZipPath).size / 1024).toFixed(1);
     console.log(`\n✨ Successfully built and packaged standalone example v${versionInfo.version}!`);
-    console.log(`📂 Unpacked extension folder:  file://${absoluteExampleDir}`);
+    console.log(`📂 Unpacked extension folder:  file://${absoluteBuiltDir}`);
     console.log(`📦 Versioned zip file:        file://${absoluteVersionedZipPath} (${size} kB)`);
     console.log(`📦 Standalone zip file:        file://${absoluteCanonicalZipPath}`);
     console.log(`🔖 Version:                   v${versionInfo.version}`);
