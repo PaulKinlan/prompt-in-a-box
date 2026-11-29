@@ -21,7 +21,7 @@ import { opfs } from './storage/opfs';
 
 export const AUDIT_DIR = 'audit';
 const INDEX_KEY = '__pib_audit_index';
-const MAX_ENTRIES = 500;
+export const MAX_AUDIT_ENTRIES = 500;
 
 export interface AuditToolCall {
   at: number;
@@ -82,8 +82,29 @@ export interface AuditIndexEntry {
 }
 
 /**
+ * Trims an audit index to `maxEntries` and deletes the evicted per-run OPFS
+ * detail files (`audit/<runId>.json`) so orphaned files do not grow without bound.
+ */
+export async function pruneAuditIndex(
+  entries: AuditIndexEntry[],
+  maxEntries = MAX_AUDIT_ENTRIES,
+  removeFile: (path: string) => Promise<void> = (p) => opfs.remove(p),
+): Promise<{ kept: AuditIndexEntry[]; evicted: AuditIndexEntry[] }> {
+  const kept = entries.slice(0, maxEntries);
+  const evicted = entries.slice(maxEntries);
+  for (const old of evicted) {
+    try {
+      await removeFile(`${AUDIT_DIR}/${old.runId}.json`);
+    } catch {
+      // File may already be missing — ignore.
+    }
+  }
+  return { kept, evicted };
+}
+
+/**
  * Append a full audit entry. Writes the detailed record to OPFS and a
- * thin summary to the chrome.storage index.
+ * thin summary to the chrome.storage index, pruning any evicted OPFS files.
  */
 export async function writeAudit(entry: AuditEntry): Promise<void> {
   try {
@@ -113,8 +134,11 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
   };
 
   const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
-  const next = [summary, ...(existing as AuditIndexEntry[])].slice(0, MAX_ENTRIES);
-  await chrome.storage.local.set({ [INDEX_KEY]: next });
+  const { kept } = await pruneAuditIndex(
+    [summary, ...(existing as AuditIndexEntry[])],
+    MAX_AUDIT_ENTRIES,
+  );
+  await chrome.storage.local.set({ [INDEX_KEY]: kept });
 }
 
 export async function getAuditIndex(): Promise<AuditIndexEntry[]> {

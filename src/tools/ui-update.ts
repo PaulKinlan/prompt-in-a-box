@@ -80,7 +80,12 @@ export const uiUpdate = tool({
           .optional()
           .describe('Behavior on click: "trigger-run" alerts the agent loop, "chrome-api" runs a client-side Chrome API, "undo-last" reverts recent action, "open-studio" opens Studio, "chat-message" sends a message to the agent.'),
         actionId: z.string().optional().describe('The action ID to revert when action is "undo-action".'),
-        apiMethod: z.string().optional().describe('The chrome API method name if action is chrome-api (e.g. "tabs.create" or "tabs.remove").'),
+        apiMethod: z
+          .string()
+          .optional()
+          .describe(
+            'Allowlisted chrome API method when action is chrome-api (tabs.create, tabs.update, tabs.highlight, windows.update, runtime.openOptionsPage, sidePanel.open).',
+          ),
         apiArgs: z.array(z.string()).optional().describe('The arguments to pass to the chrome API method.'),
         placeholder: z.string().optional().describe('Placeholder text for inputs, textareas, selects, or chat box.'),
         value: z.any().optional().describe('Default or current value of the input/control.'),
@@ -100,7 +105,13 @@ export const uiUpdate = tool({
           .optional()
           .describe('Options array for select, radio, or multi-checkbox components.'),
         variant: z.string().optional().describe('Visual variant (e.g. "segmented" for radio).'),
-        rows: z.number().optional().describe('Visible rows for textarea.'),
+        rows: z
+          .union([
+            z.number(),
+            z.array(z.union([z.record(z.string(), z.any()), z.array(z.any())])),
+          ])
+          .optional()
+          .describe('Visible rows count for textarea, or row data array for table.'),
         min: z.union([z.number(), z.string()]).optional().describe('Minimum value for slider or date-time.'),
         max: z.union([z.number(), z.string()]).optional().describe('Maximum value for slider or date-time.'),
         step: z.number().optional().describe('Step value for slider.'),
@@ -110,7 +121,43 @@ export const uiUpdate = tool({
         multiple: z.boolean().optional().describe('Allow multiple selection for select or file inputs.'),
         triggerOnChange: z.boolean().optional().describe('Automatically dispatch ui-interaction event to agent when user modifies value.'),
         persistToStorage: z.boolean().optional().describe('Whether to persist input state to chrome.storage.local across popup sessions.'),
-        items: z.array(z.string()).optional().describe('Array of items to display when type is "list".'),
+        items: z
+          .array(
+            z.union([
+              z.string(),
+              z.object({
+                key: z.string().optional(),
+                label: z.string().optional(),
+                title: z.string().optional(),
+                subtitle: z.string().optional(),
+                value: z.any().optional(),
+              }),
+            ]),
+          )
+          .optional()
+          .describe('Items array for "list" or "key-value" components.'),
+        columns: z
+          .array(
+            z.union([
+              z.string(),
+              z.object({
+                key: z.string(),
+                label: z.string().optional(),
+              }),
+            ]),
+          )
+          .optional()
+          .describe('Column definitions for "table" component.'),
+        pairs: z
+          .array(z.object({ key: z.string(), value: z.any() }))
+          .optional()
+          .describe('Key-value pairs for "key-value" component.'),
+        entries: z
+          .record(z.string(), z.any())
+          .optional()
+          .describe('Object entries for "key-value" component.'),
+        label: z.string().optional().describe('Label for "progress" or input components.'),
+        indeterminate: z.boolean().optional().describe('Whether "progress" bar is indeterminate.'),
         tasks: z
           .array(
             z.object({
@@ -217,10 +264,19 @@ export const uiUpdate = tool({
     ).describe('List of interface components to lay out sequentially or in a bento-grid.')
   }),
   execute: async (schema) => {
-    await chrome.storage.local.set({ [DYNAMIC_UI_KEY]: schema });
+    // Strip customCss from model-supplied UI specifications and tag source as 'model' (#19)
+    const sanitizedThemeConfig = schema.themeConfig
+      ? { ...schema.themeConfig, customCss: undefined }
+      : undefined;
+    const storedSchema = {
+      ...schema,
+      ...(sanitizedThemeConfig ? { themeConfig: sanitizedThemeConfig } : {}),
+      __source: 'model' as const,
+    };
+    await chrome.storage.local.set({ [DYNAMIC_UI_KEY]: storedSchema });
     // Attempt to broadcast to open popup or sidepanel views in real-time
     try {
-      chrome.runtime.sendMessage({ type: 'ui-state-updated', ui: schema }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'ui-state-updated', ui: storedSchema }).catch(() => {});
     } catch (_) {
       // Ignored if no views are actively listening
     }

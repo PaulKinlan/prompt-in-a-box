@@ -1,13 +1,17 @@
 {
   "name": "prompt-in-a-box",
-  "version": "0.7.27",
+  "version": "0.7.28",
   "private": true,
   "description": "A Chrome extension whose entire logic is a prompt. Load prompt.md, run an agent-do loop on a schedule, act through Chrome APIs granted by the manifest.",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node build.js",
     "watch": "node build.js --watch",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.js",
     "pack": "node scripts/pack.js",
     "bump": "node scripts/version.js",
     "version:status": "node scripts/version.js --status",

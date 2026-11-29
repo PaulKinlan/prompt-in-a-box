@@ -6,3 +6,4 @@ dist/
 *.zip
 .env
 .env.local
+.pib-backup/

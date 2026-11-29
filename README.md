@@ -84,7 +84,7 @@ You can build and package any example directly inside its own folder under `exam
   npm run build <example-slug>
   ```
   *(Example: `npm run build focus-mode`)*
-  This compiles and builds all required extension files directly into `examples/<example-slug>/dist/`. If the example folder does not have an `icon.png` or `manifest.json`, the build tool automatically copies/generates them (customizing the manifest name/description to match the example). You can load the directory `examples/<example-slug>/` *directly* in Chrome under **Developer mode (Load unpacked)**!
+  This merges the example's manifest onto the baseline MV3 template without modifying the example's source files and builds a standalone unpacked extension into `dist/examples/<example-slug>/`. Load `dist/examples/<example-slug>/` directly in Chrome under **Developer mode (Load unpacked)**!
 
 * **Build and package an example directly**:
   ```sh
@@ -488,7 +488,7 @@ Try one easily using the `npm run use <example-name>` tool, or package it direct
 
 - API keys live only in `chrome.storage.local`. They never leave the browser except as outbound calls to endpoints declared in `host_permissions`.
 - The extension's CSP (`extension_pages`) restricts `script-src` and `connect-src`, so even a compromised popup can't exfiltrate to an arbitrary origin.
-- `prompt.md` is in `web_accessible_resources` so the SW can `fetch` it via `chrome.runtime.getURL`. It's only accessible from the extension origin.
+- `prompt.md` and `config.json` are fetched internally via `chrome.runtime.getURL` from extension contexts only and are not exposed via `web_accessible_resources`.
 - Every tool the model can call is gated by a Chrome permission at the browser boundary. Removing a permission removes the capability without a code change.
 - agent-do's MCP server mounting is stubbed out in this build (MCP transports need `node:child_process`, which doesn't exist in a service worker). Leave `mcpServers` unset in the loop config.
 

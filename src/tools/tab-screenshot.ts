@@ -2,6 +2,48 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { opfs } from '../storage/opfs';
 
+export const SCREENSHOT_DIR = 'screenshots';
+export const MAX_SCREENSHOTS = 50;
+
+export interface ScreenshotFsAdapter {
+  list: (path: string) => Promise<Array<{ name: string; kind: 'file' | 'directory' }>>;
+  remove: (path: string, recursive?: boolean) => Promise<void>;
+}
+
+/**
+ * Enforces retention on `screenshots/` in OPFS by keeping the newest `maxFiles`
+ * timestamp-named files and removing older ones so storage does not grow unbounded.
+ */
+export async function pruneScreenshots(
+  fsAdapter: ScreenshotFsAdapter = opfs,
+  maxFiles = MAX_SCREENSHOTS,
+): Promise<string[]> {
+  try {
+    const entries = await fsAdapter.list(SCREENSHOT_DIR);
+    const files = entries
+      .filter((e) => e.kind === 'file')
+      .map((e) => e.name)
+      .sort((a, b) => b.localeCompare(a)); // ISO timestamps sort newest-first descending
+
+    if (files.length <= maxFiles) return [];
+
+    const toDelete = files.slice(maxFiles);
+    const removed: string[] = [];
+    for (const name of toDelete) {
+      const fullPath = `${SCREENSHOT_DIR}/${name}`;
+      try {
+        await fsAdapter.remove(fullPath);
+        removed.push(fullPath);
+      } catch {
+        // Ignore already-deleted files
+      }
+    }
+    return removed;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Capture the visible area of a tab and save it to OPFS.
  *
@@ -15,7 +57,7 @@ import { opfs } from '../storage/opfs';
  */
 export const tabScreenshot = tool({
   description:
-    "Capture the visible area of the active tab in a window and save it as PNG to OPFS under `screenshots/<timestamp>.png`. Returns the OPFS path.",
+    `Capture the visible area of the active tab in a window and save it as PNG/JPEG to OPFS under \`${SCREENSHOT_DIR}/<timestamp>.png\`. Retains the newest ${MAX_SCREENSHOTS} screenshots automatically. Returns the OPFS path.`,
   inputSchema: z.object({
     windowId: z.number().optional().describe('Target window. Default: the currently-focused window.'),
     quality: z.number().int().min(1).max(100).optional().describe('JPEG quality 1-100. Omit for lossless PNG.'),
@@ -36,17 +78,10 @@ export const tabScreenshot = tool({
 
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
     const ext = format === 'png' ? 'png' : 'jpg';
-    const path = `screenshots/${ts}.${ext}`;
+    const path = `${SCREENSHOT_DIR}/${ts}.${ext}`;
 
-    // OPFS's writeText is text-only; screenshots are binary. Use the
-    // underlying handle API directly rather than stringifying bytes.
-    const root = await navigator.storage.getDirectory();
-    const dir = await root.getDirectoryHandle('screenshots', { create: true });
-    const fh = await dir.getFileHandle(`${ts}.${ext}`, { create: true });
-    const w = await fh.createWritable();
-    await w.write(bytes);
-    await w.close();
-    void opfs; // keep the import so the module stays coherent
+    await opfs.writeBytes(path, bytes);
+    await pruneScreenshots(opfs, MAX_SCREENSHOTS);
 
     return { path, bytes: bytes.length, format };
   },

@@ -41,8 +41,6 @@ export interface RunContextSummary {
   ungroupedCount?: number;
   groupCount?: number;
   sampleDomains?: string[];
-  sortMode?: string;
-  usePageContent?: boolean;
   actionLabel?: string;
 }
 
@@ -523,19 +521,10 @@ export function createRunStreamLogger(runId: string) {
             const delta = part.argsTextDelta || part.inputTextDelta || part.delta || '';
             if (delta) {
               toolArgsBuffer += delta;
-              // Extract planned tab group titles as they stream
-              const titleMatches = Array.from(toolArgsBuffer.matchAll(/"title"\s*:\s*"([^"]+)"/g)).map((m) => m[1]);
-              if (titleMatches.length > 0) {
-                const uniqueTitles = Array.from(new Set(titleMatches));
-                const now = Date.now();
-                if (now - lastStreamBroadcast > 300) {
-                  lastStreamBroadcast = now;
-                  broadcastStreamDelta(
-                    'plan',
-                    delta,
-                    `Planning groups: ${uniqueTitles.map((t) => `"${t}"`).join(', ')}`,
-                  );
-                }
+              const now = Date.now();
+              if (now - lastStreamBroadcast > 300) {
+                lastStreamBroadcast = now;
+                broadcastStreamDelta('plan', delta, 'Preparing tool action...');
               }
             }
           } else if (partType === 'tool-call') {

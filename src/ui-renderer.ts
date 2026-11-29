@@ -9,6 +9,16 @@
 
 import { listActionHistory, type ActionHistoryEntry } from './action-history';
 import { resolveStateKey, RESERVED_SYSTEM_KEYS } from './storage/state-keys';
+import { getStaticConfig, resolvePromptPath } from './config';
+import {
+  validateChromeApiCall,
+  resolveSafeIcon,
+  isSafeImageSrc,
+  sanitizeCssColor,
+  sanitizeCssGradient,
+  sanitizeCustomCss,
+  type UISchemaSource,
+} from './security/ui-sanitizer';
 import {
   printAgentLogToConsole,
   getLiveLogs,
@@ -38,6 +48,9 @@ export type UIComponentType =
   | 'slider'
   | 'range'
   | 'metrics'
+  | 'table'
+  | 'key-value'
+  | 'progress'
   | 'action-list'
   | 'action-history'
   | 'divider'
@@ -119,7 +132,12 @@ export interface UIComponent {
   apiMethod?: string;
   apiArgs?: any[];
   placeholder?: string;
-  items?: string[];
+  items?: Array<string | { key?: string; label?: string; title?: string; subtitle?: string; value?: unknown }>;
+  columns?: Array<string | { key: string; label?: string }>;
+  pairs?: Array<{ key: string; value: unknown }>;
+  entries?: Record<string, unknown>;
+  label?: string;
+  indeterminate?: boolean;
   payload?: any;
   limit?: number;
   showUndoAll?: boolean;
@@ -147,7 +165,7 @@ export interface UIComponent {
   multiple?: boolean;
   variant?: 'list' | 'segmented' | 'inline' | 'grid';
   checked?: boolean;
-  rows?: number;
+  rows?: number | Array<Record<string, unknown> | unknown[]>;
   mode?: 'date' | 'time' | 'datetime-local';
   min?: number;
   max?: number;
@@ -163,6 +181,7 @@ export interface UIComponent {
   suggestions?: string[];
   dismissible?: boolean;
   icon?: string;
+  iconName?: string;
   src?: string;
   alt?: string;
   dialogTitle?: string;
@@ -190,6 +209,7 @@ export interface UISchema {
   showConsole?: boolean;
   layout: UIComponent[];
   components?: UIComponent[];
+  __source?: UISchemaSource;
 }
 
 export function normalizeThemeName(raw?: string): 'compact' | 'warm-paper' | 'dark' | 'default' {
@@ -456,6 +476,7 @@ export function extractUIBlockFromPrompt(markdown: string): UISchema | null {
         ...parsed,
         layout,
         components: layout,
+        __source: 'prompt',
       } as UISchema;
     }
   } catch (err) {
@@ -465,7 +486,8 @@ export function extractUIBlockFromPrompt(markdown: string): UISchema | null {
 }
 
 /**
- * Fetches prompt.md from the extension bundle and extracts the declarative UI schema, if present.
+ * Fetches the configured prompt file (`config.prompt` or `prompt.md`) from the
+ * extension bundle and extracts the declarative UI schema, if present.
  */
 export async function loadPromptUIBlock(): Promise<UISchema | null> {
   try {
@@ -476,11 +498,13 @@ export async function loadPromptUIBlock(): Promise<UISchema | null> {
       if (liveSchema) return liveSchema;
     }
   } catch {
-    // fallback to prompt.md
+    // fallback to configured prompt
   }
 
   try {
-    const url = chrome.runtime.getURL('prompt.md');
+    const staticCfg = await getStaticConfig().catch(() => null);
+    const promptPath = resolvePromptPath(staticCfg);
+    const url = chrome.runtime.getURL(promptPath);
     const res = await fetch(url);
     if (!res.ok) return null;
     const text = await res.text();
@@ -766,6 +790,24 @@ export class UIRenderer {
       return;
     }
 
+    // Merge config.json themeConfig defaults underneath spec.themeConfig (#26)
+    try {
+      const staticCfg = await getStaticConfig();
+      if (staticCfg?.themeConfig && typeof staticCfg.themeConfig === 'object') {
+        const cfgTheme = staticCfg.themeConfig as UIThemeConfig;
+        spec = {
+          ...spec,
+          themeConfig: {
+            ...cfgTheme,
+            ...(spec.themeConfig || {}),
+          },
+          __source: spec.__source ?? 'config',
+        };
+      }
+    } catch {
+      // ignore
+    }
+
     this.render(spec);
 
     try {
@@ -824,7 +866,8 @@ export class UIRenderer {
         try {
           await chrome.runtime.sendMessage({
             type: 'ui-opened',
-            view: this.viewName
+            view: this.viewName,
+            explicit: true,
           });
         } finally {
           btn.textContent = text;
@@ -869,32 +912,41 @@ export class UIRenderer {
     // Set data-ui-theme attribute on parent container if available
     this.container.parentElement?.setAttribute('data-ui-theme', normalized);
 
-    // If themeConfig provided, apply CSS variables and customCss
+    // If themeConfig provided, sanitize and apply CSS variables and scoped customCss (#19)
     if (spec.themeConfig) {
       const tc = spec.themeConfig;
-      if (tc.accentColor) {
-        this.container.style.setProperty('--ui-accent', tc.accentColor);
+      const safeAccent = sanitizeCssColor(tc.accentColor);
+      if (safeAccent) {
+        this.container.style.setProperty('--ui-accent', safeAccent);
       }
-      if (tc.backgroundGradient) {
-        this.container.style.setProperty('--ui-bg-gradient', tc.backgroundGradient);
+      const safeGradient = sanitizeCssGradient(tc.backgroundGradient);
+      if (safeGradient) {
+        this.container.style.setProperty('--ui-bg-gradient', safeGradient);
       }
-      if (tc.cardOpacity !== undefined) {
-        this.container.style.setProperty('--ui-card-opacity', String(tc.cardOpacity));
+      if (typeof tc.cardOpacity === 'number' && Number.isFinite(tc.cardOpacity)) {
+        const clamped = Math.min(1, Math.max(0, tc.cardOpacity));
+        this.container.style.setProperty('--ui-card-opacity', String(clamped));
       }
-      if (tc.blurPx !== undefined) {
-        this.container.style.setProperty('--ui-blur', `${tc.blurPx}px`);
+      if (typeof tc.blurPx === 'number' && Number.isFinite(tc.blurPx)) {
+        const clamped = Math.min(48, Math.max(0, tc.blurPx));
+        this.container.style.setProperty('--ui-blur', `${clamped}px`);
       }
-      if (tc.borderRadiusPx !== undefined) {
-        this.container.style.setProperty('--ui-radius', `${tc.borderRadiusPx}px`);
+      if (typeof tc.borderRadiusPx === 'number' && Number.isFinite(tc.borderRadiusPx)) {
+        const clamped = Math.min(32, Math.max(0, tc.borderRadiusPx));
+        this.container.style.setProperty('--ui-radius', `${clamped}px`);
       }
-      if (tc.textColor) {
-        this.container.style.setProperty('--ui-text', tc.textColor);
+      const safeText = sanitizeCssColor(tc.textColor);
+      if (safeText) {
+        this.container.style.setProperty('--ui-text', safeText);
       }
       if (tc.customCss) {
-        const styleEl = document.createElement('style');
-        styleEl.setAttribute('data-pib-custom-theme', 'true');
-        styleEl.textContent = tc.customCss;
-        this.container.appendChild(styleEl);
+        const safeCss = sanitizeCustomCss(tc.customCss, spec.__source ?? 'model');
+        if (safeCss) {
+          const styleEl = document.createElement('style');
+          styleEl.setAttribute('data-pib-custom-theme', 'true');
+          styleEl.textContent = safeCss;
+          this.container.appendChild(styleEl);
+        }
       }
     }
 
@@ -999,10 +1051,237 @@ export class UIRenderer {
         el.className = 'ui-list';
         for (const item of comp.items) {
           const li = document.createElement('li');
-          li.textContent = item;
+          if (typeof item === 'string') {
+            li.textContent = item;
+          } else if (item && typeof item === 'object') {
+            const primary = item.title || item.label || item.key || '';
+            const secondary = item.subtitle || (item.value !== undefined ? String(item.value) : '');
+            li.textContent = secondary ? `${primary}${primary ? ' — ' : ''}${secondary}` : String(primary);
+          }
           el.appendChild(li);
         }
         return el;
+      }
+
+      case 'table': {
+        const wrap = document.createElement('div');
+        wrap.className = 'ui-table-wrap';
+        if (comp.title || comp.text) {
+          const heading = document.createElement('div');
+          heading.className = 'ui-section-header';
+          heading.textContent = comp.title || comp.text || '';
+          wrap.appendChild(heading);
+        }
+        const tableHost = document.createElement('div');
+        wrap.appendChild(tableHost);
+
+        const renderTable = (
+          colsInput?: Array<string | { key: string; label?: string }>,
+          rowsInput?: Array<Record<string, unknown> | unknown[]>,
+        ) => {
+          tableHost.innerHTML = '';
+          const rows = Array.isArray(rowsInput) ? rowsInput : [];
+          let cols: Array<{ key: string; label: string }> = [];
+
+          if (Array.isArray(colsInput) && colsInput.length > 0) {
+            cols = colsInput.map((c) =>
+              typeof c === 'string' ? { key: c, label: c } : { key: c.key, label: c.label || c.key },
+            );
+          } else if (rows.length > 0 && rows[0] && typeof rows[0] === 'object' && !Array.isArray(rows[0])) {
+            cols = Object.keys(rows[0] as Record<string, unknown>).map((k) => ({ key: k, label: k }));
+          }
+
+          if (rows.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'ui-empty-state';
+            empty.textContent = comp.emptyText || 'No rows to display.';
+            tableHost.appendChild(empty);
+            return;
+          }
+
+          const table = document.createElement('table');
+          table.className = 'ui-table';
+
+          if (cols.length > 0) {
+            const thead = document.createElement('thead');
+            const tr = document.createElement('tr');
+            for (const c of cols) {
+              const th = document.createElement('th');
+              th.textContent = c.label;
+              tr.appendChild(th);
+            }
+            thead.appendChild(tr);
+            table.appendChild(thead);
+          }
+
+          const tbody = document.createElement('tbody');
+          for (const row of rows) {
+            const tr = document.createElement('tr');
+            if (Array.isArray(row)) {
+              for (const cell of row) {
+                const td = document.createElement('td');
+                td.textContent = cell === null || cell === undefined ? '' : String(cell);
+                tr.appendChild(td);
+              }
+            } else if (row && typeof row === 'object') {
+              const rec = row as Record<string, unknown>;
+              const keys = cols.length > 0 ? cols.map((c) => c.key) : Object.keys(rec);
+              for (const k of keys) {
+                const td = document.createElement('td');
+                const val = rec[k];
+                td.textContent = val === null || val === undefined ? '' : String(val);
+                tr.appendChild(td);
+              }
+            }
+            tbody.appendChild(tr);
+          }
+          table.appendChild(tbody);
+          tableHost.appendChild(table);
+        };
+
+        renderTable(comp.columns, Array.isArray(comp.rows) ? comp.rows : undefined);
+        this.bindStorageKey(comp, (val) => {
+          if (Array.isArray(val)) {
+            renderTable(comp.columns, val);
+          } else if (val && typeof val === 'object' && Array.isArray(val.rows)) {
+            renderTable(val.columns || comp.columns, val.rows);
+          }
+        });
+        return wrap;
+      }
+
+      case 'key-value': {
+        const wrap = document.createElement('div');
+        wrap.className = 'ui-kv-wrap';
+        if (comp.title || comp.text) {
+          const heading = document.createElement('div');
+          heading.className = 'ui-section-header';
+          heading.textContent = comp.title || comp.text || '';
+          wrap.appendChild(heading);
+        }
+        const dl = document.createElement('dl');
+        dl.className = 'ui-kv-list';
+        wrap.appendChild(dl);
+
+        const renderPairs = (pairs: Array<{ key: string; value: unknown }>) => {
+          dl.innerHTML = '';
+          if (pairs.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'ui-empty-state';
+            empty.textContent = comp.emptyText || 'No entries.';
+            dl.appendChild(empty);
+            return;
+          }
+          for (const pair of pairs) {
+            const row = document.createElement('div');
+            row.className = 'ui-kv-row';
+            const dt = document.createElement('dt');
+            dt.className = 'ui-kv-key';
+            dt.textContent = pair.key;
+            const dd = document.createElement('dd');
+            dd.className = 'ui-kv-value';
+            dd.textContent =
+              pair.value === null || pair.value === undefined
+                ? ''
+                : typeof pair.value === 'object'
+                  ? JSON.stringify(pair.value)
+                  : String(pair.value);
+            row.appendChild(dt);
+            row.appendChild(dd);
+            dl.appendChild(row);
+          }
+        };
+
+        const extractPairs = (raw: unknown): Array<{ key: string; value: unknown }> => {
+          if (Array.isArray(raw)) {
+            return raw
+              .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+              .map((item) => ({
+                key: String(item.key ?? item.label ?? item.title ?? ''),
+                value: item.value ?? item.subtitle ?? '',
+              }))
+              .filter((p) => p.key.length > 0);
+          }
+          if (raw && typeof raw === 'object') {
+            return Object.entries(raw as Record<string, unknown>).map(([k, v]) => ({ key: k, value: v }));
+          }
+          return [];
+        };
+
+        const initialPairs = comp.pairs
+          ? extractPairs(comp.pairs)
+          : comp.entries
+            ? extractPairs(comp.entries)
+            : extractPairs(comp.items);
+        renderPairs(initialPairs);
+
+        this.bindStorageKey(comp, (val) => {
+          renderPairs(extractPairs(val));
+        });
+        return wrap;
+      }
+
+      case 'progress': {
+        const widget = document.createElement('div');
+        widget.className = `ui-progress-widget intent-${comp.intent || 'info'}`;
+
+        const header = document.createElement('div');
+        header.className = 'ui-progress-header';
+        const labelEl = document.createElement('span');
+        labelEl.className = 'ui-progress-label';
+        labelEl.textContent = comp.label || comp.title || comp.text || 'Progress';
+        const pctEl = document.createElement('span');
+        pctEl.className = 'ui-progress-pct';
+        header.appendChild(labelEl);
+        header.appendChild(pctEl);
+        widget.appendChild(header);
+
+        const track = document.createElement('div');
+        track.className = 'ui-progress-track';
+        track.setAttribute('role', 'progressbar');
+        track.setAttribute('aria-valuemin', '0');
+
+        const fill = document.createElement('div');
+        fill.className = 'ui-progress-fill';
+        track.appendChild(fill);
+        widget.appendChild(track);
+
+        if (comp.subtitle) {
+          const sub = document.createElement('div');
+          sub.className = 'ui-progress-subtitle';
+          sub.textContent = comp.subtitle;
+          widget.appendChild(sub);
+        }
+
+        const updateProgress = (rawVal: unknown, rawMax?: unknown) => {
+          const maxNum = typeof rawMax === 'number' && rawMax > 0 ? rawMax : (typeof comp.max === 'number' && comp.max > 0 ? comp.max : 100);
+          if (comp.indeterminate || rawVal === undefined || rawVal === null) {
+            track.removeAttribute('aria-valuenow');
+            track.setAttribute('aria-valuemax', String(maxNum));
+            fill.classList.add('indeterminate');
+            fill.style.width = '40%';
+            pctEl.textContent = '…';
+            return;
+          }
+          const num = Number(rawVal);
+          const safeVal = Number.isFinite(num) ? Math.min(maxNum, Math.max(0, num)) : 0;
+          const pct = Math.round((safeVal / maxNum) * 100);
+          fill.classList.remove('indeterminate');
+          fill.style.width = `${pct}%`;
+          track.setAttribute('aria-valuenow', String(safeVal));
+          track.setAttribute('aria-valuemax', String(maxNum));
+          pctEl.textContent = comp.unit ? `${safeVal}${comp.unit}` : `${pct}%`;
+        };
+
+        updateProgress(comp.value ?? comp.defaultValue, comp.max);
+        this.bindStorageKey(comp, (val) => {
+          if (typeof val === 'number') {
+            updateProgress(val);
+          } else if (val && typeof val === 'object') {
+            updateProgress(val.value, val.max);
+          }
+        });
+        return widget;
       }
 
       case 'metrics': {
@@ -1187,7 +1466,7 @@ export class UIRenderer {
         if (comp.id) ta.id = comp.id;
         ta.className = 'ui-input-field ui-textarea-field';
         ta.placeholder = comp.placeholder || '';
-        ta.rows = comp.rows || 3;
+        ta.rows = typeof comp.rows === 'number' ? comp.rows : 3;
         const initTaVal = comp.value !== undefined ? comp.value : comp.defaultValue;
         if (initTaVal !== undefined) {
           ta.value = String(initTaVal);
@@ -2193,8 +2472,25 @@ export class UIRenderer {
       case 'icon': {
         const iconWrap = document.createElement('div');
         iconWrap.className = `ui-icon-badge intent-${comp.intent || 'info'}`;
-        if (comp.icon) {
-          iconWrap.innerHTML = comp.icon.startsWith('<svg') ? comp.icon : `<span>${comp.icon}</span>`;
+        const resolved = resolveSafeIcon(comp.iconName || comp.icon);
+        if (resolved) {
+          if (resolved.kind === 'svg') {
+            const svgNS = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(svgNS, 'svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('width', '18');
+            svg.setAttribute('height', '18');
+            svg.setAttribute('fill', 'currentColor');
+            svg.setAttribute('aria-hidden', 'true');
+            const path = document.createElementNS(svgNS, 'path');
+            path.setAttribute('d', resolved.path);
+            svg.appendChild(path);
+            iconWrap.appendChild(svg);
+          } else {
+            const glyph = document.createElement('span');
+            glyph.textContent = resolved.text;
+            iconWrap.appendChild(glyph);
+          }
         }
         if (comp.text) {
           const label = document.createElement('span');
@@ -2210,7 +2506,10 @@ export class UIRenderer {
         fig.className = 'ui-image-figure';
         const img = document.createElement('img');
         img.className = 'ui-image-img';
-        img.src = comp.src || comp.value || '';
+        const initialSrc = comp.src || comp.value || '';
+        if (isSafeImageSrc(initialSrc)) {
+          img.src = String(initialSrc);
+        }
         img.alt = comp.alt || comp.text || 'Image';
         fig.appendChild(img);
         if (comp.text || comp.title) {
@@ -2220,7 +2519,7 @@ export class UIRenderer {
           fig.appendChild(cap);
         }
         this.bindStorageKey(comp, (val) => {
-          if (val) img.src = String(val);
+          if (val && isSafeImageSrc(val)) img.src = String(val);
         });
         return fig;
       }
@@ -2269,8 +2568,8 @@ export class UIRenderer {
               await this.executeChromeAPI(comp.apiMethod, parsedArgs);
             } else if (comp.action === 'trigger-run') {
               this.activeActionButton = { el, originalText: originalText || 'Action' };
-              el.textContent = 'Sorting tabs...';
-              const cleanTaskTitle = comp.text ? comp.text.replace(/^[^\w\s]+/, '').trim() : 'Organizing tabs';
+              el.textContent = 'Running...';
+              const cleanTaskTitle = comp.text ? comp.text.replace(/^[^\w\s]+/, '').trim() : 'Running action';
               this.startRunProgress(`${cleanTaskTitle}...`);
               if (this.consoleDrawerEl) {
                 this.consoleDrawerEl.classList.add('expanded');
@@ -2318,7 +2617,7 @@ export class UIRenderer {
     const card = document.createElement('div');
     card.className = 'ui-card-element';
 
-    if (cardData.image) {
+    if (cardData.image && isSafeImageSrc(cardData.image)) {
       const img = document.createElement('img');
       img.className = 'ui-card-img';
       img.src = cardData.image;
@@ -2435,7 +2734,7 @@ export class UIRenderer {
 
       const bannerTitle = document.createElement('div');
       bannerTitle.className = 'ui-undo-banner-title';
-      bannerTitle.textContent = comp.undoAllLabel || 'Undo Last Sort';
+      bannerTitle.textContent = comp.undoAllLabel || 'Undo Last Action';
       bannerText.appendChild(bannerTitle);
 
       const bannerSub = document.createElement('div');
@@ -2499,7 +2798,7 @@ export class UIRenderer {
     if (history.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'ui-empty-state';
-      empty.textContent = comp.emptyText || 'No tab sorting or browser actions recorded yet.';
+      empty.textContent = comp.emptyText || 'No browser actions recorded yet.';
       listEl.appendChild(empty);
     } else {
       for (const entry of history) {
@@ -2604,19 +2903,24 @@ export class UIRenderer {
   }
 
   /**
-   * Runs direct Chrome API calls safely.
+   * Runs direct Chrome API calls safely against a strict allowlist (#19).
    */
   private async executeChromeAPI(methodName: string, args: any[]): Promise<void> {
-    const parts = methodName.split('.');
+    const check = validateChromeApiCall(methodName, args);
+    if (!check.allowed) {
+      throw new Error(check.reason || `Blocked chrome API call: ${methodName}`);
+    }
+
+    const parts = methodName.trim().split('.');
     let api: any = chrome;
-    
+
     for (const part of parts) {
-      if (!api[part]) {
+      if (!api || typeof api !== 'object' || !(part in api) || !api[part]) {
         throw new Error(`Chrome API chrome.${methodName} not found.`);
       }
       api = api[part];
     }
-    
+
     if (typeof api !== 'function') {
       throw new Error(`chrome.${methodName} is not a function.`);
     }

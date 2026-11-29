@@ -682,7 +682,7 @@ export async function buildRuntimeCodeModePrompt(availableTools: ToolSet): Promi
     action_undo:
       'await tools.action_undo({ actionId?: string }) → reverses a recent action',
     ui_update:
-      'await tools.ui_update({ schema: object }) → updates the dynamic UI components',
+      'await tools.ui_update({ title: string, theme?: string, layoutMode?: string, components: Array<object> }) → updates the dynamic UI components (pass specification fields at top level)',
     bookmark_search:
       'await tools.bookmark_search({ query: string }) → searches bookmarks',
     history_search:

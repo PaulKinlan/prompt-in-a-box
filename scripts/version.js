@@ -206,6 +206,11 @@ export function updateMainProductVersion(newVersion, newHash) {
       cfg.version = newVersion;
     });
   }
+  if (existsSync('scripts/templates/studio-config.json')) {
+    updateJsonField('scripts/templates/studio-config.json', (cfg) => {
+      cfg.version = newVersion;
+    });
+  }
 }
 
 export function updateExampleVersion(exampleName, newVersion, newHash) {
