@@ -1,505 +1,156 @@
 # Prompt in a Box
 
-A Chrome extension whose entire behaviour lives in a markdown file. First-time users get an onboarding flow that picks a provider and validates an API key; returning users get a full options page with a per-run audit log (tool calls, token counts, cost per run, exportable JSON).
+A Chrome MV3 extension whose entire behavior lives in a single markdown file ([`prompt.md`](prompt.md)). Built on [agent-do](https://www.npmjs.com/package/agent-do) and the Vercel AI SDK, it turns [`manifest.json`](manifest.json) into a capability boundary, runs an event- and alarm-driven agent loop in a service worker, persists state in OPFS and `chrome.storage.local`, and ships with an in-browser Extension Studio and 31 ready-to-run examples (introduced in [where prompts run](https://aifoc.us/where-prompts-run)).
 
-A `.crx` is a zip plus a manifest. It already has a permission model, a sandbox, a distribution channel, and an event-driven runtime that wakes on schedule. Drop a prompt into that zip alongside a generic agent loop, and you have a distributable prompt-program. The manifest declares what the agent can reach. The prompt declares what the agent should do. Swap `prompt.md` for a different set of instructions and the same extension becomes a different tool.
+> [!IMPORTANT]
+> **Security & Sandbox Boundaries**
+> - **No-`eval` MV3 CSP**: Extension pages enforce `script-src 'self'` with `jitless: true` Zod validation (`src/zod-jitless.ts`) and `connect-src` restricted strictly to Anthropic, Google Gemini, and OpenAI endpoints.
+> - **Capability & Permission Gating**: Chrome permissions in [`manifest.json`](manifest.json) and policies in [`config.json`](config.json) gate all 76 tools and 28 event listeners; `pageAccessGate` verifies `http:`/`https:`, `scripting`, and host permissions before DOM injection.
+> - **Message Guard & UI Sanitizer**: `src/security/message-guard.ts` verifies sender extension origin and enforces `ui.allow*` policies in the service worker; `src/security/ui-sanitizer.ts` allowlists `chrome-api` actions, validates URLs/icons/images, and strips model-supplied `customCss`.
+> - **Sandboxed `code_mode` & Prompt Fencing**: Dynamic scripts run in an opaque-origin MV3 sandbox (`dist/sandbox.html`, `connect-src 'none'`, no `chrome.*`) with nonce-verified RPCs; untrusted tab/event metadata is stripped of control/bidi chars and fenced in `<tool_output>`. See [Security Model](docs/security-model.md).
 
-This repo is a working minimum of that pattern. It uses [agent-do](https://www.npmjs.com/package/agent-do) as the loop, exposes Chrome APIs as tools (one file per tool), keeps state in OPFS and `chrome.storage.local`, and ships with one example prompt (a tab-hygiene agent) so you can see the end-to-end shape.
+## 30-Second Quick Start
+
+```sh
+npm install
+npm run use tab-hygiene   # optional: swap root prompt/manifest with any example
+npm run build             # bundles runtime to dist/ (or `npm run build <slug>` for standalone)
+```
+
+1. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** on the repo root (or `dist/examples/<slug>/` for a standalone example build).
+2. On first install, the **Options** page opens automatically — pick **Anthropic (Claude)**, **Google (Gemini)**, or **OpenAI (GPT)**, paste your API key, click **Test**, and click **Save**.
+3. Click the toolbar icon and press **Run now** (or click **Open Extension Studio** in the default root workspace). For example, with `tab-hygiene` active and 20+ open tabs, you will receive a desktop notification within a few seconds and periodic sweeps every 30 minutes (`0` disables scheduled ticks in the root Studio config).
+
+To build a distributable archive (`prompt-in-a-box.zip`, excluding `examples/` and `src/`):
+
+```sh
+npm run release           # build + pack root extension
+npm run pack <slug>       # build + pack standalone example into examples/<slug>/<slug>.zip
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Triggers["Triggers and Events (alarms, commands, omnibox, menus, UI)"] --> SW["Service Worker (background.ts + agent-do)"]
+  Prompt["prompt.md and config.json (plus Studio override)"] --> SW
+  Manifest["manifest.json (Permissions and CSP Boundary)"] --> Gate["Permission and Policy Gate (tools + events)"]
+  Gate --> SW
+  SW --> Providers["LLM Providers (Anthropic, Google, OpenAI)"]
+  SW --> Tools["76 Chrome Tools (tabs, bookmarks, scripting, OPFS)"]
+  SW --> Offscreen["Offscreen Host (offscreen.ts: clipboard, DOMParser)"]
+  Offscreen --> Sandbox["MV3 Sandbox (sandbox.html: code_mode, HTML preview)"]
+  Sandbox -->|Nonce RPC| SW
+  SW --> State["Storage (OPFS artifacts and audits + chrome.storage.local)"]
+  State --> UI["Extension Surfaces (popup, sidepanel, options, artifacts, studio)"]
+```
+
+On every wake (`install`, `update`, `startup`, `alarm`, `event`, `manual`, or `onboarding-test`), `src/background.ts`:
+
+1. Loads the active prompt ([`prompt.md`](prompt.md) or Studio Live Override) via `chrome.runtime.getURL`.
+2. Builds a `ToolSet` containing only granted, policy-allowed Chrome tools plus enabled provider-native tools.
+3. Drains up to 50 queued Chrome events from OPFS, injects local time, `agentSettings`, and fenced tab/group context, and runs `agent-do`'s `runAgentLoop` (`maxIterations: 12`, 4.5-minute keepalive guard).
+4. Streams live telemetry, records reversible action history (`action_toast` / `action_undo`), writes full audit traces to OPFS (`audit/<runId>.json`), and lets Chrome suspend the idle service worker.
+
+## What It Does
+
+| Capability | Summary |
+| --- | --- |
+| **Prompt-Defined Runtime** | Swap [`prompt.md`](prompt.md) (or toggle **Live Override** in Studio) to turn the same runtime into a tab organizer, summarizer, bookmark cleaner, or omnibox assistant. |
+| **Declarative & Dynamic UI** | Render fenced ```` ```ui ```` JSON dashboards in the popup and side panel across 4 themes (`default`, `compact`, `warm-paper`, `dark`), 6 layouts, live storage bindings, and runtime `ui_update` calls. |
+| **Sandboxed `code_mode`** | Batch parallel tab/data operations inside an isolated MV3 sandbox in one turn, or save `onEvents` routines that handle matching Chrome events in ~30ms with zero LLM tokens. |
+| **Chrome APIs & Events** | Access 76 Chrome API tools across 27 permission buckets, provider-native tools, and 28 immediate or OPFS-queued Chrome event sources. |
+| **Audit, Artifacts & Undo** | Inspect per-run tool traces, token counts, and USD cost in Options (**Export JSON**), browse OPFS artifacts in `dist/artifacts.html`, and revert mutations via `action_toast` / `action_undo`. |
+| **In-Browser Studio & CLI** | Scaffold multimodal extensions (`npm run create`), generate AI/procedural icons (`npm run icons`), compile `.zip` / unpacked folders from Chrome (`src/studio.html`), and enforce [`config.json`](config.json) policy locks. |
+
+### Supported Providers & Native Tools
+
+API keys are stored *per provider* in `chrome.storage.local`; only the active provider's key and endpoint (`connect-src`) are contacted at runtime. Server-executed provider tools are enabled by default and can be disabled consistently by tool name across providers:
+
+| Provider | Endpoint (`connect-src`) | Server-Executed Tools |
+| --- | --- | --- |
+| **Anthropic (Claude)** | `https://api.anthropic.com` | `web_search`, `web_fetch`, `code_execution` |
+| **Google (Gemini)** | `https://generativelanguage.googleapis.com` | `google_search`, `url_context`, `code_execution` |
+| **OpenAI (GPT)** | `https://api.openai.com` | `web_search` |
+
+## Documentation
+
+| Document | Covers |
+| --- | --- |
+| [Configuration & Manifest](docs/configuration.md) | Complete [`config.json`](config.json) schema, precedence, provider/model/schedule/permission policy locks, `agentSettings`, all `ui.*` / `features.*` flags, [`manifest.json`](manifest.json), and manifest merging rules. |
+| [Prompt & Studio Guide](docs/prompt-and-studio.md) | Authoring [`prompt.md`](prompt.md), lifecycle/bootstrap hooks, declarative ```` ```ui ```` schemas & `ui_update`, `code_mode` + zero-token `onEvents` scripts, action undo, and Extension Studio (`dist/studio.html`). |
+| [Tools, Events & Storage](docs/tools-events-and-storage.md) | MV3 service worker execution loop, 7 run triggers, scheduling & jitter guard, all 76 Chrome tools, provider-native tools, offscreen document, 28 event sources, OPFS, artifacts, and audit log. |
+| [CLI & Packaging](docs/cli-and-packaging.md) | `build`, `watch`, `use`, `create`, `icons`, `pack`, `release`, `bump`, `version:status`, `typecheck`, and `test` workflows, Node/MCP stubs, and content-hash semver bumping. |
+| [Security Model](docs/security-model.md) | No-`eval` MV3 CSP, jitless Zod, `sandbox.html` isolation, `message-guard`, `ui-sanitizer`, `<tool_output>` untrusted fencing, `mutation-guard` loop suppression, and secret/config custody. |
+| [Examples Catalogue](docs/examples.md) | Directory of all 31 demo prompts in `examples/`, manifest extras (`commands`, `omnibox`, `agentSettings`), and proof-of-concept caveats. |
+| [Examples Guide](examples/README.md) | Per-example build (`npm run build <slug>`), package (`npm run pack <slug>`), and root activation (`npm run use <slug>`) rules. |
+
+## Swapping Prompts & Extending
+
+- **Swap behavior**: Replace [`prompt.md`](prompt.md) (or run `npm run use <example-slug>`). Nothing in `background.ts`, `config.ts`, `popup.ts`, or `src/tools/` is tied to a single prompt.
+- **Add Chrome capabilities**: Declare permissions in [`manifest.json`](manifest.json) (`permissions` or `optional_permissions`), add a tool module in `src/tools/`, register it in `src/tools/index.ts`, and rebuild (`npm run build`).
+- **Keep `mcpServers` unset**: `agent-do`'s MCP transports require `node:child_process`, which is stubbed out in `src/stubs/` because MV3 service workers cannot spawn subprocesses.
 
 ## Layout
 
-```
-manifest.json           – permissions, host_permissions, CSP, alarm defaults
-prompt.md               – the program. swap this for a different behaviour.
-icon.png / icon-*.png   – extension icon (16/32/48/128); regenerate with `npm run icons`
+```text
+manifest.json           – MV3 permissions, optional_permissions, CSP, sandbox pages
+config.json             – static provider/model/schedule policies, agentSettings, UI flags
+prompt.md               – active extension behavior & optional declarative ```ui block
+icon*.png               – extension icons (16/32/48/128 + icon.png); regenerate with `npm run icons`
+build.js                – esbuild bundler → dist/ (or dist/examples/<slug>/)
 src/
-  background.ts         – MV3 service worker: alarm wiring, popup/options RPC, loop driver, audit capture
-  popup.ts / popup.html – quick-glance runner: current provider, "Run now", link to options
-  options.ts /          – full settings + audit view (onboarding flow too)
-  options.html
-  config.ts             – provider selection, per-provider API keys, schedule
-  audit.ts              – per-run audit records: tool calls, tokens, cost, OPFS-backed
-  storage/
-    opfs.ts             – Origin Private File System wrapper
-  tools/
-    index.ts            – permission → tools mapping
-    tab-*.ts            – list/open/close/focus/navigate/duplicate/move/mute/pin/group
-    tab-read.ts         – scrape visible tab text (via chrome.scripting)
-    tab-screenshot.ts   – capture visible area to OPFS
-    window-*.ts         – list/create/close/focus/resize
-    bookmark-*.ts       – search/add/list/remove
-    history-search.ts
-    download-*.ts       – file/list
-    alarm-*.ts          – set/list/clear
-    context-menu-*.ts   – create/update/remove/list
-    reading-list-*.ts   – add/query
-    clipboard-write.ts  – via offscreen document
-    notification-show.ts
-    storage-get.ts / storage-set.ts
-    opfs-read.ts / opfs-write.ts / opfs-list.ts
-  events/
-    registry.ts         – Chrome event source catalogue (immediate + queued)
-    dispatcher.ts       – subscribes to events based on granted permissions
-    queue.ts            – OPFS-backed JSONL queue for ambient events
-  offscreen.ts /        – DOM-dependent operations (clipboard, HTML parsing)
-  offscreen.html
-  offscreen-client.ts   – SW-side RPC to the offscreen document
-  stubs/
-    mcp-sdk.ts          – build-time stubs (agent-do's MCP imports are node-only)
-    node-only.ts
-    node-module.ts
-build.js                – esbuild driver → dist/background.js, dist/popup.js, dist/options.js, dist/offscreen.js
+  background.ts         – MV3 service worker: triggers, alarms, agent-do loop, RPC router
+  config.ts             – configuration precedence, policy locks, Studio live override
+  capabilities.ts       – Chrome capability catalog & prompt permission inference
+  code-mode.ts          – sandboxed JS runner, saved routines, onEvents fast path
+  compiler.ts           – in-browser extension compiler, Canvas icons, PKZIP & directory export
+  ui-renderer.ts        – declarative UI engine (themes, layouts, storage bindings, live logs)
+  audit.ts              – per-run OPFS audit log & chrome.storage.local summary index
+  artifacts.ts          – user-facing OPFS artifact store & index
+  action-history.ts     – reversible mutation journal & inverse operations
+  scheduling.ts         – system alarm protection & jitter guard
+  lifecycle.ts          – bootstrap detection, startup cooldown, circuit breaker, keepalive
+  page-reader.ts        – DOM reader-mode extraction & pageAccessGate
+  offscreen.ts          – offscreen DOM worker (clipboard, DOMParser, sandbox iframe host)
+  sandbox.ts            – isolated opaque-origin sandbox runtime & teach guards
+  provider-tools.ts     – Anthropic / Google / OpenAI server-executed tools
+  popup.ts / sidepanel.ts / options.ts / artifacts-browser.ts / studio.ts
+  tools/                – 76 Chrome API tools (one module per capability area)
+  events/               – 28 Chrome event sources, OPFS JSONL queue, self-mutation guard
+  security/             – message-guard.ts, ui-sanitizer.ts, untrusted.ts
+  storage/              – OPFS wrapper & state key namespace protection
+  stubs/                – build-time MCP SDK & Node built-in shims for service worker
 scripts/
-  create.js             – `npm run create`: scaffold a new example from a one-line idea (also generates its icon)
-  gen-icons.js          – `npm run icons`: generate icons for the root + every example
-  lib/icons.js          – icon engine: AI image generation with a procedural glyph fallback
-dist/                   – bundled output (gitignored)
+  create.js             – `npm run create`: multimodal AI scaffolder into examples/<slug>/
+  use.js                – `npm run use`: activate an example in root (backs up to .pib-backup/)
+  pack.js               – `npm run pack`: zip root or standalone example extensions
+  gen-icons.js          – `npm run icons`: AI or procedural 16/32/48/128/icon.png generator
+  version.js            – SHA-256 content-hash tracking & semver auto-bumping
+  run-tests.js          – esbuild + `node --test` runner for pure-Node unit tests
+  lib/manifest-merge.js – shared MV3 permission/host/CSP merging for build & use
+examples/               – 31 standalone prompt-driven Chrome extension examples
+tests/                  – unit tests (event-queue, manifest-merge, opfs-pruning, scheduling, ui-security)
+docs/                   – architecture, configuration, tooling, security, and example docs
 ```
 
-Nothing in `background.ts`, `config.ts`, `popup.ts`, or the tool files is specific to tab hygiene. Replace `prompt.md` with different instructions and the same infrastructure runs a different agent.
-
-## Install (unpacked)
-
-1. Clone this repo and build it:
-   ```sh
-   npm install
-   npm run build
-   ```
-2. In Chrome, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select this directory.
-
-To produce a distributable zip instead:
+## Development
 
 ```sh
-npm run release   # build + pack in one step
+npm run typecheck       # TypeScript verification (`tsc --noEmit`)
+npm test                # Pure-Node unit tests (`node scripts/run-tests.js`)
+npm run watch           # Incremental esbuild watch mode
+npm run icons           # Generate/refresh root and example icons
+npm run create "Idea"   # Scaffold a new multimodal AI example under examples/<slug>/
+npm run version:status  # Inspect version & content-hash status across root and examples
 ```
 
-Produces `prompt-in-a-box.zip` containing only what Chrome needs at runtime. The `examples/` folder and all source files are excluded.
-
-### Working with Examples as Standalone Extensions
-
-You can build and package any example directly inside its own folder under `examples/` without modifying your active workspace root. Each example becomes a fully functioning, self-contained, unpacked extension!
-
-* **Build a specific example**:
-  ```sh
-  npm run build <example-slug>
-  ```
-  *(Example: `npm run build focus-mode`)*
-  This merges the example's manifest onto the baseline MV3 template without modifying the example's source files and builds a standalone unpacked extension into `dist/examples/<example-slug>/`. Load `dist/examples/<example-slug>/` directly in Chrome under **Developer mode (Load unpacked)**!
-
-* **Build and package an example directly**:
-  ```sh
-  npm run pack <example-slug>
-  ```
-  *(Example: `npm run pack focus-mode`)*
-  This automatically compiles the example and packages it into a standalone ZIP file located *inside* the example directory: `examples/<example-slug>/<example-slug>.zip`!
-
-### Icons
-
-Every extension gets an icon that reflects what it does, at the four sizes Chrome wants (`icon-16/32/48/128.png`, plus a `icon.png` for backward compatibility).
-
-```sh
-npm run icons                      # root + every example (skips ones that already have icons)
-npm run icons -- --force           # regenerate everything
-npm run icons -- --only=focus-mode # just one example
-npm run icons -- --no-ai           # skip the image model, use the procedural glyphs
-```
-
-There are two ways an icon gets made:
-
-* **AI generation (preferred).** If `GEMINI_API_KEY` (or `OPENAI_API_KEY`) is set, an image model draws a bespoke icon from the extension's name and description. Override the model with `ICON_MODEL` or force a provider with `ICON_PROVIDER=google|openai|none`.
-* **Procedural fallback.** With no key, a clean flat icon is composed from a per-extension gradient and a hand-drawn glyph matched to the extension's intent (a funnel for "organizer", a bookmark ribbon for bookmark tools, a camera for "screenshot", and so on). No network required.
-
-`npm run create` generates an icon for the new example automatically as the final step.
-
-3. The options page opens automatically on first install. Pick a provider (Anthropic, Google, or OpenAI), paste the API key, click **Test** to verify, then **Save**.
-4. Click the toolbar icon → **Run now**.
-5. If you have more than 20 tabs open, you should see a desktop notification within a few seconds.
-
-The extension then runs on a 30-minute alarm (configurable in the options page).
-
-### Provider selection
-
-Three providers are wired in: Anthropic (Claude), Google (Gemini), and OpenAI (GPT). API keys are stored *per provider* so switching back and forth doesn't lose any of them. Only the currently-selected provider's key is used at run time; only that provider's endpoint is contacted.
-
-### Audit log
-
-Every run captures:
-- Trigger (alarm, manual, onboarding test) and duration
-- Provider and model used
-- Full tool-call trace — name, arguments, result, timestamp, duration per call
-- Token usage (input / output) and estimated cost
-- Final text the model returned
-
-Detailed records live in OPFS (`audit/<runId>.json`); a summary index lives in `chrome.storage.local` for fast pagination. The options page shows a stats header (total runs, successful runs, total tool calls, total estimated spend) and expandable rows for each run. **Export JSON** downloads the complete log of every detailed record as a single file.
-
-## Why MV3 service workers are a surprisingly good agent runtime
-
-- **Event-driven.** `chrome.alarms` wakes the service worker on schedule. When the loop finishes, Chrome terminates the SW. No daemon, no heartbeat, no wasted memory between runs.
-- **Sandboxed.** No DOM access from the SW. No `eval`, no inline scripts, no dynamic code evaluation under the extension's CSP. No network beyond what `host_permissions` allows.
-- **Persistent state without a server.** `chrome.storage.local` + OPFS together cover most small-agent state. OPFS gives you a real filesystem (read, write, list, nested directories) scoped to the extension's origin.
-- **Declarative capabilities.** The manifest enumerates which APIs the extension (and therefore the prompt) can touch. A tool backed by an ungranted permission is simply not in the agent's toolset; the model can't call what it can't see.
-
-The post that introduces this demo — [where prompts run](https://aifoc.us/where-prompts-run) — argues the host is now the interesting part of an agent system. The CRX is one such host, and it happens to already have almost everything you need.
-
-## How the loop works
-
-The service worker runs the agent loop in response to seven distinct triggers, each recorded in the audit log:
-
-| Trigger | Fires when | User message to the prompt |
-| --- | --- | --- |
-| `install` | Extension freshly installed | "The extension was just installed. Perform any bootstrap steps…" + queued events (if any) |
-| `update` | Extension updated to a new version | "The extension was just updated. Re-assert state new prompt logic needs…" + queued events |
-| `startup` | Browser starts | "The browser just started. Re-check state; drain queued events below." |
-| `alarm` | Scheduled tick (`chrome.alarms`, every `cfg.alarmMinutes`) | "Begin your scheduled run now." or the queued events |
-| `event` | An immediate-trigger event fires (context menu click, notification click, keyboard command, omnibox entry) | "Chrome events have fired since your last run. …" + the event payload |
-| `manual` | User clicks **Run now** in the popup | Same as `alarm` |
-| `onboarding-test` | User clicks **Test** in the options page during setup | Same as `alarm`, but with a temporary config patch |
-
-On every trigger the SW:
-
-1. Loads `prompt.md` via `chrome.runtime.getURL` + `fetch`.
-2. Builds a `ToolSet` of only the Chrome APIs granted by the manifest (see `src/tools/index.ts` — each permission unlocks a bucket).
-3. Calls [`agent-do`'s `runAgentLoop`](https://www.npmjs.com/package/agent-do) with the configured model, `prompt.md` as the system message, and the tool set.
-4. `agent-do` runs the tool-use loop until the model returns a final message with no tool calls (or `maxIterations` is reached).
-5. Writes a full audit record (tool calls, tokens, cost, final text) to OPFS + a summary index to `chrome.storage.local`.
-6. The SW exits. Chrome kills it shortly after.
-
-### Bootstrap on install/update/startup
-
-Install, update, and startup triggers give the prompt a first-run hook. Use this for idempotent setup:
-
-- Create context menu items (check `context_menu_list` first so re-runs are no-ops).
-- Seed default values in `storage_set` if missing.
-- Write OPFS directory markers or initial log files.
-- Re-assert keyboard command defaults.
-
-Context menus, keyboard shortcuts, and omnibox keywords **survive** SW restarts — Chrome holds them. You still want an idempotent bootstrap run to cover the fresh-install case and to re-seed anything your prompt needs.
-
-`agent-do` handles the provider abstraction, tool-call marshalling, permissions, and usage tracking. This project contributes the host wiring: which Chrome APIs are tools, how state persists, when the loop fires. That separation is the point.
-
-## Events: the agent reacts to the browser
-
-Scheduled ticks aren't the only reason the agent wakes. `src/events/` subscribes to every Chrome event source the manifest has permission for and either:
-
-- **Triggers a run immediately** — context-menu clicks, notification clicks, keyboard shortcuts, omnibox entries. The user just did something and expects a response.
-- **Queues the event for the next run** — tab created/updated/removed, bookmark added/changed, history visited, download started/finished, window focus change, reading-list changes, tab-group changes, webNavigation completion, idle state changes.
-
-When a run starts, `composeUserMessage` drains the queue and hands the events to the prompt as "Events since last run". The prompt decides what, if anything, to act on. This lets a single prompt create a context menu item *and* handle its clicks, or watch for new bookmarks and react on the next tick.
-
-If the prompt doesn't need a given event, the operator doesn't grant the permission; the subscription is skipped. Permission declarations remain the one knob.
-
-## Offscreen document
-
-Some operations need a DOM — most famously clipboard writes (`navigator.clipboard.writeText`) and HTML parsing (`DOMParser`). Service workers have neither. `src/offscreen.ts` runs in an offscreen document created on demand; the SW talks to it via `chrome.runtime.sendMessage`. This is how `clipboard_write` works. The same document can be extended with more DOM-dependent tools.
-
-## Provider-native tools
-
-Custom tools (the ones under `src/tools/`) aren't the only thing the agent can call. Every provider ships server-executed tools we merge into the tool set:
-
-| Provider | Tools |
-| --- | --- |
-| Anthropic | `web_search`, `web_fetch`, `code_execution` |
-| Google (Gemini) | `google_search`, `url_context`, `code_execution` |
-| OpenAI | `web_search` |
-
-These execute on the provider's infrastructure and count against the same API usage as any other request. The results flow back to the agent loop as regular `tool-result` messages, same as local tools — the prompt doesn't need to know which is which.
-
-On by default. Users can disable any of them by name from the options page. Disabling is by tool name, not by provider, so a single disable list applies consistently when switching providers (e.g. unchecking `code_execution` turns it off for both Anthropic and Google).
-
-Implementation is in `src/provider-tools.ts`. The pattern mirrors what the CHAOS extension does — a factory function per provider that returns a `ToolSet`, merged into the custom set before the loop runs.
-
-## Configuration & Policy Locking (`config.json`)
-
-Extensions can declare static policies in `config.json` (or per-example `config.json`) to enforce locked enterprise, deployment, or evaluation configurations.
-
-### Complete `config.json` Structure
-
-```json
-{
-  "version": "1.0.0",
-  "prompt": "prompt.md",
-  "pack_hash": "...",
-  "showAgentUI": true,
-  "providers": {
-    "allowed": ["google", "anthropic", "openai"],
-    "default": "google",
-    "lockProvider": false
-  },
-  "models": {
-    "default": "gemini-3.8-flash",
-    "lockModel": false,
-    "allowCustomModelInput": true,
-    "allowed": {
-      "google": ["gemini-3.8-flash", "gemini-4-argon"],
-      "anthropic": ["claude-sonnet-5-5", "claude-haiku-5-5"],
-      "openai": ["gpt-6.1-sol", "gpt-5.6-sol"]
-    }
-  },
-  "schedule": {
-    "defaultAlarmMinutes": 30,
-    "lockSchedule": false
-  },
-  "providerTools": {
-    "disabledByDefault": [],
-    "lockProviderTools": false
-  },
-  "permissions": {
-    "allowed": ["tabs", "storage", "alarms"],
-    "blocked": []
-  },
-  "agentSettings": {
-    "storageKey": "my_extension_settings",
-    "title": "Extension Preferences",
-    "fields": [
-      {
-        "id": "enableFeatureX",
-        "label": "Enable Feature X",
-        "hint": "Turns on auxiliary scanning.",
-        "type": "boolean",
-        "default": false
-      },
-      {
-        "id": "scanMode",
-        "label": "Scan Mode",
-        "hint": "Choose between quick and deep scanning.",
-        "type": "select",
-        "default": "quick",
-        "options": [
-          { "label": "Quick Scan", "value": "quick" },
-          { "label": "Deep Scan", "value": "deep" }
-        ]
-      }
-    ]
-  },
-  "ui": {
-    "showAgentUI": true,
-    "showCosts": true,
-    "showTokenUsage": true,
-    "showToolCallDetails": true,
-    "showHistory": true,
-    "showVersionBadge": true,
-    "showPolicyBadge": true,
-    "showStudio": false,
-    "showPopupHeader": true,
-    "showViewSwitcher": true,
-    "showStatusCard": true,
-    "showKeyStatusBadge": true,
-    "showScheduleSummary": true,
-    "showRecentArtifacts": true,
-    "showPopupFooter": true,
-    "allowSettingsAccess": true,
-    "allowSidePanel": true,
-    "showSidePanelHeader": true,
-    "showSidePanelStatusBar": true,
-    "showActivityDrawer": true,
-    "showRecentRuns": true,
-    "showOnboardingBanner": true,
-    "showProviderSelector": true,
-    "showApiKeyInput": true,
-    "showModelSelector": true,
-    "showProviderTools": true,
-    "showPermissionsManager": true,
-    "showSchedule": true,
-    "allowTestConnection": true,
-    "allowManualRun": true,
-    "showAuditLog": true,
-    "showAuditStats": true,
-    "showAuditFilters": true,
-    "allowExportAudit": true,
-    "allowClearAudit": true,
-    "allowArtifacts": true,
-    "showArtifactStats": true,
-    "showArtifactFilters": true,
-    "allowCopyArtifact": true,
-    "allowDownloadArtifact": true,
-    "allowDeleteArtifacts": true
-  },
-  "features": {
-    "showAgentUI": true,
-    "showProviderSelector": true,
-    "showModelSelector": true,
-    "showProviderTools": true,
-    "showPermissionsManager": true,
-    "showSchedule": true,
-    "showAuditLog": true,
-    "allowExportAudit": true,
-    "allowClearAudit": true,
-    "allowSidePanel": true,
-    "allowArtifacts": true,
-    "allowManualRun": true
-  }
-}
-```
-
----
-
-### Configuration Reference Guide
-
-#### 1. Top-Level Options
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `version` | `string` | `"1.0.0"` | Version of the extension package. Auto-bumped on build when contents change. |
-| `prompt` | `string` | `"prompt.md"` | Relative path to the markdown file defining the agent's prompt and logic. |
-| `pack_hash` | `string` | `""` | SHA-256 fingerprint of the extension package contents used for change detection. |
-| `showAgentUI` | `boolean` | `true` | When set to `false`, hides the **Agent UI** tab (`#dynamicPopup` and the `[ Dashboard \| Agent UI ]` view switcher) from the popup, presenting users strictly with the standard **Dashboard** view (`#standardPopup`) to avoid distracting them. Can also be placed under `ui` or `features` (alias: `showAuditUI`). |
-
-#### 2. Provider Settings (`providers`)
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `allowed` | `string[]` | `["anthropic", "google", "openai"]` | Whitelist of AI providers available to this extension. |
-| `default` | `string` | `"google"` | Initial provider selected when the extension is installed. |
-| `lockProvider` | `boolean` | `false` | When `true`, locks the provider to `default` and disables provider switching in the settings UI. |
-
-#### 3. Model Settings (`models`)
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `default` | `string` | `"gemini-3.8-flash"` | Default model identifier used by the agent loop. |
-| `lockModel` | `boolean` | `false` | When `true`, locks the active model and disables model selection in the settings UI. |
-| `allowCustomModelInput` | `boolean` | `true` | When `false`, restricts users strictly to model choices enumerated in `allowed`. |
-| `allowed` | `object` | *(Curated model lists)* | Maps each provider (`google`, `anthropic`, `openai`) to an array of allowable model ID strings. |
-
-#### 4. Schedule Settings (`schedule`)
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `defaultAlarmMinutes` | `number` | `30` | Default periodic execution interval in minutes. Set to `0` for "Never" (manual run / event-triggered only). |
-| `lockSchedule` | `boolean` | `false` | When `true`, locks the background alarm schedule and prevents users from changing it. |
-
-#### 5. Provider Tools (`providerTools`)
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `disabledByDefault` | `string[]` | `[]` | Names of provider-native tools (`web_search`, `web_fetch`, `google_search`, `code_execution`, `url_context`) turned off by default. |
-| `lockProviderTools` | `boolean` | `false` | When `true`, prevents users from modifying provider tool toggles in settings. |
-
-#### 6. Permissions (`permissions`)
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `allowed` | `string[] \| undefined` | `undefined` | Optional whitelist of Chrome API permissions granted to the agent. |
-| `blocked` | `string[]` | `[]` | Blacklist of Chrome API permissions explicitly forbidden from being requested or used. |
-
-#### 7. User Agent Settings (`agentSettings`)
-Declarative schema for runtime agent preferences. Settings render automatically as toggles or dropdowns in both the popup and side panel, and are injected into the agent prompt on every run:
-| Key | Type | Description |
-|---|---|---|
-| `storageKey` | `string` | Storage key in `chrome.storage.local` where user-selected values are saved. |
-| `title` | `string` | Header text displayed above the preferences card in the UI. |
-| `fields` | `AgentSettingField[]` | Array of field definitions: `{ id, label, hint, description, type: "boolean" \| "select", default, options?: [{ label, value }] }`. |
-
-#### 8. Granular UI Visibility Flags (`ui`)
-Fine-grained controls to display or hide individual surfaces and controls:
-
-##### A. Popup Surface
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `showAgentUI` | `boolean` | `true` | When `false`, hides the **Agent UI** tab (`#dynamicPopup` and the `Dashboard \| Agent UI` view switcher) from the popup, locking the view to the standard **Dashboard** (`#standardPopup`) so users are not distracted. |
-| `showPopupHeader` | `boolean` | `true` | Top header bar showing extension icon, name, and action buttons. |
-| `showViewSwitcher` | `boolean` | `true` | Segmented tab switcher (`Dashboard` vs `Agent UI`) when a declarative ` ```ui ` block exists. |
-| `showStatusCard` | `boolean` | `true` | Status card displaying provider chip, API key status, model name, and alarm interval dropdown. |
-| `showKeyStatusBadge` | `boolean` | `true` | "Key Ready" / "Setup Key" status indicator. |
-| `showScheduleSummary` | `boolean` | `true` | Schedule interval dropdown inside the popup status card. |
-| `showRecentArtifacts` | `boolean` | `true` | "Recent Artifacts" section inside the popup. |
-| `showPopupFooter` | `boolean` | `true` | Footer navigation bar (Studio, Artifacts, Side Panel, Logs, Settings). |
-| `allowSettingsAccess` | `boolean` | `true` | Gear icon and Settings links that open the options page. |
-| `allowSidePanel` | `boolean` | `true` | Side Panel button and links. |
-
-##### B. Global / Cross-Surface
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `showCosts` | `boolean` | `true` | Estimated USD cost calculations in run completion summaries and stats. |
-| `showTokenUsage` | `boolean` | `true` | Input and output token counts in run summaries. |
-| `showToolCallDetails` | `boolean` | `true` | Tool execution counts and duration timings. |
-| `showHistory` | `boolean` | `true` | Recent action and run history rows. |
-| `showVersionBadge` | `boolean` | `true` | Version badge (`vX.Y.Z`) in headers. |
-| `showPolicyBadge` | `boolean` | `true` | "Policy Managed" indicator badge when configurations are locked. |
-| `showStudio` | `boolean` | `false` | Visual Extension Studio buttons and navigation links. |
-
-##### C. Side Panel Surface
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `showSidePanelHeader` | `boolean` | `true` | Top header bar in the side panel. |
-| `showSidePanelStatusBar` | `boolean` | `true` | Status pill bar in the side panel showing provider, model, and key readiness. |
-| `showActivityDrawer` | `boolean` | `true` | Collapsible activity drawer at the bottom of the side panel. |
-| `showRecentRuns` | `boolean` | `true` | Recent run execution entries inside the activity drawer. |
-
-##### D. Options Page — Settings Tab
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `showOnboardingBanner` | `boolean` | `true` | Welcome onboarding card for first-time configuration. |
-| `showProviderSelector` | `boolean` | `true` | Provider selection cards (Anthropic, Google, OpenAI). |
-| `showApiKeyInput` | `boolean` | `true` | API key input field. |
-| `showModelSelector` | `boolean` | `true` | Curated model dropdown. |
-| `showProviderTools` | `boolean` | `true` | Provider-native tool toggles. |
-| `showPermissionsManager`| `boolean` | `true` | Grouped Chrome capabilities / permissions manager. |
-| `showSchedule` | `boolean` | `true` | Background schedule frequency selector. |
-| `allowTestConnection` | `boolean` | `true` | "Test Key" verification button. |
-| `allowManualRun` | `boolean` | `true` | "Run Now" buttons in popup, side panel, and options. |
-
-##### E. Options Page — Audit & History Tab
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `showAuditLog` | `boolean` | `true` | Detailed audit log section in the options page. |
-| `showAuditStats` | `boolean` | `true` | Aggregated telemetry banner (total runs, success rate, spend). |
-| `showAuditFilters` | `boolean` | `true` | Search and trigger filter bar for audit entries. |
-| `allowExportAudit` | `boolean` | `true` | "Export JSON" audit download button. |
-| `allowClearAudit` | `boolean` | `true` | "Clear Audit Log" button. |
-
-##### F. Artifacts Browser (`artifacts.html`)
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `allowArtifacts` | `boolean` | `true` | Master switch for the artifacts browser and artifact creation subsystem. |
-| `showArtifactStats` | `boolean` | `true` | Summary metrics banner (total artifacts count, disk usage). |
-| `showArtifactFilters` | `boolean` | `true` | Kind, date, and keyword search filters. |
-| `allowCopyArtifact` | `boolean` | `true` | One-click copy artifact contents button. |
-| `allowDownloadArtifact` | `boolean` | `true` | File download button for artifacts. |
-| `allowDeleteArtifacts` | `boolean` | `true` | Delete artifact buttons. |
-
-#### 9. Feature Flags (`features`)
-Mirrors core capability switches for policy governance:
-- `showAgentUI`: When `false`, disables the Agent UI tab in the popup.
-- `showProviderSelector`, `showModelSelector`, `showProviderTools`, `showPermissionsManager`, `showSchedule`: Control settings visibility.
-- `showAuditLog`, `allowExportAudit`, `allowClearAudit`: Control audit log accessibility.
-- `allowSidePanel`, `allowArtifacts`, `allowManualRun`: Control primary runtime capabilities.
-
-## Artifacts — things the agent creates for you
-
-A prompt produces two kinds of output: **internal state** (cursors, dedup keys, event logs — written via `opfs_write` / `storage_set`) and **artifacts** (user-facing things the human will want to browse — summaries, digests, journal entries, screenshots, quotes, meeting notes). Artifacts are written via the `artifact_create` tool and appear in:
-
-- The extension popup's "Recent artifacts" list (latest 5, click to open).
-- The full artifacts browser at `dist/artifacts.html` — group by date, filter by kind/tag/source, inline viewer with a minimal markdown renderer, per-artifact download and delete.
-
-Under the hood, `artifact_create` writes content to OPFS under `artifacts/YYYY-MM-DD/<slug>-<id>.<ext>` and appends a metadata row (title, kind, tags, preview, source URL, size) to an index in `chrome.storage.local`. The popup and browser read the index directly; the content is loaded on demand.
-
-Supported kinds: `markdown`, `html`, `json`, `text`, `image-png`, `image-jpeg`. Images come in as base64 without the `data:` prefix.
-
-A prompt doesn't have to produce artifacts. A tab-hygiene prompt might never create one. A summarising prompt might create one per day. The choice belongs to the prompt.
-
-## Swapping in a different prompt
-
-Replace `prompt.md`. That's it. Everything else stays the same.
-
-If a new prompt wants additional capabilities (history, scripting, downloads, clipboard), add the corresponding permission in `manifest.json`'s `optional_permissions` and add a matching tool file in `src/tools/`. The permission boundary is the contract.
-
-## Examples
-
-`examples/` has 29 demo prompts, each in its own folder with a `prompt.md` and a short `README.md` listing the permissions it needs and what it does. They cover the surface — right-click summarisers, tab hygiene variants, focus mode, auto-reading-list, omnibox answers, meeting-prep templates, hourly tab-screenshot diaries, bookmark cleaners, and more.
-
-Try one easily using the `npm run use <example-name>` tool, or package it directly into a ZIP file with `npm run pack <example-name>`. See [`examples/README.md`](examples/README.md) for full instructions.
-
-## Security notes
-
-- API keys live only in `chrome.storage.local`. They never leave the browser except as outbound calls to endpoints declared in `host_permissions`.
-- The extension's CSP (`extension_pages`) restricts `script-src` and `connect-src`, so even a compromised popup can't exfiltrate to an arbitrary origin.
-- `prompt.md` and `config.json` are fetched internally via `chrome.runtime.getURL` from extension contexts only and are not exposed via `web_accessible_resources`.
-- Every tool the model can call is gated by a Chrome permission at the browser boundary. Removing a permission removes the capability without a code change.
-- agent-do's MCP server mounting is stubbed out in this build (MCP transports need `node:child_process`, which doesn't exist in a service worker). Leave `mcpServers` unset in the loop config.
-
-## What's still to do
-
-This is a proof-of-concept, not a product:
-
-- Tools aren't auto-generated from the manifest's `permissions` array — adding a permission still requires writing its tool file.
-- No tests yet.
-- A few low-value Chrome event sources (`cookies.onChanged`, `permissions.onAdded`, etc.) aren't wired.
+## Proof-of-Concept Scope
+
+- Tools are not auto-generated from [`manifest.json`](manifest.json) `permissions` — adding support for a new Chrome API requires adding its module under `src/tools/` and registering it in `src/tools/index.ts`.
+- `npm test` runs pure-Node unit tests (`tests/*.test.ts`); automated Chrome browser / live LLM E2E tests are not included.
+- A few low-value Chrome event sources (such as `cookies.onChanged` and `management.*`) are not exposed in `src/events/registry.ts` (though `permissions.onAdded`/`onRemoved` are wired internally in `src/events/dispatcher.ts`).
 
 ## License
 
-MIT.
+[MIT](LICENSE)
