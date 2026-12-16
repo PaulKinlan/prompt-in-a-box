@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentTabMutation } from '../events/mutation-guard';
 
@@ -29,19 +29,21 @@ function matchesExpectedHost(tabUrl: string | undefined, expectedHost: string): 
   }
 }
 
-export const tabClose = tool({
+export const tabClose = defineTool({
   description:
     'Close one or more tabs by their numeric tabId. Protects pinned tabs by default and optionally guards against host navigation races via expectedHost. Returns an array of per-tab outcomes.',
-  inputSchema: z.object({
-    tabIds: z.array(z.number()).min(1).describe('Tab IDs to close'),
-    allowPinned: z
-      .boolean()
-      .optional()
-      .describe('Set true only if explicitly permitted to close pinned tabs. Default false.'),
-    expectedHost: z
-      .string()
-      .optional()
-      .describe('Optional domain/host guard; skips closing if the tab navigated to a different host.'),
+  parameters: obj({
+    tabIds: arr(num(), { minItems: 1, description: 'Tab IDs to close' }),
+    allowPinned: opt(
+      bool({
+        description: 'Set true only if explicitly permitted to close pinned tabs. Default false.',
+      }),
+    ),
+    expectedHost: opt(
+      str({
+        description: 'Optional domain/host guard; skips closing if the tab navigated to a different host.',
+      }),
+    ),
   }),
   execute: async ({ tabIds, allowPinned, expectedHost }) => {
     const closedTabs: Array<{

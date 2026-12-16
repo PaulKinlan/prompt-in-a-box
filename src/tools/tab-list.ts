@@ -1,16 +1,16 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { sanitizeUntrustedText } from '../security/untrusted';
 
-export const tabList = tool({
+export const tabList = defineTool({
   description:
     'List the user\'s open browser tabs across windows. Enriched with domain, protocol, canScript, discarded, and group metadata. Optionally filter by query, windowId, currentWindow, or ungroupedOnly.',
-  inputSchema: z.object({
-    query: z.string().optional().describe('Substring to filter tabs by title or URL (case-insensitive).'),
-    windowId: z.number().optional().describe('Filter tabs to a specific window ID.'),
-    currentWindow: z.boolean().optional().describe('If true, only list tabs in the currently focused window.'),
-    ungroupedOnly: z.boolean().optional().describe('If true, only return tabs that do not belong to any tab group.'),
-    includePinned: z.boolean().optional().describe('Whether to include pinned tabs (default true).'),
+  parameters: obj({
+    query: opt(str({ description: 'Substring to filter tabs by title or URL (case-insensitive).' })),
+    windowId: opt(num({ description: 'Filter tabs to a specific window ID.' })),
+    currentWindow: opt(bool({ description: 'If true, only list tabs in the currently focused window.' })),
+    ungroupedOnly: opt(bool({ description: 'If true, only return tabs that do not belong to any tab group.' })),
+    includePinned: opt(bool({ description: 'Whether to include pinned tabs (default true).' })),
   }),
   execute: async ({ query, windowId, currentWindow, ungroupedOnly, includePinned }) => {
     const queryInfo: chrome.tabs.QueryInfo = {};

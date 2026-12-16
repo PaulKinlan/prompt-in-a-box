@@ -8,9 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { generateText, Output } from 'ai';
-import { z } from 'zod';
-import { runWithModelFallback, GEMINI_MODELS } from './ai-models.js';
+import { arr, bool, compile, num, obj, oneOf, opt, str, union } from '@earendil-works/pi-schema';
+import { completeGeminiText, runWithModelFallback, GEMINI_MODELS } from './ai-models.js';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const TEXT_EXTS = new Set([
@@ -260,7 +259,7 @@ export async function loadInspirationItem(target, log = console.log) {
         mediaType: 'image/png',
         buffer: pngBuffer,
       };
-    } catch (err) {
+    } catch {
       return {
         kind: 'text',
         source: target,
@@ -328,109 +327,194 @@ export async function loadInspirationItem(target, log = console.log) {
 }
 
 /**
- * Zod Schema for the Architectural Intent Analysis.
+ * JSON Schema for the Architectural Intent Analysis (built with @earendil-works/pi-schema).
  */
-export const inspirationAnalysisSchema = z.object({
-  name: z
-    .string()
-    .describe('A catchy, professional, concise name for the extension (e.g. "Sorting Hat", "Tab Focus Shield").'),
-  slug: z
-    .string()
-    .describe('A URL-safe slug for the folder name under examples/ (e.g. "sorting-hat", "tab-focus-shield").'),
-  description: z
-    .string()
-    .describe('A crisp 1-2 sentence description explaining what the extension does and why it is useful.'),
-  intentSummary: z
-    .string()
-    .describe('Deep synthesis of the core user goal, problem solved, and primary interaction loop.'),
-  visualAndUi: z.object({
-    hasUi: z.boolean().describe('Whether the extension should offer an interactive popup/sidepanel UI.'),
-    theme: z.enum(['default', 'glassmorphic', 'compact', 'warm-paper', 'dark']).default('glassmorphic'),
-    suggestedTitle: z.string().describe('Title displayed at top of the popup/sidepanel.'),
-    keyMetrics: z
-      .array(
-        z.object({
-          label: z.string(),
-          value: z.string(),
-          subvalue: z.string().optional(),
-        }),
-      )
-      .describe('Key metrics to show on the dashboard (e.g. "Organized Tabs: 18", "Distractions Blocked: 4").'),
-    keyActions: z
-      .array(
-        z.object({
-          id: z.string(),
-          label: z.string(),
-          intent: z.enum(['info', 'success', 'warning', 'danger']),
-          description: z.string(),
-        }),
-      )
-      .describe('Primary buttons to render in the popup (e.g. id "btn_sort_now", label "🪄 Sort Tabs Now").'),
-    keyInputs: z
-      .array(
-        z.object({
-          id: z.string(),
-          label: z.string(),
-          placeholder: z.string(),
-        }),
-      )
-      .optional(),
-  }),
-  triggers: z.object({
-    alarmMinutes: z
-      .number()
-      .default(30)
-      .describe('Background periodic interval in minutes (5, 15, 30, 60, or 0 to disable background alarm).'),
-    immediateEvents: z
-      .array(z.string())
-      .describe('Events that wake the agent immediately (e.g. "contextMenus.onClicked", "idle.onStateChanged").'),
-    queuedEvents: z
-      .array(z.string())
-      .describe('Ambient events to monitor (e.g. "tabs.onCreated", "tabs.onUpdated", "bookmarks.onCreated").'),
-  }),
-  permissions: z
-    .array(z.string())
-    .describe('Minimal required Chrome manifest permissions (e.g. "storage", "alarms", "offscreen").'),
-  optional_permissions: z
-    .array(z.string())
-    .describe('Optional Chrome permissions requested on-demand (e.g. "tabs", "tabGroups", "scripting", "bookmarks").'),
-  host_permissions: z
-    .array(z.string())
-    .default([])
-    .describe('Required host permissions (e.g. specific API endpoints). Prefer empty array unless required.'),
-  optional_host_permissions: z
-    .array(z.string())
-    .default(['<all_urls>'])
-    .describe('Optional host permissions for arbitrary page reading/injection.'),
-  codeModeStrategy: z
-    .string()
-    .describe('Exact strategy for how the agent will use code_mode to batch operations in parallel.'),
-  agentSettings: z
-    .array(
-      z.object({
-        id: z.string(),
-        label: z.string(),
-        hint: z.string(),
-        type: z.enum(['boolean', 'select']),
-        defaultValue: z.union([z.string(), z.boolean()]).describe('Default value'),
-        default: z.union([z.string(), z.boolean()]).optional(),
-        options: z
-          .array(
-            z.object({
-              label: z.string(),
-              value: z.string(),
-            }),
+export const inspirationAnalysisSchema = obj(
+  {
+    name: str({
+      description: 'A catchy, professional, concise name for the extension (e.g. "Sorting Hat", "Tab Focus Shield").',
+    }),
+    slug: str({
+      description: 'A URL-safe slug for the folder name under examples/ (e.g. "sorting-hat", "tab-focus-shield").',
+    }),
+    description: str({
+      description: 'A crisp 1-2 sentence description explaining what the extension does and why it is useful.',
+    }),
+    intentSummary: str({
+      description: 'Deep synthesis of the core user goal, problem solved, and primary interaction loop.',
+    }),
+    visualAndUi: obj(
+      {
+        hasUi: bool({ description: 'Whether the extension should offer an interactive popup/sidepanel UI.' }),
+        theme: opt(oneOf(['default', 'glassmorphic', 'compact', 'warm-paper', 'dark'], { default: 'glassmorphic' })),
+        suggestedTitle: str({ description: 'Title displayed at top of the popup/sidepanel.' }),
+        keyMetrics: arr(
+          obj(
+            {
+              label: str(),
+              value: str(),
+              subvalue: opt(str()),
+            },
+            { open: true }
+          ),
+          {
+            description: 'Key metrics to show on the dashboard (e.g. "Organized Tabs: 18", "Distractions Blocked: 4").',
+          }
+        ),
+        keyActions: arr(
+          obj(
+            {
+              id: str(),
+              label: str(),
+              intent: oneOf(['info', 'success', 'warning', 'danger']),
+              description: str(),
+            },
+            { open: true }
+          ),
+          {
+            description: 'Primary buttons to render in the popup (e.g. id "btn_sort_now", label "🪄 Sort Tabs Now").',
+          }
+        ),
+        keyInputs: opt(
+          arr(
+            obj(
+              {
+                id: str(),
+                label: str(),
+                placeholder: str(),
+              },
+              { open: true }
+            )
           )
-          .optional(),
-      }),
-    )
-    .describe('Custom user-configurable preferences rendered in Options & Popup/Sidepanel and injected into prompt.'),
-  iconBrief: z.object({
-    symbol: z.string().describe('Suggested glyph or icon metaphor (e.g. "funnel", "spark", "camera", "tabs").'),
-    colors: z.array(z.string()).describe('Suggested colors or gradient themes matching the visual inspiration.'),
-    styleDescription: z.string().describe('Descriptive style guidance for AI icon generation.'),
-  }),
-});
+        ),
+      },
+      { open: true }
+    ),
+    triggers: obj(
+      {
+        alarmMinutes: opt(
+          num({
+            default: 30,
+            description: 'Background periodic interval in minutes (5, 15, 30, 60, or 0 to disable background alarm).',
+          })
+        ),
+        immediateEvents: arr(str(), {
+          description: 'Events that wake the agent immediately (e.g. "contextMenus.onClicked", "idle.onStateChanged").',
+        }),
+        queuedEvents: arr(str(), {
+          description: 'Ambient events to monitor (e.g. "tabs.onCreated", "tabs.onUpdated", "bookmarks.onCreated").',
+        }),
+      },
+      { open: true }
+    ),
+    permissions: arr(str(), {
+      description: 'Minimal required Chrome manifest permissions (e.g. "storage", "alarms", "offscreen").',
+    }),
+    optional_permissions: arr(str(), {
+      description: 'Optional Chrome permissions requested on-demand (e.g. "tabs", "tabGroups", "scripting", "bookmarks").',
+    }),
+    host_permissions: opt(
+      arr(str(), {
+        default: [],
+        description: 'Required host permissions (e.g. specific API endpoints). Prefer empty array unless required.',
+      })
+    ),
+    optional_host_permissions: opt(
+      arr(str(), {
+        default: ['<all_urls>'],
+        description: 'Optional host permissions for arbitrary page reading/injection.',
+      })
+    ),
+    codeModeStrategy: str({
+      description: 'Exact strategy for how the agent will use code_mode to batch operations in parallel.',
+    }),
+    agentSettings: arr(
+      obj(
+        {
+          id: str(),
+          label: str(),
+          hint: str(),
+          type: oneOf(['boolean', 'select']),
+          defaultValue: union([str(), bool()], { description: 'Default value' }),
+          default: opt(union([str(), bool()])),
+          options: opt(
+            arr(
+              obj(
+                {
+                  label: str(),
+                  value: str(),
+                },
+                { open: true }
+              )
+            )
+          ),
+        },
+        { open: true }
+      ),
+      {
+        description:
+          'Custom user-configurable preferences rendered in Options & Popup/Sidepanel and injected into prompt.',
+      }
+    ),
+    iconBrief: obj(
+      {
+        symbol: str({ description: 'Suggested glyph or icon metaphor (e.g. "funnel", "spark", "camera", "tabs").' }),
+        colors: arr(str(), { description: 'Suggested colors or gradient themes matching the visual inspiration.' }),
+        styleDescription: str({ description: 'Descriptive style guidance for AI icon generation.' }),
+      },
+      { open: true }
+    ),
+  },
+  { open: true }
+);
+
+const inspirationAnalysisValidator = compile(inspirationAnalysisSchema, { coerce: true });
+
+/**
+ * Validates and coerces an architectural intent analysis object against `inspirationAnalysisSchema`.
+ * Returns a pi-schema ParseResult (`{ ok: true, value }` with defaults applied, or `{ ok: false, errors }`).
+ */
+export function parseInspirationAnalysis(value) {
+  const result = inspirationAnalysisValidator.parse(value);
+  if (!result.ok) {
+    return result;
+  }
+  const v = result.value;
+  return {
+    ok: true,
+    value: {
+      ...v,
+      visualAndUi: {
+        ...v.visualAndUi,
+        theme: v.visualAndUi.theme ?? 'glassmorphic',
+      },
+      triggers: {
+        ...v.triggers,
+        alarmMinutes: v.triggers.alarmMinutes ?? 30,
+      },
+      host_permissions: v.host_permissions ?? [],
+      optional_host_permissions: v.optional_host_permissions ?? ['<all_urls>'],
+    },
+  };
+}
+
+function parseJsonResponseText(raw) {
+  let cleaned = String(raw || '').trim();
+  const fenced = cleaned.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  if (fenced) {
+    cleaned = fenced[1].trim();
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch (firstErr) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw firstErr;
+  }
+}
 
 /**
  * Performs multimodal analysis of inspiration items + user guidance.
@@ -485,49 +569,69 @@ User Guidance: "${userPrompt || '(No text prompt provided — infer entire inten
 
   parts.push({ type: 'text', text: textPrompt });
 
-  // 3. Attach Multimodal Images & PDFs
+  // 3. Attach Multimodal Images & PDFs as base64 ImageContent blocks (converted to inlineData for Gemini)
   for (const item of inspirationItems) {
-    if (item.kind === 'image' || item.kind === 'svg') {
-      if (item.buffer) {
-        parts.push({
-          type: 'file',
-          data: item.buffer,
-          mediaType: item.mediaType || 'image/png',
-        });
-      }
+    if ((item.kind === 'image' || item.kind === 'svg') && item.buffer) {
+      parts.push({
+        type: 'image',
+        data: Buffer.from(item.buffer).toString('base64'),
+        mimeType: item.mediaType || 'image/png',
+      });
     } else if (item.kind === 'file' && item.buffer) {
       parts.push({
-        type: 'file',
-        data: item.buffer,
-        mediaType: item.mediaType || 'application/pdf',
+        type: 'image',
+        data: Buffer.from(item.buffer).toString('base64'),
+        mimeType: item.mediaType || 'application/pdf',
       });
     }
   }
+
+  const systemPrompt = [
+    'You are the lead architect of the "prompt-in-a-box" Chrome Extension platform.',
+    'Return ONLY a single valid JSON object (no markdown code fences, no commentary) matching this JSON Schema:',
+    JSON.stringify(inspirationAnalysisSchema),
+  ].join('\n');
 
   const analysis = await runWithModelFallback({
     apiKey,
     primaryModelId: modelId,
     fallbackModelId,
     log,
-    runner: async (modelInstance) => {
-      const { output } = await generateText({
-        model: modelInstance,
-        output: Output.object({ schema: inspirationAnalysisSchema }),
+    runner: async (_geminiModel, activeModelId) => {
+      const responseText = await completeGeminiText({
+        apiKey,
+        modelId: activeModelId,
+        systemPrompt,
         messages: [
           {
             role: 'user',
             content: parts,
+            timestamp: Date.now(),
           },
         ],
-        providerOptions: {
-          google: {
-            thinkingConfig: {
-              thinkingLevel: 'low',
-            },
-          },
+        reasoning: 'low',
+        onPayload: (payload) => {
+          if (payload && typeof payload === 'object') {
+            payload.config = {
+              ...(payload.config || {}),
+              responseMimeType: 'application/json',
+            };
+            return payload;
+          }
+          return undefined;
         },
       });
-      return output;
+
+      const parsedJson = parseJsonResponseText(responseText);
+      const validated = parseInspirationAnalysis(parsedJson);
+      if (!validated.ok) {
+        const details = validated.errors
+          .slice(0, 5)
+          .map((e) => `${e.path || '/'}: ${e.message}`)
+          .join('; ');
+        throw new Error(`Inspiration analysis failed schema validation: ${details}`);
+      }
+      return validated.value;
     },
   });
 

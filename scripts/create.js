@@ -21,8 +21,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { generateText } from 'ai';
-import { resolveGeminiModelId, runWithModelFallback, GEMINI_MODELS } from './lib/ai-models.js';
+import { completeGeminiText, resolveGeminiModelId, runWithModelFallback, GEMINI_MODELS } from './lib/ai-models.js';
 import { generateCapabilityReference, generateCompactCapabilitySummary } from './lib/registry-scanner.js';
 import { parseInspirationArgs, loadInspirationItem, analyzeInspirationAndIntent } from './lib/inspiration.js';
 import { generateIcons } from './lib/icons.js';
@@ -155,19 +154,19 @@ Output ONLY the complete Markdown content for \`prompt.md\` (do not wrap in extr
     primaryModelId: modelId,
     fallbackModelId: GEMINI_MODELS.FLASH,
     log,
-    runner: async (modelInstance) => {
-      const { text } = await generateText({
-        model: modelInstance,
-        prompt: instructions,
-        providerOptions: {
-          google: {
-            thinkingConfig: {
-              thinkingLevel: 'low',
-            },
+    runner: async (_geminiModel, activeModelId) => {
+      return await completeGeminiText({
+        apiKey,
+        modelId: activeModelId,
+        messages: [
+          {
+            role: 'user',
+            content: instructions,
+            timestamp: Date.now(),
           },
-        },
+        ],
+        reasoning: 'low',
       });
-      return text;
     },
   });
 

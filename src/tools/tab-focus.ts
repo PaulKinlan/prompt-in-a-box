@@ -1,14 +1,14 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import {
   isMissingResourceError,
   markAgentTabMutation,
   markAgentWindowMutation,
 } from '../events/mutation-guard';
 
-export const tabFocus = tool({
+export const tabFocus = defineTool({
   description: 'Bring the given tab to focus (active in its window, and its window raised).',
-  inputSchema: z.object({ tabId: z.number() }),
+  parameters: obj({ tabId: num() }),
   execute: async ({ tabId }) => {
     markAgentTabMutation(tabId);
     try {

@@ -183,36 +183,79 @@ export function generateExamplesCatalog() {
 
 export { mergeExampleManifest };
 
-const MCP_STUB = resolve('src/stubs/mcp-sdk.ts');
-const NODE_MODULE_STUB = resolve('src/stubs/node-module.ts');
-const NODE_BUILTIN_STUB = resolve('src/stubs/node-only.ts');
+function assembleExampleDirectory(exampleName, exampleBuildRoot) {
+  const exampleDir = join('examples', exampleName);
+  const sourcePromptPath = join(exampleDir, 'prompt.md');
+  if (!existsSync(sourcePromptPath)) {
+    throw new Error(`Example "${exampleName}" is missing "prompt.md".`);
+  }
 
-/**
- * esbuild plugin: redirect agent-do's node-only imports to SW-safe
- * stubs.
- */
-const stubNodeOnlyImports = {
-  name: 'stub-node-only-imports',
-  setup(buildApi) {
-    buildApi.onResolve({ filter: /^@modelcontextprotocol\/sdk\// }, () => ({
-      path: MCP_STUB,
-    }));
-    buildApi.onResolve({ filter: /^node:module$/ }, () => ({
-      path: NODE_MODULE_STUB,
-    }));
-    buildApi.onResolve({ filter: /^node:/ }, () => ({
-      path: NODE_BUILTIN_STUB,
-    }));
-    buildApi.onResolve({ filter: /^just-bash$/ }, () => ({
-      path: NODE_BUILTIN_STUB,
-    }));
-  },
-};
+  mkdirSync(exampleBuildRoot, { recursive: true });
+  cpSync(sourcePromptPath, join(exampleBuildRoot, 'prompt.md'));
+
+  // Merge manifest into build output WITHOUT overwriting source examples/<name>/manifest.json (#25)
+  const defaultManifestPath = resolve('scripts/templates/manifest.json');
+  if (existsSync(defaultManifestPath)) {
+    const templateManifest = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
+    const sourceManifestPath = join(exampleDir, 'manifest.json');
+    let sourceManifest = existsSync(sourceManifestPath)
+      ? JSON.parse(readFileSync(sourceManifestPath, 'utf8'))
+      : null;
+
+    if (!sourceManifest) {
+      const promptContent = readFileSync(sourcePromptPath, 'utf8');
+      const extractedPermissions = extractPermissionsFromPrompt(promptContent);
+      if (extractedPermissions.length > 0) {
+        const titleCaseName = exampleName
+          .split('-')
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
+        sourceManifest = {
+          name: titleCaseName,
+          description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
+          permissions: extractedPermissions,
+        };
+      }
+    }
+
+    const mergedManifest = mergeExampleManifest(templateManifest, sourceManifest, exampleName);
+    const builtManifestPath = join(exampleBuildRoot, 'manifest.json');
+    writeFileSync(builtManifestPath, JSON.stringify(mergedManifest, null, 2) + '\n', 'utf8');
+  }
+
+  // Copy config.json (or template fallback) into build output
+  const sourceConfigPath = join(exampleDir, 'config.json');
+  const builtConfigPath = join(exampleBuildRoot, 'config.json');
+  if (existsSync(sourceConfigPath)) {
+    cpSync(sourceConfigPath, builtConfigPath);
+  } else {
+    const templateConfig = resolve('scripts/templates/config.json');
+    if (existsSync(templateConfig)) {
+      cpSync(templateConfig, builtConfigPath);
+    } else if (existsSync('config.json')) {
+      cpSync('config.json', builtConfigPath);
+    }
+  }
+
+  // Copy icons (example icons if present, fallback to root icons) into build output
+  const iconFiles = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];
+  for (const iconFile of iconFiles) {
+    const sourceIcon = join(exampleDir, iconFile);
+    const destIcon = join(exampleBuildRoot, iconFile);
+    if (existsSync(sourceIcon)) {
+      cpSync(sourceIcon, destIcon);
+    } else if (existsSync(iconFile)) {
+      cpSync(iconFile, destIcon);
+    }
+  }
+}
 
 async function runCli() {
   const args = process.argv.slice(2);
   const watch = args.includes('--watch');
   const prod = args.includes('--prod');
+  const allExamples = args.includes('--all-examples') || args.includes('--all');
   const noBump = args.includes('--no-bump') || Boolean(process.env.PIB_NO_BUMP);
   const bump = args.includes('--bump') && !noBump;
 
@@ -225,100 +268,40 @@ async function runCli() {
     }
   }
 
+  const examplesDir = resolve('examples');
+  const availableExamples = existsSync(examplesDir)
+    ? readdirSync(examplesDir, { withFileTypes: true })
+        .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
+        .map((dirent) => dirent.name)
+        .sort()
+    : [];
+
   let outDir = 'dist';
   let exampleBuildRoot = null;
 
-  if (exampleName) {
-    const examplesDir = resolve('examples');
-    const examples = readdirSync(examplesDir, { withFileTypes: true })
-      .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
-      .map((dirent) => dirent.name);
-
-    if (!examples.includes(exampleName)) {
+  if (exampleName && !allExamples) {
+    if (!availableExamples.includes(exampleName)) {
       console.error(`\n❌ Error: Example "${exampleName}" not found.\n`);
       console.error('Available examples:');
-      for (const ex of examples) {
+      for (const ex of availableExamples) {
         console.error(`  - ${ex}`);
       }
       process.exit(1);
     }
 
-    const exampleDir = join('examples', exampleName);
     exampleBuildRoot = join('dist', 'examples', exampleName);
     outDir = join(exampleBuildRoot, 'dist');
     console.log(`🔨 Building standalone example "${exampleName}" → ${exampleBuildRoot}/...`);
 
-    const sourcePromptPath = join(exampleDir, 'prompt.md');
-    if (!existsSync(sourcePromptPath)) {
-      console.error(`❌ Error: Example "${exampleName}" is missing "prompt.md".`);
+    try {
+      assembleExampleDirectory(exampleName, exampleBuildRoot);
+      console.log(`✨ Merged manifest written to ${join(exampleBuildRoot, 'manifest.json')} (source untouched)`);
+    } catch (err) {
+      console.error(`❌ Error building example "${exampleName}":`, err.message);
       process.exit(1);
     }
-
-    mkdirSync(exampleBuildRoot, { recursive: true });
-    cpSync(sourcePromptPath, join(exampleBuildRoot, 'prompt.md'));
-
-    // Merge manifest into build output WITHOUT overwriting source examples/<name>/manifest.json (#25)
-    const defaultManifestPath = resolve('scripts/templates/manifest.json');
-    if (existsSync(defaultManifestPath)) {
-      try {
-        const templateManifest = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
-        const sourceManifestPath = join(exampleDir, 'manifest.json');
-        let sourceManifest = existsSync(sourceManifestPath)
-          ? JSON.parse(readFileSync(sourceManifestPath, 'utf8'))
-          : null;
-
-        if (!sourceManifest) {
-          const promptContent = readFileSync(sourcePromptPath, 'utf8');
-          const extractedPermissions = extractPermissionsFromPrompt(promptContent);
-          if (extractedPermissions.length > 0) {
-            const titleCaseName = exampleName
-              .split('-')
-              .filter(Boolean)
-              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-              .join(' ');
-            sourceManifest = {
-              name: titleCaseName,
-              description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
-              permissions: extractedPermissions,
-            };
-          }
-        }
-
-        const mergedManifest = mergeExampleManifest(templateManifest, sourceManifest, exampleName);
-        const builtManifestPath = join(exampleBuildRoot, 'manifest.json');
-        writeFileSync(builtManifestPath, JSON.stringify(mergedManifest, null, 2) + '\n', 'utf8');
-        console.log(`✨ Merged manifest written to ${builtManifestPath} (source untouched)`);
-      } catch (err) {
-        console.error(`❌ Error building manifest for example:`, err.message);
-        process.exit(1);
-      }
-    }
-
-    // Copy config.json (or template fallback) into build output
-    const sourceConfigPath = join(exampleDir, 'config.json');
-    const builtConfigPath = join(exampleBuildRoot, 'config.json');
-    if (existsSync(sourceConfigPath)) {
-      cpSync(sourceConfigPath, builtConfigPath);
-    } else {
-      const templateConfig = resolve('scripts/templates/config.json');
-      if (existsSync(templateConfig)) {
-        cpSync(templateConfig, builtConfigPath);
-      } else if (existsSync('config.json')) {
-        cpSync('config.json', builtConfigPath);
-      }
-    }
-
-    // Copy icons (example icons if present, fallback to root icons) into build output
-    const iconFiles = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];
-    for (const iconFile of iconFiles) {
-      const sourceIcon = join(exampleDir, iconFile);
-      const destIcon = join(exampleBuildRoot, iconFile);
-      if (existsSync(sourceIcon)) {
-        cpSync(sourceIcon, destIcon);
-      } else if (existsSync(iconFile)) {
-        cpSync(iconFile, destIcon);
-      }
-    }
+  } else if (allExamples) {
+    console.log(`🔨 Building workspace + all ${availableExamples.length} standalone examples → dist/examples/<slug>/...`);
   } else {
     console.log('🔨 Building default workspace extension → dist/...');
   }
@@ -331,16 +314,13 @@ async function runCli() {
     sourcemap: prod ? false : 'linked',
     minify: prod,
     logLevel: 'info',
-    plugins: [stubNodeOnlyImports],
-    banner: {
-      js: 'globalThis.__zod_globalConfig = Object.assign(globalThis.__zod_globalConfig || {}, { jitless: true });',
-    },
     define: {
       'import.meta.vitest': 'undefined',
     },
   };
 
-  const includeStudio = !exampleName || args.includes('--with-studio');
+  const includeStudioInExamples = args.includes('--with-studio');
+  const includeStudio = !exampleName || includeStudioInExamples;
 
   const entries = [
     { in: 'src/background.ts', out: join(outDir, 'background.js') },
@@ -391,6 +371,59 @@ async function runCli() {
   for (const e of entries) {
     await build({ ...common, entryPoints: [e.in], outfile: e.out });
   }
+
+  if (allExamples) {
+    const runtimeFiles = [
+      'background.js',
+      'popup.js',
+      'sidepanel.js',
+      'options.js',
+      'offscreen.js',
+      'artifacts-browser.js',
+      'sandbox.js',
+      'popup.html',
+      'sidepanel.html',
+      'ui-renderer.css',
+      'options.html',
+      'offscreen.html',
+      'artifacts.html',
+      'sandbox.html',
+      ...(prod
+        ? []
+        : [
+            'background.js.map',
+            'popup.js.map',
+            'sidepanel.js.map',
+            'options.js.map',
+            'offscreen.js.map',
+            'artifacts-browser.js.map',
+            'sandbox.js.map',
+          ]),
+      ...(includeStudioInExamples
+        ? ['studio.html', 'studio.js', ...(prod ? [] : ['studio.js.map'])]
+        : []),
+    ];
+
+    for (const slug of availableExamples) {
+      const targetRoot = join('dist', 'examples', slug);
+      const targetDist = join(targetRoot, 'dist');
+      assembleExampleDirectory(slug, targetRoot);
+      mkdirSync(targetDist, { recursive: true });
+      for (const f of runtimeFiles) {
+        const srcFile = join(outDir, f);
+        if (existsSync(srcFile)) {
+          cpSync(srcFile, join(targetDist, f));
+        }
+      }
+      if (!includeStudioInExamples) {
+        rmSync(join(targetDist, 'studio.html'), { force: true });
+        rmSync(join(targetDist, 'studio.js'), { force: true });
+        rmSync(join(targetDist, 'studio.js.map'), { force: true });
+      }
+    }
+    console.log(`📂 Built all ${availableExamples.length} standalone unpacked extensions → ${resolve('dist/examples')}/`);
+  }
+
   console.log('build complete');
 
   if (exampleBuildRoot) {

@@ -1,14 +1,14 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentTabMutation } from '../events/mutation-guard';
 import { assertSafeHttpUrl } from './url-safety';
 
-export const tabNavigate = tool({
+export const tabNavigate = defineTool({
   description: 'Navigate an existing tab to a new URL, keeping the tab id stable.',
-  inputSchema: z.object({
-    tabId: z.number(),
-    url: z.string().url(),
+  parameters: obj({
+    tabId: num(),
+    url: str({ format: 'uri' }),
   }),
   execute: async ({ tabId, url }) => {
     let safeUrl: string;

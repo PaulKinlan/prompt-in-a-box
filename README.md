@@ -1,10 +1,10 @@
 # Prompt in a Box
 
-A Chrome MV3 extension whose entire behavior lives in a single markdown file ([`prompt.md`](prompt.md)). Built on [agent-do](https://www.npmjs.com/package/agent-do) and the Vercel AI SDK, it turns [`manifest.json`](manifest.json) into a capability boundary, runs an event- and alarm-driven agent loop in a service worker, persists state in OPFS and `chrome.storage.local`, and ships with an in-browser Extension Studio and 31 ready-to-run examples (introduced in [where prompts run](https://aifoc.us/where-prompts-run)).
+A Chrome MV3 extension whose entire behavior lives in a single markdown file ([`prompt.md`](prompt.md)). Built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core), [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai), and [`@earendil-works/pi-schema`](https://www.npmjs.com/package/@earendil-works/pi-schema), it turns [`manifest.json`](manifest.json) into a capability boundary, runs an event- and alarm-driven agent loop in a service worker, persists state in OPFS and `chrome.storage.local`, and ships with an in-browser Extension Studio and 31 ready-to-run examples (introduced in [where prompts run](https://aifoc.us/where-prompts-run)).
 
 > [!IMPORTANT]
 > **Security & Sandbox Boundaries**
-> - **No-`eval` MV3 CSP**: Extension pages enforce `script-src 'self'` with `jitless: true` Zod validation (`src/zod-jitless.ts`) and `connect-src` restricted strictly to Anthropic, Google Gemini, and OpenAI endpoints.
+> - **No-`eval` MV3 CSP**: Extension pages enforce `script-src 'self'` with zero-`eval` JSON Schema validation (`@earendil-works/pi-schema`) and `connect-src` restricted strictly to Anthropic, Google Gemini, and OpenAI endpoints.
 > - **Capability & Permission Gating**: Chrome permissions in [`manifest.json`](manifest.json) and policies in [`config.json`](config.json) gate all 76 tools and 28 event listeners; `pageAccessGate` verifies `http:`/`https:`, `scripting`, and host permissions before DOM injection.
 > - **Message Guard & UI Sanitizer**: `src/security/message-guard.ts` verifies sender extension origin and enforces `ui.allow*` policies in the service worker; `src/security/ui-sanitizer.ts` allowlists `chrome-api` actions, validates URLs/icons/images, and strips model-supplied `customCss`.
 > - **Sandboxed `code_mode` & Prompt Fencing**: Dynamic scripts run in an opaque-origin MV3 sandbox (`dist/sandbox.html`, `connect-src 'none'`, no `chrome.*`) with nonce-verified RPCs; untrusted tab/event metadata is stripped of control/bidi chars and fenced in `<tool_output>`. See [Security Model](docs/security-model.md).
@@ -32,7 +32,7 @@ npm run pack <slug>       # build + pack standalone example into examples/<slug>
 
 ```mermaid
 flowchart LR
-  Triggers["Triggers and Events (alarms, commands, omnibox, menus, UI)"] --> SW["Service Worker (background.ts + agent-do)"]
+  Triggers["Triggers and Events (alarms, commands, omnibox, menus, UI)"] --> SW["Service Worker (background.ts + Pi SDK)"]
   Prompt["prompt.md and config.json (plus Studio override)"] --> SW
   Manifest["manifest.json (Permissions and CSP Boundary)"] --> Gate["Permission and Policy Gate (tools + events)"]
   Gate --> SW
@@ -48,8 +48,8 @@ flowchart LR
 On every wake (`install`, `update`, `startup`, `alarm`, `event`, `manual`, or `onboarding-test`), `src/background.ts`:
 
 1. Loads the active prompt ([`prompt.md`](prompt.md) or Studio Live Override) via `chrome.runtime.getURL`.
-2. Builds a `ToolSet` containing only granted, policy-allowed Chrome tools plus enabled provider-native tools.
-3. Drains up to 50 queued Chrome events from OPFS, injects local time, `agentSettings`, and fenced tab/group context, and runs `agent-do`'s `runAgentLoop` (`maxIterations: 12`, 4.5-minute keepalive guard).
+2. Builds the granted, policy-allowed Chrome tool registry (`src/tools/define.ts`) and attaches enabled provider-native tools (`src/provider-tools.ts`, including a custom Google stream wrapper for grounding and code execution).
+3. Drains up to 50 queued Chrome events from OPFS, injects local time, `agentSettings`, and fenced tab/group context, and runs the Pi SDK agent loop (`runPiAgentLoop` in `src/pi-runtime.ts`, `maxIterations: 12`, 4.5-minute keepalive guard).
 4. Streams live telemetry, records reversible action history (`action_toast` / `action_undo`), writes full audit traces to OPFS (`audit/<runId>.json`), and lets Chrome suspend the idle service worker.
 
 ## What It Does
@@ -80,8 +80,8 @@ API keys are stored *per provider* in `chrome.storage.local`; only the active pr
 | [Configuration & Manifest](docs/configuration.md) | Complete [`config.json`](config.json) schema, precedence, provider/model/schedule/permission policy locks, `agentSettings`, all `ui.*` / `features.*` flags, [`manifest.json`](manifest.json), and manifest merging rules. |
 | [Prompt & Studio Guide](docs/prompt-and-studio.md) | Authoring [`prompt.md`](prompt.md), lifecycle/bootstrap hooks, declarative ```` ```ui ```` schemas & `ui_update`, `code_mode` + zero-token `onEvents` scripts, action undo, and Extension Studio (`dist/studio.html`). |
 | [Tools, Events & Storage](docs/tools-events-and-storage.md) | MV3 service worker execution loop, 7 run triggers, scheduling & jitter guard, all 76 Chrome tools, provider-native tools, offscreen document, 28 event sources, OPFS, artifacts, and audit log. |
-| [CLI & Packaging](docs/cli-and-packaging.md) | `build`, `watch`, `use`, `create`, `icons`, `pack`, `release`, `bump`, `version:status`, `typecheck`, and `test` workflows, Node/MCP stubs, and content-hash semver bumping. |
-| [Security Model](docs/security-model.md) | No-`eval` MV3 CSP, jitless Zod, `sandbox.html` isolation, `message-guard`, `ui-sanitizer`, `<tool_output>` untrusted fencing, `mutation-guard` loop suppression, and secret/config custody. |
+| [CLI & Packaging](docs/cli-and-packaging.md) | `build`, `watch`, `use`, `create`, `icons`, `pack`, `release`, `bump`, `version:status`, `typecheck`, and `test` workflows, zero-stub browser bundling, and content-hash semver bumping. |
+| [Security Model](docs/security-model.md) | No-`eval` MV3 CSP, zero-`eval` `@earendil-works/pi-schema`, `sandbox.html` isolation, `message-guard`, `ui-sanitizer`, `<tool_output>` untrusted fencing, `mutation-guard` loop suppression, and secret/config custody. |
 | [Examples Catalogue](docs/examples.md) | Directory of all 31 demo prompts in `examples/`, manifest extras (`commands`, `omnibox`, `agentSettings`), and proof-of-concept caveats. |
 | [Examples Guide](examples/README.md) | Per-example build (`npm run build <slug>`), package (`npm run pack <slug>`), and root activation (`npm run use <slug>`) rules. |
 
@@ -89,7 +89,7 @@ API keys are stored *per provider* in `chrome.storage.local`; only the active pr
 
 - **Swap behavior**: Replace [`prompt.md`](prompt.md) (or run `npm run use <example-slug>`). Nothing in `background.ts`, `config.ts`, `popup.ts`, or `src/tools/` is tied to a single prompt.
 - **Add Chrome capabilities**: Declare permissions in [`manifest.json`](manifest.json) (`permissions` or `optional_permissions`), add a tool module in `src/tools/`, register it in `src/tools/index.ts`, and rebuild (`npm run build`).
-- **Keep `mcpServers` unset**: `agent-do`'s MCP transports require `node:child_process`, which is stubbed out in `src/stubs/` because MV3 service workers cannot spawn subprocesses.
+- **Pure browser-native bundle**: `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, and `@earendil-works/pi-schema` bundle cleanly for Chrome MV3 service workers with zero Node.js stubs and zero `eval` / `new Function` usage.
 
 ## Layout
 
@@ -100,7 +100,8 @@ prompt.md               – active extension behavior & optional declarative ```
 icon*.png               – extension icons (16/32/48/128 + icon.png); regenerate with `npm run icons`
 build.js                – esbuild bundler → dist/ (or dist/examples/<slug>/)
 src/
-  background.ts         – MV3 service worker: triggers, alarms, agent-do loop, RPC router
+  background.ts         – MV3 service worker: triggers, alarms, Pi SDK agent loop, RPC router
+  pi-runtime.ts         – Pi SDK runtime wrapper (Agent loop, model registry, Google stream hooks)
   config.ts             – configuration precedence, policy locks, Studio live override
   capabilities.ts       – Chrome capability catalog & prompt permission inference
   code-mode.ts          – sandboxed JS runner, saved routines, onEvents fast path
@@ -114,13 +115,12 @@ src/
   page-reader.ts        – DOM reader-mode extraction & pageAccessGate
   offscreen.ts          – offscreen DOM worker (clipboard, DOMParser, sandbox iframe host)
   sandbox.ts            – isolated opaque-origin sandbox runtime & teach guards
-  provider-tools.ts     – Anthropic / Google / OpenAI server-executed tools
+  provider-tools.ts     – Anthropic / Google / OpenAI native provider tools & Google grounding/code-execution wrapper
   popup.ts / sidepanel.ts / options.ts / artifacts-browser.ts / studio.ts
-  tools/                – 76 Chrome API tools (one module per capability area)
+  tools/                – 76 Chrome API tools (`defineTool` + `@earendil-works/pi-schema`)
   events/               – 28 Chrome event sources, OPFS JSONL queue, self-mutation guard
   security/             – message-guard.ts, ui-sanitizer.ts, untrusted.ts
   storage/              – OPFS wrapper & state key namespace protection
-  stubs/                – build-time MCP SDK & Node built-in shims for service worker
 scripts/
   create.js             – `npm run create`: multimodal AI scaffolder into examples/<slug>/
   use.js                – `npm run use`: activate an example in root (backs up to .pib-backup/)
@@ -130,7 +130,7 @@ scripts/
   run-tests.js          – esbuild + `node --test` runner for pure-Node unit tests
   lib/manifest-merge.js – shared MV3 permission/host/CSP merging for build & use
 examples/               – 31 standalone prompt-driven Chrome extension examples
-tests/                  – unit tests (event-queue, manifest-merge, opfs-pruning, scheduling, ui-security)
+tests/                  – unit tests (event-queue, manifest-merge, opfs-pruning, pi-runtime, scheduling, tooling, ui-security)
 docs/                   – architecture, configuration, tooling, security, and example docs
 ```
 

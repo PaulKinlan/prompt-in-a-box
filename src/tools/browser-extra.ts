@@ -1,15 +1,15 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { createArtifact } from '../artifacts';
 import { sanitizeUntrustedText } from '../security/untrusted';
+import { defineTool } from './define';
 
 /**
  * sessions: get recently closed tabs and windows.
  */
-export const sessionsRecent = tool({
+export const sessionsRecent = defineTool({
   description: 'Get recently closed tabs and windows.',
-  inputSchema: z.object({
-    maxResults: z.number().int().min(1).max(25).optional().describe('Max sessions to return (default 10).'),
+  parameters: obj({
+    maxResults: opt(int({ minimum: 1, maximum: 25, description: 'Max sessions to return (default 10).' })),
   }),
   execute: async ({ maxResults }) => {
     try {
@@ -37,10 +37,10 @@ export const sessionsRecent = tool({
 /**
  * sessions: restore a recently closed tab or window.
  */
-export const sessionsRestore = tool({
+export const sessionsRestore = defineTool({
   description: 'Restore a recently closed tab or window by its sessionId.',
-  inputSchema: z.object({
-    sessionId: z.string().optional().describe('Session ID to restore. If omitted, restores the most recently closed.'),
+  parameters: obj({
+    sessionId: opt(str({ description: 'Session ID to restore. If omitted, restores the most recently closed.' })),
   }),
   execute: async ({ sessionId }) => {
     try {
@@ -68,9 +68,9 @@ export const sessionsRestore = tool({
 /**
  * topSites: get user's most visited sites.
  */
-export const topSitesGet = tool({
+export const topSitesGet = defineTool({
   description: 'Get the top sites most frequently visited by the user.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const sites = await chrome.topSites.get();
@@ -90,12 +90,12 @@ export const topSitesGet = tool({
 /**
  * cookies: get cookies for a domain or url.
  */
-export const cookiesGet = tool({
+export const cookiesGet = defineTool({
   description: 'Get cookies matching a domain or URL.',
-  inputSchema: z.object({
-    url: z.string().optional().describe('URL to match cookies for.'),
-    domain: z.string().optional().describe('Domain to match cookies for.'),
-    name: z.string().optional().describe('Cookie name to match.'),
+  parameters: obj({
+    url: opt(str({ description: 'URL to match cookies for.' })),
+    domain: opt(str({ description: 'Domain to match cookies for.' })),
+    name: opt(str({ description: 'Cookie name to match.' })),
   }),
   execute: async ({ url, domain, name }) => {
     try {
@@ -126,17 +126,17 @@ export const cookiesGet = tool({
 /**
  * cookies: set a cookie.
  */
-export const cookiesSet = tool({
+export const cookiesSet = defineTool({
   description: 'Set a cookie for a URL.',
-  inputSchema: z.object({
-    url: z.string().describe('URL to associate with the cookie.'),
-    name: z.string().describe('Cookie name.'),
-    value: z.string().describe('Cookie value.'),
-    domain: z.string().optional(),
-    path: z.string().optional(),
-    secure: z.boolean().optional(),
-    httpOnly: z.boolean().optional(),
-    expirationDate: z.number().optional(),
+  parameters: obj({
+    url: str({ description: 'URL to associate with the cookie.' }),
+    name: str({ description: 'Cookie name.' }),
+    value: str({ description: 'Cookie value.' }),
+    domain: opt(str()),
+    path: opt(str()),
+    secure: opt(bool()),
+    httpOnly: opt(bool()),
+    expirationDate: opt(num()),
   }),
   execute: async ({ url, name, value, domain, path, secure, httpOnly, expirationDate }) => {
     try {
@@ -160,11 +160,11 @@ export const cookiesSet = tool({
 /**
  * cookies: remove a cookie.
  */
-export const cookiesRemove = tool({
+export const cookiesRemove = defineTool({
   description: 'Remove a cookie by URL and name.',
-  inputSchema: z.object({
-    url: z.string().describe('URL associated with the cookie.'),
-    name: z.string().describe('Cookie name to remove.'),
+  parameters: obj({
+    url: str({ description: 'URL associated with the cookie.' }),
+    name: str({ description: 'Cookie name to remove.' }),
   }),
   execute: async ({ url, name }) => {
     try {
@@ -179,14 +179,14 @@ export const cookiesRemove = tool({
 /**
  * browsingData: remove browsing data.
  */
-export const browsingDataRemove = tool({
+export const browsingDataRemove = defineTool({
   description: 'Remove browsing data (cache, cookies, downloads, history) since a timestamp.',
-  inputSchema: z.object({
-    sinceMs: z.number().optional().describe('Clear data since timestamp in ms (default 0 = everything).'),
-    cache: z.boolean().optional(),
-    cookies: z.boolean().optional(),
-    downloads: z.boolean().optional(),
-    history: z.boolean().optional(),
+  parameters: obj({
+    sinceMs: opt(num({ description: 'Clear data since timestamp in ms (default 0 = everything).' })),
+    cache: opt(bool()),
+    cookies: opt(bool()),
+    downloads: opt(bool()),
+    history: opt(bool()),
   }),
   execute: async ({ sinceMs, cache, cookies, downloads, history }) => {
     try {
@@ -210,10 +210,10 @@ export const browsingDataRemove = tool({
 /**
  * pageCapture: save tab as MHTML archive.
  */
-export const pageCaptureMhtml = tool({
+export const pageCaptureMhtml = defineTool({
   description: 'Capture a page as an MHTML archive and store it as an artifact.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID to capture (defaults to active tab).'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID to capture (defaults to active tab).' })),
   }),
   execute: async ({ tabId }) => {
     try {
@@ -258,11 +258,11 @@ export const pageCaptureMhtml = tool({
 /**
  * search: query the default browser search provider.
  */
-export const browserSearch = tool({
+export const browserSearch = defineTool({
   description: 'Perform a search using the user default search engine in a new or current tab.',
-  inputSchema: z.object({
-    text: z.string().describe('Search query string.'),
-    disposition: z.enum(['CURRENT_TAB', 'NEW_TAB', 'NEW_WINDOW']).optional().describe('Where to open results (default NEW_TAB).'),
+  parameters: obj({
+    text: str({ description: 'Search query string.' }),
+    disposition: opt(oneOf(['CURRENT_TAB', 'NEW_TAB', 'NEW_WINDOW'] as const, { description: 'Where to open results (default NEW_TAB).' })),
   }),
   execute: async ({ text, disposition }) => {
     try {
@@ -280,12 +280,12 @@ export const browserSearch = tool({
 /**
  * tts: text-to-speech speak.
  */
-export const ttsSpeak = tool({
+export const ttsSpeak = defineTool({
   description: 'Speak text aloud using Chrome text-to-speech engine.',
-  inputSchema: z.object({
-    text: z.string().describe('Text to speak.'),
-    rate: z.number().min(0.1).max(10).optional().describe('Speaking rate (default 1.0).'),
-    pitch: z.number().min(0).max(2).optional().describe('Speaking pitch (default 1.0).'),
+  parameters: obj({
+    text: str({ description: 'Text to speak.' }),
+    rate: opt(num({ minimum: 0.1, maximum: 10, description: 'Speaking rate (default 1.0).' })),
+    pitch: opt(num({ minimum: 0, maximum: 2, description: 'Speaking pitch (default 1.0).' })),
   }),
   execute: async ({ text, rate, pitch }) => {
     try {
@@ -303,9 +303,9 @@ export const ttsSpeak = tool({
 /**
  * tts: stop text-to-speech.
  */
-export const ttsStop = tool({
+export const ttsStop = defineTool({
   description: 'Stop any currently playing text-to-speech audio.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       chrome.tts.stop();
@@ -319,10 +319,10 @@ export const ttsStop = tool({
 /**
  * power: manage keep awake state.
  */
-export const powerKeepAwake = tool({
+export const powerKeepAwake = defineTool({
   description: 'Request Chrome keep the display or system awake, or release keep awake.',
-  inputSchema: z.object({
-    level: z.enum(['display', 'system', 'release']).describe("Keep awake level: 'display', 'system', or 'release' to release."),
+  parameters: obj({
+    level: oneOf(['display', 'system', 'release'] as const, { description: "Keep awake level: 'display', 'system', or 'release' to release." }),
   }),
   execute: async ({ level }) => {
     try {
@@ -341,9 +341,9 @@ export const powerKeepAwake = tool({
 /**
  * management: list installed extensions and apps.
  */
-export const extensionsList = tool({
+export const extensionsList = defineTool({
   description: 'List installed extensions and apps with their ID, name, enabled status, and permissions.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const items = await chrome.management.getAll();
@@ -367,10 +367,10 @@ export const extensionsList = tool({
 /**
  * webNavigation: get frames for a tab.
  */
-export const webNavigationFrames = tool({
+export const webNavigationFrames = defineTool({
   description: 'Get all frames for a tab using chrome.webNavigation.',
-  inputSchema: z.object({
-    tabId: z.number().describe('Tab ID to get frames for.'),
+  parameters: obj({
+    tabId: num({ description: 'Tab ID to get frames for.' }),
   }),
   execute: async ({ tabId }) => {
     try {
@@ -393,9 +393,9 @@ export const webNavigationFrames = tool({
 /**
  * system.cpu: get CPU info.
  */
-export const systemCpuInfo = tool({
+export const systemCpuInfo = defineTool({
   description: 'Get CPU architecture, model name, and processor usage.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const info = await chrome.system.cpu.getInfo();
@@ -414,9 +414,9 @@ export const systemCpuInfo = tool({
 /**
  * system.memory: get memory info.
  */
-export const systemMemoryInfo = tool({
+export const systemMemoryInfo = defineTool({
   description: 'Get physical memory capacity and available capacity in bytes.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const info = await chrome.system.memory.getInfo();
@@ -433,9 +433,9 @@ export const systemMemoryInfo = tool({
 /**
  * system.storage: get storage devices info.
  */
-export const systemStorageInfo = tool({
+export const systemStorageInfo = defineTool({
   description: 'Get information about attached storage devices.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const devices = await chrome.system.storage.getInfo();
@@ -456,9 +456,9 @@ export const systemStorageInfo = tool({
 /**
  * system.display: get display monitors info.
  */
-export const systemDisplayInfo = tool({
+export const systemDisplayInfo = defineTool({
   description: 'Get information about connected displays and monitors.',
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     try {
       const displays = await chrome.system.display.getInfo({});

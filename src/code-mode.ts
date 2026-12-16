@@ -18,7 +18,7 @@ import { emitAgentLog } from './logger';
 import { recordToolMutationFromCall } from './events/mutation-guard';
 import { withKeyLock } from './storage/mutex';
 import { getCurrentRunId, setCurrentRunId } from './action-history';
-import type { ToolSet } from 'ai';
+import type { ToolRegistry } from './tools/define';
 import type { AuditToolCall } from './audit';
 
 const BLOCKED_SANDBOX_TOOLS = new Set(['code_mode', 'run_code', 'code_scripts']);
@@ -29,7 +29,7 @@ export interface CodeSession {
   runId: string;
   maxToolCalls: number;
   toolCallsCount: number;
-  tools: ToolSet;
+  tools: ToolRegistry;
   recordToolCall?: (call: AuditToolCall) => void;
   readCache?: Map<string, Promise<unknown>>;
   signal?: AbortSignal;
@@ -39,7 +39,7 @@ const activeSessions = new Map<string, CodeSession>();
 
 export interface ActiveRunToolContext {
   runId: string;
-  tools: ToolSet;
+  tools: ToolRegistry;
   recordToolCall?: (call: AuditToolCall) => void;
   signal?: AbortSignal;
 }
@@ -120,7 +120,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   type_text: 'type_text',
 };
 
-export function resolveToolName(rawName: string, availableTools: ToolSet): string | null {
+export function resolveToolName(rawName: string, availableTools: ToolRegistry): string | null {
   if (availableTools[rawName]) return rawName;
 
   const snake = camelToSnake(rawName);
@@ -224,33 +224,14 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
     }
   }
 
-  // Validate tool arguments against the tool's Zod inputSchema if present
+  // Validate tool arguments via the tool's pi-schema validator if present
   let args: unknown = normalizedArgs;
-  const inputSchema = (
-    toolObj as {
-      inputSchema?: {
-        safeParse?: (input: unknown) => {
-          success: boolean;
-          data?: unknown;
-          error?: {
-            message?: string;
-            issues?: Array<{ path?: Array<string | number>; message: string }>;
-          };
-        };
-      };
-    }
-  ).inputSchema;
-  if (inputSchema && typeof inputSchema.safeParse === 'function') {
-    const parsed = inputSchema.safeParse(normalizedArgs);
-    if (!parsed.success) {
-      const details = parsed.error?.issues?.length
-        ? parsed.error.issues
-            .map((issue) => `${(issue.path ?? []).join('.') || 'input'}: ${issue.message}`)
-            .join('; ')
-        : parsed.error?.message || 'Invalid tool arguments';
+  if (typeof toolObj.validate === 'function') {
+    const parsed = toolObj.validate(normalizedArgs);
+    if (!parsed.ok) {
       return {
         ok: false,
-        error: `Invalid arguments for tool '${resolvedName}': ${details}`,
+        error: `Invalid arguments for tool '${resolvedName}': ${parsed.error}`,
       };
     }
     args = parsed.data;
@@ -311,9 +292,9 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
   );
 
   const execPromise = (async () => {
-    return (toolObj.execute as any)(args, {
+    return await toolObj.execute(args, {
       toolCallId: msg?.callId || `code_call_${Date.now()}`,
-      messages: [],
+      signal: session.signal,
     });
   })();
 
@@ -567,7 +548,7 @@ export async function executeCodeMode(
 
   const runId = effectiveContext?.runId || `run_${Date.now()}`;
   const rawTools = effectiveContext?.tools || {};
-  const filteredTools: ToolSet = {};
+  const filteredTools: ToolRegistry = {};
   for (const [toolName, toolDef] of Object.entries(rawTools)) {
     if (!BLOCKED_SANDBOX_TOOLS.has(toolName)) {
       filteredTools[toolName] = toolDef;
@@ -714,7 +695,7 @@ export async function executeCodeMode(
  */
 export async function tryRunSavedEventScripts(
   event: { at: number; source: string; payload: unknown },
-  getToolsForFastPath: () => Promise<ToolSet>,
+  getToolsForFastPath: () => Promise<ToolRegistry>,
 ): Promise<{ handled: boolean; scriptName?: string; result?: unknown }> {
   if (activeRunContext !== null) {
     return { handled: false };
@@ -735,7 +716,7 @@ export async function tryRunSavedEventScripts(
     return { handled: false };
   }
 
-  let tools: ToolSet;
+  let tools: ToolRegistry;
   try {
     tools = await getToolsForFastPath();
   } catch {
@@ -802,7 +783,7 @@ export async function tryRunSavedEventScripts(
  * the active tools granted to this run, ensuring the model knows how to batch
  * operations dynamically without requiring hardcoded code in prompt.md.
  */
-export async function buildRuntimeCodeModePrompt(availableTools: ToolSet): Promise<string> {
+export async function buildRuntimeCodeModePrompt(availableTools: ToolRegistry): Promise<string> {
   const toolNames = Object.keys(availableTools).filter(
     (name) => name !== 'code_mode' && name !== 'run_code' && name !== 'code_scripts',
   );

@@ -12,16 +12,15 @@ Prompt in a Box treats the Chrome Extension (`.crx`) manifest and browser runtim
   ```
   - No `eval`, no `new Function`, no inline `<script>` execution, and no network connections beyond the three configured LLM provider endpoints (`connect-src`).
   - Even if a popup or extension page UI were compromised, it cannot exfiltrate data to arbitrary origins.
-- **Jitless Zod v4 (`src/zod-jitless.ts` + `build.js` banner)**:
-  - Zod v4 normally probes `new Function("")` during first schema initialization (`allowsEval`), which Chromium blocks and logs as an MV3 CSP violation (`eval-sha256-...`).
-  - Both `build.js` (via esbuild `banner`) and `src/zod-jitless.ts` configure `globalThis.__zod_globalConfig.jitless = true` and `z.config({ jitless: true })` so all schema validation runs completely eval-free.
+- **Zero-`eval` Schema Validation (`@earendil-works/pi-schema`)**:
+  - All 76 tool schemas and structured Studio/CLI schemas use `@earendil-works/pi-schema`, which compiles JSON Schema directly into plain JS closures with zero `eval` and zero `new Function` — producing zero MV3 CSP violations without needing runtime flags or JIT workarounds.
 
 ## 2. Isolated `code_mode` & HTML Rendering Sandbox
 
 When the agent needs to batch JavaScript operations (`code_mode`) or the Artifacts Browser renders untrusted HTML artifacts, execution is isolated inside Chrome's MV3 sandbox page (`dist/sandbox.html`, declared in `manifest.json` under `sandbox.pages`):
 
 ```text
-sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:;
+sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; form-action 'none'; img-src data: blob:;
 ```
 
 Security properties enforced across [`src/sandbox.ts`](../src/sandbox.ts) and [`src/code-mode.ts`](../src/code-mode.ts):
@@ -84,4 +83,4 @@ All untrusted browser metadata injected into the agent's user message in `src/ba
 - **Private Prompts & Config**: `prompt.md` and `config.json` are read internally via `chrome.runtime.getURL()` from extension contexts only and are **never** exposed in `web_accessible_resources` (`scripts/lib/manifest-merge.js` actively strips them if present).
 - **Protected Storage Keys (`src/storage/state-keys.ts`)**: `storage_get` / `storage_set` and declarative UI `storageKey` / `dataKey` bindings normalize user state under `state:<shortKey>` and block access to reserved system keys (`keys`, `provider`, `model`, `studioLiveOverride`, `__pib_*`, etc.).
 - **API Key Custody**: API keys live exclusively in `chrome.storage.local` and are transmitted only to the selected provider's HTTPS endpoint (`api.anthropic.com`, `generativelanguage.googleapis.com`, or `api.openai.com`).
-- **Stubbed Node / MCP Transports (`src/stubs/`)**: `agent-do`'s transitive MCP SDK and `node:*` / `just-bash` imports are replaced at build time in `build.js` with failing runtime shims because Chrome service workers cannot spawn subprocesses (`mcpServers` must remain unset).
+- **Zero Node / Subprocess Stubs Needed**: `@earendil-works/pi-agent-core` has zero `node:*` imports at its root export, and `@earendil-works/pi-ai` providers are imported individually (`google`, `anthropic`, `openai`) so Node-only or Bedrock transports are never bundled into the MV3 service worker.

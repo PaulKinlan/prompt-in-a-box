@@ -1,15 +1,15 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { int, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { sanitizeUntrustedText } from '../security/untrusted';
+import { defineTool } from './define';
 
-export const historySearch = tool({
+export const historySearch = defineTool({
   description:
     'Search the user\'s browsing history. Optional date bounds in ms-since-epoch. Returns up to 100 results.',
-  inputSchema: z.object({
-    text: z.string().describe('Free-text query (matches URL and title)'),
-    startTime: z.number().optional(),
-    endTime: z.number().optional(),
-    maxResults: z.number().int().positive().max(100).optional().describe('Default 50'),
+  parameters: obj({
+    text: str({ description: 'Free-text query (matches URL and title)' }),
+    startTime: opt(num()),
+    endTime: opt(num()),
+    maxResults: opt(int({ minimum: 1, maximum: 100, description: 'Default 50' })),
   }),
   execute: async ({ text, startTime, endTime, maxResults }) => {
     const items = await chrome.history.search({

@@ -1,11 +1,11 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentTabMutation } from '../events/mutation-guard';
 
-export const tabDuplicate = tool({
+export const tabDuplicate = defineTool({
   description: 'Duplicate a tab. Returns the new tab id.',
-  inputSchema: z.object({ tabId: z.number() }),
+  parameters: obj({ tabId: num() }),
   execute: async ({ tabId }) => {
     let sourceTab: chrome.tabs.Tab;
     try {

@@ -3,13 +3,14 @@
   "version": "0.7.28",
   "private": true,
   "license": "Apache-2.0",
-  "description": "A Chrome extension whose entire logic is a prompt. Load prompt.md, run an agent-do loop on a schedule, act through Chrome APIs granted by the manifest.",
+  "description": "A Chrome extension whose entire logic is a prompt. Load prompt.md, run a Pi SDK agent loop on a schedule, act through Chrome APIs granted by the manifest.",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "node build.js",
+    "build:examples": "node build.js --all-examples",
     "watch": "node build.js --watch",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.js",
@@ -22,12 +23,9 @@
     "icons": "node scripts/gen-icons.js"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.83",
-    "@ai-sdk/google": "^4.0.100",
-    "@ai-sdk/openai": "^4.0.97",
-    "agent-do": "^0.7.0",
-    "ai": "^7.0.145",
-    "zod": "^4.6.7"
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-schema": "^1.10.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.5",

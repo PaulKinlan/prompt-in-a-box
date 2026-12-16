@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordSortSnapshotIfNeeded } from './action-toast';
 import { recordAction, type TabGroupColor } from '../action-history';
 import {
@@ -8,10 +8,10 @@ import {
   markAgentTabMutation,
 } from '../events/mutation-guard';
 
-export const tabUngroup = tool({
+export const tabUngroup = defineTool({
   description: 'Remove one or more tabs from their tab groups so they become ungrouped again.',
-  inputSchema: z.object({
-    tabIds: z.array(z.number()).min(1).describe('Tab IDs to ungroup.'),
+  parameters: obj({
+    tabIds: arr(num(), { minItems: 1, description: 'Tab IDs to ungroup.' }),
   }),
   execute: async ({ tabIds }) => {
     await recordSortSnapshotIfNeeded();

@@ -1,267 +1,379 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, map, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
 const DYNAMIC_UI_KEY = '__pib_dynamic_ui';
 
-export const uiUpdate = tool({
+export const uiUpdate = defineTool({
   description:
     'Update the dynamic, declarative UI specification displayed in the popup or side panel. This enables the agent to completely redesign the runtime UI view dynamically with rich interactive components, themes, and layout modes.',
-  inputSchema: z.object({
-    title: z.string().describe('The title of the UI view displayed at the top of the popup or sidepanel.'),
-    theme: z
-      .enum(['default', 'glassmorphic', 'compact', 'neon-dark', 'warm-editorial'])
-      .default('default')
-      .describe('Visual theme styling to apply.'),
-    layoutMode: z
-      .enum(['stack', 'bento-grid', 'two-column', 'tabbed', 'chat-first', 'compact-feed'])
-      .default('stack')
-      .describe('Layout presentation mode (e.g. stack, 2-column bento-grid, tabbed sections, or chat-first).'),
-    themeConfig: z
-      .object({
-        accentColor: z.string().optional().describe('CSS accent color (e.g. #6366f1).'),
-        backgroundGradient: z.string().optional().describe('Custom CSS background gradient.'),
-        cardOpacity: z.number().optional().describe('Card opacity 0.0 - 1.0.'),
-        blurPx: z.number().optional().describe('Backdrop blur in px for glassmorphic theme.'),
-        borderRadiusPx: z.number().optional().describe('Border radius in px.'),
-        textColor: z.string().optional().describe('Main text color.'),
-        customCss: z.string().optional().describe('Scoped custom CSS rules to inject.'),
-      })
-      .optional()
-      .describe('Optional custom theme styling tokens.'),
-    components: z.array(
-      z.object({
-        type: z
-          .enum([
-            'header',
-            'text',
-            'button',
-            'alert',
-            'toast',
-            'list',
-            'input',
-            'textarea',
-            'password',
-            'select',
-            'radio',
-            'checkbox',
-            'switch',
-            'toggle',
-            'date-time',
-            'file',
-            'slider',
-            'metrics',
-            'table',
-            'key-value',
-            'progress',
-            'task-list',
-            'chat',
-            'summary',
-            'card',
-            'cards',
-            'carousel',
-            'dialog',
-            'menu',
-            'icon',
-            'image',
-            'action-list',
-            'action-history',
-            'divider',
-          ])
-          .describe('Component type to render.'),
-        id: z.string().optional().describe('Unique identifier for interactive elements. Crucial for catching interaction event click/change callbacks.'),
-        storageKey: z.string().optional().describe('Optional key in chrome.storage.local to automatically bind and hydrate dynamic data from.'),
-        dataKey: z.string().optional().describe('Alias for storageKey for dynamic data binding.'),
-        text: z.string().optional().describe('Text content of the element (headers, text, button labels, or alert texts).'),
-        subtitle: z.string().optional().describe('Secondary subtitle or explanatory text.'),
-        intent: z.enum(['info', 'success', 'warning', 'danger']).optional().describe('Styling intent for alerts or buttons.'),
-        span: z.number().optional().describe('Grid column span in bento-grid layout (1 or 2).'),
-        action: z
-          .enum(['trigger-run', 'chrome-api', 'undo-last', 'undo-action', 'open-studio', 'chat-message', 'none'])
-          .optional()
-          .describe('Behavior on click: "trigger-run" alerts the agent loop, "chrome-api" runs a client-side Chrome API, "undo-last" reverts recent action, "open-studio" opens Studio, "chat-message" sends a message to the agent.'),
-        actionId: z.string().optional().describe('The action ID to revert when action is "undo-action".'),
-        apiMethod: z
-          .string()
-          .optional()
-          .describe(
-            'Allowlisted chrome API method when action is chrome-api (tabs.create, tabs.update, tabs.highlight, windows.update, runtime.openOptionsPage, sidePanel.open).',
+  parameters: obj({
+    title: str({ description: 'The title of the UI view displayed at the top of the popup or sidepanel.' }),
+    theme: opt(
+      oneOf(['default', 'glassmorphic', 'compact', 'neon-dark', 'warm-editorial'] as const, {
+        default: 'default',
+        description: 'Visual theme styling to apply.',
+      }),
+    ),
+    layoutMode: opt(
+      oneOf(['stack', 'bento-grid', 'two-column', 'tabbed', 'chat-first', 'compact-feed'] as const, {
+        default: 'stack',
+        description:
+          'Layout presentation mode (e.g. stack, 2-column bento-grid, tabbed sections, or chat-first).',
+      }),
+    ),
+    themeConfig: opt(
+      obj(
+        {
+          accentColor: opt(str({ description: 'CSS accent color (e.g. #6366f1).' })),
+          backgroundGradient: opt(str({ description: 'Custom CSS background gradient.' })),
+          cardOpacity: opt(num({ description: 'Card opacity 0.0 - 1.0.' })),
+          blurPx: opt(num({ description: 'Backdrop blur in px for glassmorphic theme.' })),
+          borderRadiusPx: opt(num({ description: 'Border radius in px.' })),
+          textColor: opt(str({ description: 'Main text color.' })),
+          customCss: opt(str({ description: 'Scoped custom CSS rules to inject.' })),
+        },
+        { description: 'Optional custom theme styling tokens.' },
+      ),
+    ),
+    components: arr(
+      obj(
+        {
+          type: oneOf(
+            [
+              'header',
+              'text',
+              'button',
+              'alert',
+              'toast',
+              'list',
+              'input',
+              'textarea',
+              'password',
+              'select',
+              'radio',
+              'checkbox',
+              'switch',
+              'toggle',
+              'date-time',
+              'file',
+              'slider',
+              'metrics',
+              'table',
+              'key-value',
+              'progress',
+              'task-list',
+              'chat',
+              'summary',
+              'card',
+              'cards',
+              'carousel',
+              'dialog',
+              'menu',
+              'icon',
+              'image',
+              'action-list',
+              'action-history',
+              'divider',
+            ] as const,
+            { description: 'Component type to render.' },
           ),
-        apiArgs: z.array(z.string()).optional().describe('The arguments to pass to the chrome API method.'),
-        placeholder: z.string().optional().describe('Placeholder text for inputs, textareas, selects, or chat box.'),
-        value: z.any().optional().describe('Default or current value of the input/control.'),
-        checked: z.boolean().optional().describe('Checked state for checkbox, switch, or toggle.'),
-        options: z
-          .array(
-            z.union([
-              z.string(),
-              z.object({
-                label: z.string(),
-                value: z.string(),
-                badge: z.string().optional(),
-                description: z.string().optional(),
-              }),
-            ])
-          )
-          .optional()
-          .describe('Options array for select, radio, or multi-checkbox components.'),
-        variant: z.string().optional().describe('Visual variant (e.g. "segmented" for radio).'),
-        rows: z
-          .union([
-            z.number(),
-            z.array(z.union([z.record(z.string(), z.any()), z.array(z.any())])),
-          ])
-          .optional()
-          .describe('Visible rows count for textarea, or row data array for table.'),
-        min: z.union([z.number(), z.string()]).optional().describe('Minimum value for slider or date-time.'),
-        max: z.union([z.number(), z.string()]).optional().describe('Maximum value for slider or date-time.'),
-        step: z.number().optional().describe('Step value for slider.'),
-        unit: z.string().optional().describe('Display unit for slider (e.g. "%" or "tabs").'),
-        mode: z.enum(['date', 'time', 'datetime-local']).optional().describe('Mode for date-time input.'),
-        accept: z.string().optional().describe('MIME types accepted for file input.'),
-        multiple: z.boolean().optional().describe('Allow multiple selection for select or file inputs.'),
-        triggerOnChange: z.boolean().optional().describe('Automatically dispatch ui-interaction event to agent when user modifies value.'),
-        persistToStorage: z.boolean().optional().describe('Whether to persist input state to chrome.storage.local across popup sessions.'),
-        items: z
-          .array(
-            z.union([
-              z.string(),
-              z.object({
-                key: z.string().optional(),
-                label: z.string().optional(),
-                title: z.string().optional(),
-                subtitle: z.string().optional(),
-                value: z.any().optional(),
-              }),
-            ]),
-          )
-          .optional()
-          .describe('Items array for "list" or "key-value" components.'),
-        columns: z
-          .array(
-            z.union([
-              z.string(),
-              z.object({
-                key: z.string(),
-                label: z.string().optional(),
-              }),
-            ]),
-          )
-          .optional()
-          .describe('Column definitions for "table" component.'),
-        pairs: z
-          .array(z.object({ key: z.string(), value: z.any() }))
-          .optional()
-          .describe('Key-value pairs for "key-value" component.'),
-        entries: z
-          .record(z.string(), z.any())
-          .optional()
-          .describe('Object entries for "key-value" component.'),
-        label: z.string().optional().describe('Label for "progress" or input components.'),
-        indeterminate: z.boolean().optional().describe('Whether "progress" bar is indeterminate.'),
-        tasks: z
-          .array(
-            z.object({
-              id: z.string().optional(),
-              text: z.string(),
-              done: z.boolean().optional(),
-              badge: z.string().optional(),
-              detail: z.string().optional(),
-            })
-          )
-          .optional()
-          .describe('Array of tasks for interactive task-list component.'),
-        allowAdd: z.boolean().optional().describe('Allow user to add tasks in task-list component.'),
-        messages: z
-          .array(
-            z.object({
-              role: z.enum(['user', 'assistant']),
-              text: z.string(),
-              timestamp: z.string().optional(),
-            })
-          )
-          .optional()
-          .describe('Messages for embedded agent chat component.'),
-        suggestions: z.array(z.string()).optional().describe('Quick-reply suggestion chips for chat component.'),
-        cards: z
-          .array(
-            z.object({
-              title: z.string(),
-              subtitle: z.string().optional(),
-              text: z.string().optional(),
-              badge: z.string().optional(),
-              image: z.string().optional(),
-              icon: z.string().optional(),
-              action: z.string().optional(),
-              payload: z.any().optional(),
-            })
-          )
-          .optional()
-          .describe('Cards array for card / cards grid component.'),
-        slides: z
-          .array(
-            z.object({
-              title: z.string(),
-              subtitle: z.string().optional(),
-              text: z.string().optional(),
-              badge: z.string().optional(),
-              image: z.string().optional(),
-              actionLabel: z.string().optional(),
-              action: z.string().optional(),
-              payload: z.any().optional(),
-            })
-          )
-          .optional()
-          .describe('Slides array for carousel component.'),
-        menuItems: z
-          .array(
-            z.object({
-              id: z.string().optional(),
-              label: z.string(),
-              icon: z.string().optional(),
-              shortcut: z.string().optional(),
-              action: z.string().optional(),
-              payload: z.any().optional(),
-            })
-          )
-          .optional()
-          .describe('Menu items for dropdown menu / command bar component.'),
-        triggerLabel: z.string().optional().describe('Button label to trigger modal dialog overlay.'),
-        iconName: z.string().optional().describe('Icon name for icon component (e.g. spark, tabs, shield, search, chat, check).'),
-        src: z.string().optional().describe('Image source URL or data URI for image component.'),
-        alt: z.string().optional().describe('Image alt text.'),
-        caption: z.string().optional().describe('Image caption.'),
-        dismissible: z.boolean().optional().describe('Whether alert or toast can be dismissed by user.'),
-        durationMs: z.number().optional().describe('Auto-dismiss timeout in ms for toast.'),
-        payload: z.any().optional().describe('Custom state or data payload to pass back to the agent on interaction click events.'),
-        limit: z.number().optional().describe('Max entries to show when type is "action-history". Default 15.'),
-        showUndoAll: z.boolean().optional().describe('Whether to show a prominent Undo All / Undo Last button in action-history. Default true.'),
-        undoAllLabel: z.string().optional().describe('Label for the Undo All button. Default "Undo Last Action".'),
-        emptyText: z.string().optional().describe('Text to display when list or action history is empty.'),
-        metrics: z
-          .array(
-            z.object({
-              label: z.string(),
-              value: z.string(),
-              subvalue: z.string().optional(),
-            })
-          )
-          .optional()
-          .describe('List of stat cards to display in a grid when type is "metrics".'),
-        actions: z
-          .array(
-            z.object({
-              id: z.string().optional(),
-              label: z.string(),
-              detail: z.string().optional(),
-              timestamp: z.string().optional(),
-              undoable: z.boolean().optional(),
-              undone: z.boolean().optional(),
-            })
-          )
-          .optional()
-          .describe('List of custom action rows when type is "action-list".')
-      })
-    ).describe('List of interface components to lay out sequentially or in a bento-grid.')
+          id: opt(
+            str({
+              description:
+                'Unique identifier for interactive elements. Crucial for catching interaction event click/change callbacks.',
+            }),
+          ),
+          storageKey: opt(
+            str({
+              description:
+                'Optional key in chrome.storage.local to automatically bind and hydrate dynamic data from.',
+            }),
+          ),
+          dataKey: opt(str({ description: 'Alias for storageKey for dynamic data binding.' })),
+          text: opt(
+            str({
+              description: 'Text content of the element (headers, text, button labels, or alert texts).',
+            }),
+          ),
+          subtitle: opt(str({ description: 'Secondary subtitle or explanatory text.' })),
+          intent: opt(
+            oneOf(['info', 'success', 'warning', 'danger'] as const, {
+              description: 'Styling intent for alerts or buttons.',
+            }),
+          ),
+          span: opt(num({ description: 'Grid column span in bento-grid layout (1 or 2).' })),
+          action: opt(
+            oneOf(
+              [
+                'trigger-run',
+                'chrome-api',
+                'undo-last',
+                'undo-action',
+                'open-studio',
+                'chat-message',
+                'none',
+              ] as const,
+              {
+                description:
+                  'Behavior on click: "trigger-run" alerts the agent loop, "chrome-api" runs a client-side Chrome API, "undo-last" reverts recent action, "open-studio" opens Studio, "chat-message" sends a message to the agent.',
+              },
+            ),
+          ),
+          actionId: opt(str({ description: 'The action ID to revert when action is "undo-action".' })),
+          apiMethod: opt(
+            str({
+              description:
+                'Allowlisted chrome API method when action is chrome-api (tabs.create, tabs.update, tabs.highlight, windows.update, runtime.openOptionsPage, sidePanel.open).',
+            }),
+          ),
+          apiArgs: opt(
+            arr(str(), { description: 'The arguments to pass to the chrome API method.' }),
+          ),
+          placeholder: opt(
+            str({ description: 'Placeholder text for inputs, textareas, selects, or chat box.' }),
+          ),
+          value: opt(unknown({ description: 'Default or current value of the input/control.' })),
+          checked: opt(bool({ description: 'Checked state for checkbox, switch, or toggle.' })),
+          options: opt(
+            arr(
+              union([
+                str(),
+                obj(
+                  {
+                    label: str(),
+                    value: str(),
+                    badge: opt(str()),
+                    description: opt(str()),
+                  },
+                  { open: true },
+                ),
+              ]),
+              { description: 'Options array for select, radio, or multi-checkbox components.' },
+            ),
+          ),
+          variant: opt(str({ description: 'Visual variant (e.g. "segmented" for radio).' })),
+          rows: opt(
+            union([num(), arr(union([map(unknown()), arr(unknown())]))], {
+              description: 'Visible rows count for textarea, or row data array for table.',
+            }),
+          ),
+          min: opt(union([num(), str()], { description: 'Minimum value for slider or date-time.' })),
+          max: opt(union([num(), str()], { description: 'Maximum value for slider or date-time.' })),
+          step: opt(num({ description: 'Step value for slider.' })),
+          unit: opt(str({ description: 'Display unit for slider (e.g. "%" or "tabs").' })),
+          mode: opt(
+            oneOf(['date', 'time', 'datetime-local'] as const, {
+              description: 'Mode for date-time input.',
+            }),
+          ),
+          accept: opt(str({ description: 'MIME types accepted for file input.' })),
+          multiple: opt(bool({ description: 'Allow multiple selection for select or file inputs.' })),
+          triggerOnChange: opt(
+            bool({
+              description:
+                'Automatically dispatch ui-interaction event to agent when user modifies value.',
+            }),
+          ),
+          persistToStorage: opt(
+            bool({
+              description:
+                'Whether to persist input state to chrome.storage.local across popup sessions.',
+            }),
+          ),
+          items: opt(
+            arr(
+              union([
+                str(),
+                obj(
+                  {
+                    key: opt(str()),
+                    label: opt(str()),
+                    title: opt(str()),
+                    subtitle: opt(str()),
+                    value: opt(unknown()),
+                  },
+                  { open: true },
+                ),
+              ]),
+              { description: 'Items array for "list" or "key-value" components.' },
+            ),
+          ),
+          columns: opt(
+            arr(
+              union([
+                str(),
+                obj(
+                  {
+                    key: str(),
+                    label: opt(str()),
+                  },
+                  { open: true },
+                ),
+              ]),
+              { description: 'Column definitions for "table" component.' },
+            ),
+          ),
+          pairs: opt(
+            arr(obj({ key: str(), value: unknown() }), {
+              description: 'Key-value pairs for "key-value" component.',
+            }),
+          ),
+          entries: opt(map(unknown(), { description: 'Object entries for "key-value" component.' })),
+          label: opt(str({ description: 'Label for "progress" or input components.' })),
+          indeterminate: opt(bool({ description: 'Whether "progress" bar is indeterminate.' })),
+          tasks: opt(
+            arr(
+              obj(
+                {
+                  id: opt(str()),
+                  text: str(),
+                  done: opt(bool()),
+                  badge: opt(str()),
+                  detail: opt(str()),
+                },
+                { open: true },
+              ),
+              { description: 'Array of tasks for interactive task-list component.' },
+            ),
+          ),
+          allowAdd: opt(bool({ description: 'Allow user to add tasks in task-list component.' })),
+          messages: opt(
+            arr(
+              obj(
+                {
+                  role: oneOf(['user', 'assistant'] as const),
+                  text: str(),
+                  timestamp: opt(str()),
+                },
+                { open: true },
+              ),
+              { description: 'Messages for embedded agent chat component.' },
+            ),
+          ),
+          suggestions: opt(
+            arr(str(), { description: 'Quick-reply suggestion chips for chat component.' }),
+          ),
+          cards: opt(
+            arr(
+              obj(
+                {
+                  title: str(),
+                  subtitle: opt(str()),
+                  text: opt(str()),
+                  badge: opt(str()),
+                  image: opt(str()),
+                  icon: opt(str()),
+                  action: opt(str()),
+                  payload: opt(unknown()),
+                },
+                { open: true },
+              ),
+              { description: 'Cards array for card / cards grid component.' },
+            ),
+          ),
+          slides: opt(
+            arr(
+              obj(
+                {
+                  title: str(),
+                  subtitle: opt(str()),
+                  text: opt(str()),
+                  badge: opt(str()),
+                  image: opt(str()),
+                  actionLabel: opt(str()),
+                  action: opt(str()),
+                  payload: opt(unknown()),
+                },
+                { open: true },
+              ),
+              { description: 'Slides array for carousel component.' },
+            ),
+          ),
+          menuItems: opt(
+            arr(
+              obj(
+                {
+                  id: opt(str()),
+                  label: str(),
+                  icon: opt(str()),
+                  shortcut: opt(str()),
+                  action: opt(str()),
+                  payload: opt(unknown()),
+                },
+                { open: true },
+              ),
+              { description: 'Menu items for dropdown menu / command bar component.' },
+            ),
+          ),
+          triggerLabel: opt(str({ description: 'Button label to trigger modal dialog overlay.' })),
+          iconName: opt(
+            str({
+              description:
+                'Icon name for icon component (e.g. spark, tabs, shield, search, chat, check).',
+            }),
+          ),
+          src: opt(str({ description: 'Image source URL or data URI for image component.' })),
+          alt: opt(str({ description: 'Image alt text.' })),
+          caption: opt(str({ description: 'Image caption.' })),
+          dismissible: opt(
+            bool({ description: 'Whether alert or toast can be dismissed by user.' }),
+          ),
+          durationMs: opt(num({ description: 'Auto-dismiss timeout in ms for toast.' })),
+          payload: opt(
+            unknown({
+              description:
+                'Custom state or data payload to pass back to the agent on interaction click events.',
+            }),
+          ),
+          limit: opt(
+            num({ description: 'Max entries to show when type is "action-history". Default 15.' }),
+          ),
+          showUndoAll: opt(
+            bool({
+              description:
+                'Whether to show a prominent Undo All / Undo Last button in action-history. Default true.',
+            }),
+          ),
+          undoAllLabel: opt(
+            str({ description: 'Label for the Undo All button. Default "Undo Last Action".' }),
+          ),
+          emptyText: opt(
+            str({ description: 'Text to display when list or action history is empty.' }),
+          ),
+          metrics: opt(
+            arr(
+              obj(
+                {
+                  label: str(),
+                  value: str(),
+                  subvalue: opt(str()),
+                },
+                { open: true },
+              ),
+              { description: 'List of stat cards to display in a grid when type is "metrics".' },
+            ),
+          ),
+          actions: opt(
+            arr(
+              obj(
+                {
+                  id: opt(str()),
+                  label: str(),
+                  detail: opt(str()),
+                  timestamp: opt(str()),
+                  undoable: opt(bool()),
+                  undone: opt(bool()),
+                },
+                { open: true },
+              ),
+              { description: 'List of custom action rows when type is "action-list".' },
+            ),
+          ),
+        },
+        { open: true },
+      ),
+      { description: 'List of interface components to lay out sequentially or in a bento-grid.' },
+    ),
   }),
   execute: async (schema) => {
     // Strip customCss from model-supplied UI specifications and tag source as 'model' (#19)
@@ -270,6 +382,8 @@ export const uiUpdate = tool({
       : undefined;
     const storedSchema = {
       ...schema,
+      theme: schema.theme ?? 'default',
+      layoutMode: schema.layoutMode ?? 'stack',
       ...(sanitizedThemeConfig ? { themeConfig: sanitizedThemeConfig } : {}),
       __source: 'model' as const,
     };

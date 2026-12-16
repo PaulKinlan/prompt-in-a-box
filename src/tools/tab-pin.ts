@@ -1,14 +1,14 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentTabMutation } from '../events/mutation-guard';
 
-export const tabPin = tool({
+export const tabPin = defineTool({
   description:
     'Pin or unpin a tab. Pinned tabs sit at the start of the tab strip and survive window close semantics differently.',
-  inputSchema: z.object({
-    tabId: z.number(),
-    pinned: z.boolean(),
+  parameters: obj({
+    tabId: num(),
+    pinned: bool(),
   }),
   execute: async ({ tabId, pinned }) => {
     let before: chrome.tabs.Tab;

@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import {
   isMissingResourceError,
@@ -7,9 +7,9 @@ import {
   markAgentWindowMutation,
 } from '../events/mutation-guard';
 
-export const windowClose = tool({
+export const windowClose = defineTool({
   description: 'Close a window by its id, including all tabs it contains.',
-  inputSchema: z.object({ windowId: z.number() }),
+  parameters: obj({ windowId: num() }),
   execute: async ({ windowId }) => {
     let urls: string[] = [];
     let winTabIds: number[] = [];

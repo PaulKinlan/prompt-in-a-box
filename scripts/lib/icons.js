@@ -82,37 +82,109 @@ export function buildImagePrompt({ name, description, iconBrief }) {
     .join(' ');
 }
 
+async function fetchGeminiImageBuffer(apiKey, modelId, prompt) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(45_000),
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseModalities: ['IMAGE', 'TEXT'],
+        imageConfig: { aspectRatio: '1:1' },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    let errDetail = res.statusText;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) errDetail = errJson.error.message;
+    } catch {}
+    throw new Error(`Gemini image API error (${res.status}): ${errDetail}`);
+  }
+
+  const data = await res.json();
+  for (const candidate of data.candidates || []) {
+    for (const part of candidate.content?.parts || []) {
+      const inline = part.inlineData || part.inline_data;
+      if (inline?.data) {
+        return Buffer.from(inline.data, 'base64');
+      }
+    }
+  }
+  throw new Error(`Gemini model ${modelId} returned no image data`);
+}
+
+async function fetchOpenAIImageBuffer(apiKey, modelId, prompt) {
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: AbortSignal.timeout(45_000),
+    body: JSON.stringify({
+      model: modelId,
+      prompt,
+      n: 1,
+      size: '1024x1024',
+    }),
+  });
+
+  if (!res.ok) {
+    let errDetail = res.statusText;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) errDetail = errJson.error.message;
+    } catch {}
+    throw new Error(`OpenAI image API error (${res.status}): ${errDetail}`);
+  }
+
+  const data = await res.json();
+  const first = data.data?.[0];
+  if (first?.b64_json) {
+    return Buffer.from(first.b64_json, 'base64');
+  }
+  if (first?.url) {
+    const imgRes = await fetch(first.url, { signal: AbortSignal.timeout(45_000) });
+    if (!imgRes.ok) {
+      throw new Error(`Failed to fetch OpenAI generated image (${imgRes.status})`);
+    }
+    return Buffer.from(await imgRes.arrayBuffer());
+  }
+  throw new Error(`OpenAI model ${modelId} returned no image data`);
+}
+
 /**
  * Generate a square icon image via an AI provider.
  * Returns a PNG-able image Buffer (whatever the model produced) or throws.
  */
 export async function generateAiImageBuffer({ name, description, provider, iconBrief }) {
-  const { generateImage } = await import('ai');
   const prompt = buildImagePrompt({ name, description, iconBrief });
 
   if (provider.kind === 'google') {
-    const { createGoogleGenerativeAI } = await import('@ai-sdk/google');
-    const google = createGoogleGenerativeAI({ apiKey: provider.apiKey });
-    const modelsToTry = [provider.model, 'gemini-3.1-flash-image-preview', 'gemini-nano-banana-2.1'];
+    const modelsToTry = [
+      provider.model,
+      'gemini-3.1-flash-image-preview',
+      'gemini-nano-banana-2.1',
+      'gemini-2.5-flash-image',
+    ];
     const uniqueModels = [...new Set(modelsToTry.filter(Boolean))];
 
     let lastError = null;
     for (const mId of uniqueModels) {
       try {
-        const model = google.image(mId);
-        const { image } = await generateImage({ model, prompt, n: 1, aspectRatio: '1:1' });
-        return Buffer.from(image.uint8Array);
+        return await fetchGeminiImageBuffer(provider.apiKey, mId, prompt);
       } catch (err) {
         lastError = err;
       }
     }
     throw lastError || new Error('Google image generation failed');
   } else if (provider.kind === 'openai') {
-    const { createOpenAI } = await import('@ai-sdk/openai');
-    const openai = createOpenAI({ apiKey: provider.apiKey });
-    const model = openai.imageModel(provider.model);
-    const { image } = await generateImage({ model, prompt, n: 1, size: '1024x1024' });
-    return Buffer.from(image.uint8Array);
+    return await fetchOpenAIImageBuffer(provider.apiKey, provider.model, prompt);
   } else {
     throw new Error(`Unknown image provider: ${provider.kind}`);
   }

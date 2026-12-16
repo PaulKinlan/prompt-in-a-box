@@ -1,11 +1,12 @@
 /**
  * AI Model Helpers for Creation Scripts
  *
- * Normalizes model names, handles Google Generative AI initialization,
- * and provides robust fallback across the Gemini 4 lineup
+ * Normalizes model names, handles Google Generative AI initialization via
+ * @earendil-works/pi-ai, and provides robust fallback across the Gemini 4 lineup
  * (gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gemini-4-argon).
  */
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { createModels } from '@earendil-works/pi-ai';
+import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 
 export const GEMINI_MODELS = {
   HYDROGEN: 'gemini-4-hydrogen',
@@ -15,6 +16,44 @@ export const GEMINI_MODELS = {
   FLASH: 'gemini-4-hydrogen',
   PRO: 'gemini-4-carbon',
 };
+
+let sharedGoogleModels = null;
+
+function getGoogleModels() {
+  if (!sharedGoogleModels) {
+    const models = createModels();
+    models.setProvider(googleProvider());
+    sharedGoogleModels = models;
+  }
+  return sharedGoogleModels;
+}
+
+function resolveGoogleModelObject(models, canonicalId) {
+  const known = models.getModel('google', canonicalId);
+  if (known) return known;
+  return {
+    id: canonicalId,
+    name: canonicalId,
+    api: 'google-generative-ai',
+    provider: 'google',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    reasoning: true,
+    input: ['text', 'image'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 1048576,
+    maxTokens: 65536,
+  };
+}
+
+function extractAssistantText(res) {
+  if (res.stopReason === 'error' || res.stopReason === 'aborted') {
+    throw new Error(res.errorMessage || 'Gemini AI request failed');
+  }
+  return (res.content || [])
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('');
+}
 
 /**
  * Normalizes user-supplied model strings or shortcuts to canonical Gemini model IDs.
@@ -53,16 +92,70 @@ export function resolveGeminiModelId(raw) {
 }
 
 /**
- * Creates a Google Generative AI model instance.
+ * Creates a Google Generative AI model handle backed by @earendil-works/pi-ai.
  */
 export function createGeminiModel(apiKey, modelId = GEMINI_MODELS.FLASH) {
-  const google = createGoogleGenerativeAI({ apiKey });
+  const models = getGoogleModels();
   const canonicalId = resolveGeminiModelId(modelId);
-  return {
-    instance: google(canonicalId),
-    modelId: canonicalId,
-    google,
+  const model = resolveGoogleModelObject(models, canonicalId);
+
+  const completeText = async ({
+    systemPrompt,
+    messages,
+    prompt,
+    onPayload,
+    reasoning = 'low',
+  } = {}) => {
+    const resolvedMessages =
+      Array.isArray(messages) && messages.length > 0
+        ? messages
+        : [
+            {
+              role: 'user',
+              content: typeof prompt === 'string' ? prompt : '',
+              timestamp: Date.now(),
+            },
+          ];
+
+    const res = await models.completeSimple(
+      model,
+      {
+        ...(systemPrompt ? { systemPrompt } : {}),
+        messages: resolvedMessages,
+      },
+      {
+        apiKey,
+        reasoning,
+        ...(onPayload ? { onPayload } : {}),
+      }
+    );
+
+    return extractAssistantText(res);
   };
+
+  return {
+    models,
+    model,
+    modelId: canonicalId,
+    apiKey,
+    completeText,
+  };
+}
+
+/**
+ * Completes a text (or JSON) prompt using Google Gemini via @earendil-works/pi-ai.
+ */
+export async function completeGeminiText({
+  apiKey,
+  modelId = GEMINI_MODELS.FLASH,
+  systemPrompt,
+  messages,
+  prompt,
+  onPayload,
+  reasoning = 'low',
+}) {
+  const gemini = createGeminiModel(apiKey, modelId);
+  return gemini.completeText({ systemPrompt, messages, prompt, onPayload, reasoning });
 }
 
 /**
@@ -82,7 +175,7 @@ export async function runWithModelFallback({
 
   try {
     const primary = createGeminiModel(apiKey, primaryId);
-    return await runner(primary.instance, primaryId);
+    return await runner(primary, primaryId);
   } catch (err) {
     const errText = String(err?.message || err);
     const isModelAvailabilityError =
@@ -91,7 +184,7 @@ export async function runWithModelFallback({
     if (isModelAvailabilityError && primaryId !== fallbackId) {
       log(`  ⚠️ Primary model ${primaryId} unavailable (${errText.slice(0, 100)}...); falling back to ${fallbackId}...`);
       const fallback = createGeminiModel(apiKey, fallbackId);
-      return await runner(fallback.instance, fallbackId);
+      return await runner(fallback, fallbackId);
     }
     throw err;
   }

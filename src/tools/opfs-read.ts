@@ -1,12 +1,12 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str } from '@earendil-works/pi-schema';
 import { opfs } from '../storage/opfs';
+import { defineTool } from './define';
 import { assertSafeAgentOpfsPath } from './url-safety';
 
-export const opfsRead = tool({
+export const opfsRead = defineTool({
   description:
     'Read a text file from the extension\'s sandboxed file system (OPFS). Paths are POSIX-style relative to the OPFS root.',
-  inputSchema: z.object({ path: z.string().min(1) }),
+  parameters: obj({ path: str({ minLength: 1 }) }),
   execute: async ({ path }) => {
     try {
       const safePath = assertSafeAgentOpfsPath(path);

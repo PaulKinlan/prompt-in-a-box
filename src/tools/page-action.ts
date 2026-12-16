@@ -1,7 +1,7 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { pageAccessGate } from '../page-reader';
 import { sanitizeUntrustedText } from '../security/untrusted';
+import { defineTool } from './define';
 
 /**
  * Self-contained DOM action runner injected into target tab's ISOLATED world.
@@ -315,13 +315,13 @@ function pageActionInjected(
 /**
  * find_elements: Inspect interactive DOM elements and return an accessibility snapshot.
  */
-export const findElements = tool({
+export const findElements = defineTool({
   description:
     'Find and snapshot interactive elements (buttons, links, inputs, dropdowns) on the page with reference IDs for clicking or typing.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID to inspect. Defaults to active tab.'),
-    selector: z.string().optional().describe('Optional CSS selector to filter elements.'),
-    max: z.number().int().min(1).max(200).optional().describe('Max elements to return (default 100).'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID to inspect. Defaults to active tab.' })),
+    selector: opt(str({ description: 'Optional CSS selector to filter elements.' })),
+    max: opt(int({ minimum: 1, maximum: 200, description: 'Max elements to return (default 100).' })),
   }),
   execute: async ({ tabId, selector, max }) => {
     const gate = await pageAccessGate(tabId, 'find interactive elements');
@@ -369,12 +369,12 @@ export const findElements = tool({
 /**
  * click_element: Click an interactive element by reference ID or CSS selector.
  */
-export const clickElement = tool({
+export const clickElement = defineTool({
   description: 'Click an element on the page using its ref integer (from find_elements) or CSS selector.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
-    ref: z.number().optional().describe('Element reference number from find_elements.'),
-    selector: z.string().optional().describe('CSS selector of the element to click.'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
+    ref: opt(num({ description: 'Element reference number from find_elements.' })),
+    selector: opt(str({ description: 'CSS selector of the element to click.' })),
   }),
   execute: async ({ tabId, ref, selector }) => {
     const gate = await pageAccessGate(tabId, 'click element');
@@ -397,14 +397,14 @@ export const clickElement = tool({
 /**
  * type_text: Type text into an input or textarea element.
  */
-export const typeText = tool({
+export const typeText = defineTool({
   description: 'Type text into an input field or textarea by ref integer or CSS selector.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
-    ref: z.number().optional().describe('Element reference number from find_elements.'),
-    selector: z.string().optional().describe('CSS selector of the input element.'),
-    text: z.string().describe('Text to type.'),
-    clear: z.boolean().optional().describe('Whether to clear existing text before typing (default false).'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
+    ref: opt(num({ description: 'Element reference number from find_elements.' })),
+    selector: opt(str({ description: 'CSS selector of the input element.' })),
+    text: str({ description: 'Text to type.' }),
+    clear: opt(bool({ description: 'Whether to clear existing text before typing (default false).' })),
   }),
   execute: async ({ tabId, ref, selector, text, clear }) => {
     const gate = await pageAccessGate(tabId, 'type text');
@@ -427,13 +427,13 @@ export const typeText = tool({
 /**
  * select_option: Select an option in a <select> dropdown.
  */
-export const selectOption = tool({
+export const selectOption = defineTool({
   description: 'Select an option in a dropdown by option value or text.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
-    ref: z.number().optional().describe('Element reference number from find_elements.'),
-    selector: z.string().optional().describe('CSS selector of the select element.'),
-    value: z.string().describe('Option value or visible text to select.'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
+    ref: opt(num({ description: 'Element reference number from find_elements.' })),
+    selector: opt(str({ description: 'CSS selector of the select element.' })),
+    value: str({ description: 'Option value or visible text to select.' }),
   }),
   execute: async ({ tabId, ref, selector, value }) => {
     const gate = await pageAccessGate(tabId, 'select option');
@@ -456,14 +456,14 @@ export const selectOption = tool({
 /**
  * scroll_page: Scroll page or scroll a specific element into view.
  */
-export const scrollPage = tool({
+export const scrollPage = defineTool({
   description: 'Scroll the page up, down, to top/bottom, or scroll an element into view.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
-    direction: z.enum(['down', 'up', 'top', 'bottom']).optional().describe("Scroll direction: 'down' (default), 'up', 'top', 'bottom'."),
-    amount: z.number().int().positive().optional().describe('Pixels to scroll (default 500).'),
-    ref: z.number().optional().describe('Element reference number to scroll into view.'),
-    selector: z.string().optional().describe('CSS selector of element to scroll into view.'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
+    direction: opt(oneOf(['down', 'up', 'top', 'bottom'] as const, { description: "Scroll direction: 'down' (default), 'up', 'top', 'bottom'." })),
+    amount: opt(int({ minimum: 1, description: 'Pixels to scroll (default 500).' })),
+    ref: opt(num({ description: 'Element reference number to scroll into view.' })),
+    selector: opt(str({ description: 'CSS selector of element to scroll into view.' })),
   }),
   execute: async ({ tabId, direction, amount, ref, selector }) => {
     const gate = await pageAccessGate(tabId, 'scroll page');
@@ -486,13 +486,13 @@ export const scrollPage = tool({
 /**
  * wait_for: Wait for an element or text to appear on the page.
  */
-export const waitForPage = tool({
+export const waitForPage = defineTool({
   description: 'Wait for a CSS selector or specific text string to appear in the DOM (up to timeoutMs).',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
-    selector: z.string().optional().describe('CSS selector to wait for.'),
-    text: z.string().optional().describe('Text string to wait for.'),
-    timeoutMs: z.number().int().min(100).max(10_000).optional().describe('Timeout in ms (default 3000, max 10000).'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
+    selector: opt(str({ description: 'CSS selector to wait for.' })),
+    text: opt(str({ description: 'Text string to wait for.' })),
+    timeoutMs: opt(int({ minimum: 100, maximum: 10_000, description: 'Timeout in ms (default 3000, max 10000).' })),
   }),
   execute: async ({ tabId, selector, text, timeoutMs }) => {
     const gate = await pageAccessGate(tabId, 'wait for page element/text');
@@ -524,10 +524,10 @@ export const waitForPage = tool({
 /**
  * extract_tables: Extract tabular data from the page as structured objects.
  */
-export const extractTables = tool({
+export const extractTables = defineTool({
   description: 'Extract structured tabular data (tables, grids) from the page.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID. Defaults to active tab.'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID. Defaults to active tab.' })),
   }),
   execute: async ({ tabId }) => {
     const gate = await pageAccessGate(tabId, 'extract tables');

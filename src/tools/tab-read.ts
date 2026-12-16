@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { int, num, obj, oneOf, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { pageAccessGate, extractReadableMarkdown, countWords, resolveUrl } from '../page-reader';
 import { sanitizeUntrustedText, wrapUntrustedBrowserData } from '../security/untrusted';
 
@@ -7,30 +7,31 @@ import { sanitizeUntrustedText, wrapUntrustedBrowserData } from '../security/unt
  * Tab content extraction tool: reads rendered page content, metadata, headings,
  * and converts to structured Reader-Mode Markdown with untrusted fencing.
  */
-export const tabRead = tool({
+export const tabRead = defineTool({
   description:
     'Read the rendered content of a tab (defaults to active tab if tabId is omitted): extracts title, description, headings, readable markdown, body text, and links.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID to read. Defaults to the active tab if omitted.'),
-    id: z.number().optional().describe('Alias for tabId.'),
-    maxChars: z
-      .number()
-      .int()
-      .positive()
-      .max(200_000)
-      .optional()
-      .describe('Cap text/markdown length. Default 30 000.'),
-    maxLength: z
-      .number()
-      .int()
-      .positive()
-      .max(200_000)
-      .optional()
-      .describe('Alias for maxChars.'),
-    format: z
-      .enum(['markdown', 'text', 'both'])
-      .optional()
-      .describe("Preferred content format: 'markdown' (default), 'text', or 'both'."),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID to read. Defaults to the active tab if omitted.' })),
+    id: opt(num({ description: 'Alias for tabId.' })),
+    maxChars: opt(
+      int({
+        exclusiveMinimum: 0,
+        maximum: 200_000,
+        description: 'Cap text/markdown length. Default 30 000.',
+      }),
+    ),
+    maxLength: opt(
+      int({
+        exclusiveMinimum: 0,
+        maximum: 200_000,
+        description: 'Alias for maxChars.',
+      }),
+    ),
+    format: opt(
+      oneOf(['markdown', 'text', 'both'] as const, {
+        description: "Preferred content format: 'markdown' (default), 'text', or 'both'.",
+      }),
+    ),
   }),
   execute: async ({ tabId, id, maxChars, maxLength, format }) => {
     const resolvedTabId = tabId ?? id;
@@ -318,18 +319,18 @@ export const tabRead = tool({
 /**
  * Capture page reader-mode tool: pure structured Markdown reader with metadata frontmatter.
  */
-export const capturePage = tool({
+export const capturePage = defineTool({
   description:
     'Capture a clean reader-mode structured Markdown snapshot of a tab (defaults to active tab) with metadata frontmatter and top links.',
-  inputSchema: z.object({
-    tabId: z.number().optional().describe('Tab ID to capture. Defaults to the active tab if omitted.'),
-    maxChars: z
-      .number()
-      .int()
-      .positive()
-      .max(250_000)
-      .optional()
-      .describe('Cap Markdown text length. Default 50 000.'),
+  parameters: obj({
+    tabId: opt(num({ description: 'Tab ID to capture. Defaults to the active tab if omitted.' })),
+    maxChars: opt(
+      int({
+        exclusiveMinimum: 0,
+        maximum: 250_000,
+        description: 'Cap Markdown text length. Default 50 000.',
+      }),
+    ),
   }),
   execute: async ({ tabId, maxChars }) => {
     const gate = await pageAccessGate(tabId, 'capture page reader-mode');

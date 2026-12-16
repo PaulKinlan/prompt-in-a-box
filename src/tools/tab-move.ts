@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, int, num, obj, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import {
   isMissingResourceError,
@@ -7,13 +7,13 @@ import {
   markAgentWindowMutation,
 } from '../events/mutation-guard';
 
-export const tabMove = tool({
+export const tabMove = defineTool({
   description:
     'Move one or more tabs to a new position within a window, or to a different window. Index -1 appends.',
-  inputSchema: z.object({
-    tabIds: z.array(z.number()).min(1),
-    index: z.number().int().describe('New index. Use -1 to append to the end.'),
-    windowId: z.number().optional().describe('Destination window. Omit to move within the current window.'),
+  parameters: obj({
+    tabIds: arr(num(), { minItems: 1 }),
+    index: int({ description: 'New index. Use -1 to append to the end.' }),
+    windowId: opt(num({ description: 'Destination window. Omit to move within the current window.' })),
   }),
   execute: async ({ tabIds, index, windowId }) => {
     const previousPositions: Array<{ tabId: number; windowId: number; index: number }> = [];

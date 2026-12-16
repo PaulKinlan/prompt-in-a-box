@@ -1,17 +1,17 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentBookmarkMutation } from '../events/mutation-guard';
+import { defineTool } from './define';
 import { assertSafeHttpUrl } from './url-safety';
 
-export const bookmarkAdd = tool({
+export const bookmarkAdd = defineTool({
   description:
     'Create a new bookmark. Omit `parentId` to add to the default location ("Other Bookmarks"). Returns the new bookmark node.',
-  inputSchema: z.object({
-    title: z.string().min(1),
-    url: z.string().url(),
-    parentId: z.string().optional(),
-    index: z.number().int().nonnegative().optional(),
+  parameters: obj({
+    title: str({ minLength: 1 }),
+    url: str(),
+    parentId: opt(str()),
+    index: opt(int({ minimum: 0 })),
   }),
   execute: async ({ title, url, parentId, index }) => {
     try {

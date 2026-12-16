@@ -2,8 +2,8 @@
  * Dynamic Tool & Event Registry Scanner
  *
  * Scans the TypeScript source code of prompt-in-a-box (src/tools/ and src/events/)
- * to extract a complete, canonical catalogue of all granted tools, Zod schemas,
- * permissions, and Chrome event sources.
+ * to extract a complete, canonical catalogue of all granted tools, pi-schema
+ * parameter definitions, permissions, and Chrome event sources.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,20 +72,285 @@ function getPropertyNameText(name, sourceFile) {
   return null;
 }
 
-function findZodObjectLiteral(node, varInitializers) {
-  const e = unwrapExpression(node);
-  if (!e) return null;
-  if (ts.isIdentifier(e) && varInitializers?.has(e.text)) {
-    return findZodObjectLiteral(varInitializers.get(e.text), varInitializers);
-  }
-  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
-    if (e.expression.name.text === 'object' && e.arguments.length >= 1) {
-      const arg0 = unwrapExpression(e.arguments[0]);
-      if (arg0 && ts.isObjectLiteralExpression(arg0)) {
-        return arg0;
+function getCalleeName(callExpr) {
+  const callee = unwrapExpression(callExpr.expression);
+  if (!callee) return null;
+  if (ts.isIdentifier(callee)) return callee.text;
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  return null;
+}
+
+function extractDescriptionFromOptions(node, sourceFile) {
+  const optObj = unwrapExpression(node);
+  if (!optObj || !ts.isObjectLiteralExpression(optObj)) return null;
+  for (const prop of optObj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    const propName = getPropertyNameText(prop.name, sourceFile);
+    if (propName === 'description') {
+      const desc = extractStringLiteral(prop.initializer, sourceFile);
+      if (desc !== null) {
+        return desc.trim().replace(/\s+/g, ' ');
       }
     }
-    return findZodObjectLiteral(e.expression.expression, varInitializers);
+  }
+  return null;
+}
+
+function formatLiteralValue(node, sourceFile) {
+  const e = unwrapExpression(node);
+  if (!e) return 'unknown';
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) {
+    return JSON.stringify(e.text);
+  }
+  if (
+    ts.isNumericLiteral(e) ||
+    e.kind === ts.SyntaxKind.TrueKeyword ||
+    e.kind === ts.SyntaxKind.FalseKeyword ||
+    e.kind === ts.SyntaxKind.NullKeyword
+  ) {
+    return e.getText(sourceFile).trim();
+  }
+  if (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand)) {
+    return e.getText(sourceFile).trim();
+  }
+  return e.getText(sourceFile).trim();
+}
+
+function describePiSchema(node, sourceFile, varInitializers, seen = new Set()) {
+  const e = unwrapExpression(node);
+  if (!e) return { typeStr: 'unknown', description: null };
+
+  if (ts.isIdentifier(e) && varInitializers?.has(e.text) && !seen.has(e.text)) {
+    const nextSeen = new Set(seen);
+    nextSeen.add(e.text);
+    return describePiSchema(varInitializers.get(e.text), sourceFile, varInitializers, nextSeen);
+  }
+
+  if (!ts.isCallExpression(e)) {
+    return { typeStr: e.getText(sourceFile).trim(), description: null };
+  }
+
+  const name = getCalleeName(e);
+  const args = e.arguments;
+
+  switch (name) {
+    case 'opt': {
+      if (args.length >= 1) {
+        return describePiSchema(args[0], sourceFile, varInitializers, seen);
+      }
+      return { typeStr: 'unknown', description: null };
+    }
+    case 'str':
+      return {
+        typeStr: 'string',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'num':
+      return {
+        typeStr: 'number',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'int':
+      return {
+        typeStr: 'integer',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'bigint':
+      return {
+        typeStr: 'bigint',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'bool':
+      return {
+        typeStr: 'boolean',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'nul':
+      return {
+        typeStr: 'null',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'bytes':
+      return {
+        typeStr: 'Uint8Array',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'unknown':
+    case 'unsafe':
+      return {
+        typeStr: 'unknown',
+        description: args.length >= 1 ? extractDescriptionFromOptions(args[0], sourceFile) : null,
+      };
+    case 'lit': {
+      const typeStr = args.length >= 1 ? formatLiteralValue(args[0], sourceFile) : 'unknown';
+      const description = args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null;
+      return { typeStr, description };
+    }
+    case 'oneOf': {
+      const description = args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null;
+      const arrNode = args.length >= 1 ? unwrapExpression(args[0]) : null;
+      if (arrNode && ts.isArrayLiteralExpression(arrNode)) {
+        const items = arrNode.elements.map((el) => formatLiteralValue(el, sourceFile));
+        return { typeStr: items.join(' | ') || 'never', description };
+      }
+      if (arrNode && ts.isIdentifier(arrNode) && varInitializers?.has(arrNode.text)) {
+        const resolvedArr = unwrapExpression(varInitializers.get(arrNode.text));
+        if (resolvedArr && ts.isArrayLiteralExpression(resolvedArr)) {
+          const items = resolvedArr.elements.map((el) => formatLiteralValue(el, sourceFile));
+          return { typeStr: items.join(' | ') || 'never', description };
+        }
+      }
+      return { typeStr: arrNode ? arrNode.getText(sourceFile).trim() : 'unknown', description };
+    }
+    case 'arr': {
+      const inner = args.length >= 1
+        ? describePiSchema(args[0], sourceFile, varInitializers, seen)
+        : { typeStr: 'unknown', description: null };
+      const description =
+        (args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null) ??
+        inner.description;
+      const needsParens = /[|\s]/.test(inner.typeStr) && !/^\{.*\}$/.test(inner.typeStr);
+      return {
+        typeStr: needsParens ? `(${inner.typeStr})[]` : `${inner.typeStr}[]`,
+        description,
+      };
+    }
+    case 'nullable': {
+      const inner = args.length >= 1
+        ? describePiSchema(args[0], sourceFile, varInitializers, seen)
+        : { typeStr: 'unknown', description: null };
+      const description =
+        (args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null) ??
+        inner.description;
+      return { typeStr: `${inner.typeStr} | null`, description };
+    }
+    case 'union': {
+      const description = args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null;
+      const arrNode = args.length >= 1 ? unwrapExpression(args[0]) : null;
+      if (arrNode && ts.isArrayLiteralExpression(arrNode)) {
+        const branches = arrNode.elements.map(
+          (el) => describePiSchema(el, sourceFile, varInitializers, seen).typeStr,
+        );
+        return { typeStr: branches.join(' | ') || 'unknown', description };
+      }
+      return { typeStr: 'unknown', description };
+    }
+    case 'tuple': {
+      const description = args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null;
+      const arrNode = args.length >= 1 ? unwrapExpression(args[0]) : null;
+      if (arrNode && ts.isArrayLiteralExpression(arrNode)) {
+        const items = arrNode.elements.map(
+          (el) => describePiSchema(el, sourceFile, varInitializers, seen).typeStr,
+        );
+        return { typeStr: `[${items.join(', ')}]`, description };
+      }
+      return { typeStr: 'unknown[]', description };
+    }
+    case 'map': {
+      const inner = args.length >= 1
+        ? describePiSchema(args[0], sourceFile, varInitializers, seen)
+        : { typeStr: 'unknown', description: null };
+      const description =
+        (args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null) ??
+        inner.description;
+      return { typeStr: `Record<string, ${inner.typeStr}>`, description };
+    }
+    case 'obj': {
+      const description = args.length >= 2 ? extractDescriptionFromOptions(args[1], sourceFile) : null;
+      const propsObj = args.length >= 1 ? unwrapExpression(args[0]) : null;
+      if (propsObj && ts.isObjectLiteralExpression(propsObj)) {
+        if (propsObj.properties.length === 0) {
+          return { typeStr: '{}', description };
+        }
+        const parts = [];
+        for (const prop of propsObj.properties) {
+          if (ts.isPropertyAssignment(prop)) {
+            const pName = getPropertyNameText(prop.name, sourceFile);
+            if (!pName) continue;
+            const rawVal = unwrapExpression(prop.initializer);
+            const isOpt = Boolean(rawVal && ts.isCallExpression(rawVal) && getCalleeName(rawVal) === 'opt');
+            const target = isOpt && rawVal.arguments.length >= 1 ? rawVal.arguments[0] : prop.initializer;
+            const inner = describePiSchema(target, sourceFile, varInitializers, seen);
+            parts.push(`${pName}${isOpt ? '?' : ''}: ${inner.typeStr}`);
+          }
+        }
+        return { typeStr: parts.length > 0 ? `{ ${parts.join(', ')} }` : 'object', description };
+      }
+      return { typeStr: 'object', description };
+    }
+    case 'recursive': {
+      const id = args.length >= 1 ? extractStringLiteral(args[0], sourceFile) : null;
+      return { typeStr: id || 'object', description: null };
+    }
+    default:
+      return { typeStr: e.getText(sourceFile).trim(), description: null };
+  }
+}
+
+function formatPiObjectParameters(objLit, sourceFile, varInitializers) {
+  if (objLit.properties.length === 0) {
+    return 'No parameters';
+  }
+  const lines = [];
+  for (const prop of objLit.properties) {
+    if (ts.isPropertyAssignment(prop)) {
+      const propName = getPropertyNameText(prop.name, sourceFile);
+      if (!propName) continue;
+      const rawInit = unwrapExpression(prop.initializer);
+      const isOptional = Boolean(
+        rawInit && ts.isCallExpression(rawInit) && getCalleeName(rawInit) === 'opt',
+      );
+      const schemaExpr =
+        isOptional && rawInit.arguments.length >= 1 ? rawInit.arguments[0] : prop.initializer;
+      const { typeStr, description } = describePiSchema(schemaExpr, sourceFile, varInitializers);
+      const suffix = description ? ` // ${description}` : '';
+      lines.push(`${propName}${isOptional ? '?' : ''}: ${typeStr}${suffix}`);
+    } else if (ts.isShorthandPropertyAssignment(prop)) {
+      const propName = prop.name.text;
+      const { typeStr, description } = describePiSchema(prop.name, sourceFile, varInitializers);
+      const suffix = description ? ` // ${description}` : '';
+      lines.push(`${propName}: ${typeStr}${suffix}`);
+    } else if (ts.isSpreadAssignment(prop)) {
+      lines.push(prop.getText(sourceFile).trim());
+    }
+  }
+  return lines.length > 0 ? lines.join('\n') : 'No parameters';
+}
+
+function findSchemaObjectLiteral(node, varInitializers, seen = new Set()) {
+  const e = unwrapExpression(node);
+  if (!e) return null;
+  if (ts.isIdentifier(e) && varInitializers?.has(e.text) && !seen.has(e.text)) {
+    const nextSeen = new Set(seen);
+    nextSeen.add(e.text);
+    return findSchemaObjectLiteral(varInitializers.get(e.text), varInitializers, nextSeen);
+  }
+  if (ts.isCallExpression(e)) {
+    const callee = unwrapExpression(e.expression);
+    // pi-schema: obj({ ... }) or schema.obj({ ... })
+    if (
+      ((callee && ts.isIdentifier(callee) && callee.text === 'obj') ||
+        (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === 'obj')) &&
+      e.arguments.length >= 1
+    ) {
+      let arg0 = unwrapExpression(e.arguments[0]);
+      if (arg0 && ts.isIdentifier(arg0) && varInitializers?.has(arg0.text) && !seen.has(arg0.text)) {
+        arg0 = unwrapExpression(varInitializers.get(arg0.text));
+      }
+      if (arg0 && ts.isObjectLiteralExpression(arg0)) {
+        return { kind: 'pi', objLit: arg0 };
+      }
+    }
+    // Legacy Zod: z.object({ ... }) (possibly chained)
+    if (callee && ts.isPropertyAccessExpression(callee)) {
+      if (callee.name.text === 'object' && e.arguments.length >= 1) {
+        const arg0 = unwrapExpression(e.arguments[0]);
+        if (arg0 && ts.isObjectLiteralExpression(arg0)) {
+          return { kind: 'zod', objLit: arg0 };
+        }
+      }
+      return findSchemaObjectLiteral(callee.expression, varInitializers, seen);
+    }
   }
   return null;
 }
@@ -106,7 +371,9 @@ function extractToolsFromFile(sourceFile) {
     const init = unwrapExpression(rawInit);
     if (!init || !ts.isCallExpression(init)) continue;
     const callee = unwrapExpression(init.expression);
-    if (!callee || !ts.isIdentifier(callee) || callee.text !== 'tool') continue;
+    if (!callee || !ts.isIdentifier(callee) || (callee.text !== 'defineTool' && callee.text !== 'tool')) {
+      continue;
+    }
     if (init.arguments.length === 0) continue;
 
     const configObj = unwrapExpression(init.arguments[0]);
@@ -123,11 +390,16 @@ function extractToolsFromFile(sourceFile) {
         if (desc !== null) {
           description = desc.trim().replace(/\s+/g, ' ');
         }
-      } else if (propName === 'inputSchema') {
-        const objLit = findZodObjectLiteral(prop.initializer, varInitializers);
-        if (objLit) {
-          if (objLit.properties.length > 0) {
-            const inner = sourceFile.text.slice(objLit.getStart(sourceFile) + 1, objLit.getEnd() - 1);
+      } else if (propName === 'parameters' || propName === 'inputSchema') {
+        const schemaObj = findSchemaObjectLiteral(prop.initializer, varInitializers);
+        if (schemaObj) {
+          if (schemaObj.kind === 'pi') {
+            parameters = formatPiObjectParameters(schemaObj.objLit, sourceFile, varInitializers);
+          } else if (schemaObj.objLit.properties.length > 0) {
+            const inner = sourceFile.text.slice(
+              schemaObj.objLit.getStart(sourceFile) + 1,
+              schemaObj.objLit.getEnd() - 1,
+            );
             parameters = inner
               .trim()
               .split('\n')
@@ -152,7 +424,7 @@ function extractToolsFromFile(sourceFile) {
 /**
  * Scans src/tools/index.ts and individual tool files using the TypeScript
  * Compiler API to extract every real tool, its permission, description, and
- * inputSchema parameters.
+ * parameter schema.
  */
 export function scanTools(rootDir = process.cwd()) {
   const toolsDir = path.join(rootDir, 'src/tools');

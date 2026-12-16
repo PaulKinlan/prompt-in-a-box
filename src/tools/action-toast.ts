@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, int, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { listActionHistory, undoActionById, undoLastRun } from '../action-history';
 
 export interface TabSnapshotItem {
@@ -86,14 +86,14 @@ export async function recordSortSnapshotIfNeeded(): Promise<SortSnapshot | null>
 /**
  * action_toast: Record an Undo snapshot for the extension popup without interrupting the user.
  */
-export const actionToast = tool({
+export const actionToast = defineTool({
   description:
     'Record an Undo snapshot and update the extension toolbar tooltip after modifying tabs or settings without interrupting the user. Stores the snapshot in storage so it is available when the user opens the extension.',
-  inputSchema: z.object({
-    message: z.string().describe('Toast message to display, e.g. "Sorted 8 tabs into 3 groups"'),
-    undoLabel: z.string().optional().describe('Label for the undo button, e.g. "Undo Sort" (default: "Undo")'),
-    badgeText: z.string().optional().describe('Optional short badge text for the toolbar icon'),
-    openPopup: z.boolean().optional().describe('Deprecated: extension popups are never auto-opened to prevent focus stealing'),
+  parameters: obj({
+    message: str({ description: 'Toast message to display, e.g. "Sorted 8 tabs into 3 groups"' }),
+    undoLabel: opt(str({ description: 'Label for the undo button, e.g. "Undo Sort" (default: "Undo")' })),
+    badgeText: opt(str({ description: 'Optional short badge text for the toolbar icon' })),
+    openPopup: opt(bool({ description: 'Deprecated: extension popups are never auto-opened to prevent focus stealing' })),
   }),
   execute: async ({ message, undoLabel, badgeText, openPopup: _openPopup }) => {
     const label = undoLabel || 'Undo';
@@ -142,10 +142,10 @@ export const actionToast = tool({
   },
 });
 
-export const actionHistory = tool({
+export const actionHistory = defineTool({
   description: 'List the recent tool mutation actions (e.g. tabs grouped, moved, closed) and their undo status.',
-  inputSchema: z.object({
-    limit: z.number().int().positive().optional().describe('Maximum number of recent actions to return. Default 20.'),
+  parameters: obj({
+    limit: opt(int({ minimum: 1, description: 'Maximum number of recent actions to return. Default 20.' })),
   }),
   execute: async ({ limit }) => {
     const history = await listActionHistory(limit ?? 20);
@@ -164,10 +164,10 @@ export const actionHistory = tool({
   },
 });
 
-export const actionUndo = tool({
+export const actionUndo = defineTool({
   description: 'Revert a specific tool mutation action by its action ID, or revert the entire last run.',
-  inputSchema: z.object({
-    actionId: z.string().optional().describe('The specific action ID to revert. If omitted, reverts all actions from the most recent run.'),
+  parameters: obj({
+    actionId: opt(str({ description: 'The specific action ID to revert. If omitted, reverts all actions from the most recent run.' })),
   }),
   execute: async ({ actionId }) => {
     if (actionId) {

@@ -1,14 +1,14 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str } from '@earendil-works/pi-schema';
 import { opfs } from '../storage/opfs';
+import { defineTool } from './define';
 import { assertSafeAgentOpfsPath } from './url-safety';
 
-export const opfsWrite = tool({
+export const opfsWrite = defineTool({
   description:
     'Write a text file in the extension\'s sandboxed file system (OPFS). Creates intermediate directories as needed. Overwrites if the file exists.',
-  inputSchema: z.object({
-    path: z.string().min(1),
-    content: z.string(),
+  parameters: obj({
+    path: str({ minLength: 1 }),
+    content: str(),
   }),
   execute: async ({ path, content }) => {
     try {

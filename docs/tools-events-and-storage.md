@@ -13,7 +13,7 @@ The post that introduces this project — [where prompts run](https://aifoc.us/w
 
 ## How the Agent Loop Works (`src/background.ts`)
 
-The service worker invokes [`agent-do`'s `runAgentLoop`](https://www.npmjs.com/package/agent-do) (`maxIterations: 12`) in response to seven trigger types, each recorded in the audit log:
+The service worker invokes `runPiAgentLoop` (`src/pi-runtime.ts`, built on `@earendil-works/pi-agent-core` and `@earendil-works/pi-ai`, `maxIterations: 12`) in response to seven trigger types, each recorded in the audit log:
 
 | Trigger | Fires when | User message sent to the prompt |
 | --- | --- | --- |
@@ -23,12 +23,12 @@ The service worker invokes [`agent-do`'s `runAgentLoop`](https://www.npmjs.com/p
 | `alarm` | Scheduled periodic tick (`prompt-in-a-box-tick` every `alarmMinutes`) or named prompt alarm | `"Begin your scheduled run now."`, named alarm notice, or drained queued events |
 | `event` | Immediate-trigger event or prompt-subscribed wake event (coalesced with a 350ms debounce) | `"Chrome events have fired since your last run..."` + fenced `<tool_output>` event batch |
 | `manual` | User clicks **Run now**, triggers a `ui-interaction` button, or opens an opted-in dynamic view (`ui-opened`) | Custom action payload or `"Begin your scheduled run now."` (+ drained events when no custom message) |
-| `onboarding-test` | User clicks **Test** in Options during setup (`testProvider`) | Direct `generateText("Reply with OK.")` probe with 20s timeout; **never** runs `prompt.md`, exposes tools, or drains events |
+| `onboarding-test` | User clicks **Test** in Options during setup (`testProvider`) | Direct Pi SDK `completeSimple("Reply with OK.")` probe with 20s timeout; **never** runs `prompt.md`, exposes tools, or drains events |
 
 ### Step-by-Step Execution Lifecycle
 
 1. **Prompt Resolution**: Reads `studioLiveOverride.prompt` from `chrome.storage.local` if Studio Live Override is active; otherwise fetches the bundled `config.prompt` (default [`prompt.md`](../prompt.md)) via `chrome.runtime.getURL`.
-2. **Tool Assembly (`buildToolSet`)**: Combines granted local Chrome API tools (`src/tools/index.ts`), enabled provider-native tools (`src/provider-tools.ts`), and injects dynamic `code_mode` guidance + saved script summaries (`buildRuntimeCodeModePrompt` in `src/code-mode.ts`).
+2. **Tool Assembly (`buildToolRegistry` / `toPiAgentTools`)**: Converts granted local Chrome API tools (`src/tools/index.ts`, defined via `defineTool` with zero-`eval` `@earendil-works/pi-schema`) into Pi `AgentTool` instances, attaches enabled provider-native tools via `withNativeProviderTools` (`src/provider-tools.ts`), and injects dynamic `code_mode` guidance + saved script summaries (`buildRuntimeCodeModePrompt` in `src/code-mode.ts`).
 3. **Context Composition (`composeUserMessage`)**:
    - Drains up to `MAX_EVENTS_PER_BATCH` (`50`) events from OPFS on `event`, `alarm`, `startup`, or plain `manual` runs (leaving excess events in OPFS).
    - Injects current local date, `HH:MM`, `dayOfWeek`, timezone, and `epochMs`.
@@ -47,7 +47,7 @@ The service worker invokes [`agent-do`'s `runAgentLoop`](https://www.npmjs.com/p
 
 ## Complete Tool Registry (76 Tools Across 27 Buckets)
 
-`src/tools/index.ts` maps Chrome permissions to tools. A tool backed by an ungranted or policy-blocked permission is withheld from the model's `ToolSet` (if `prompt.md` explicitly mentions an ungranted/blocked tool, a stub explains why it is unavailable).
+`src/tools/index.ts` maps Chrome permissions to tools. A tool backed by an ungranted or policy-blocked permission is withheld from the model's tool registry (if `prompt.md` explicitly mentions an ungranted/blocked tool, a stub explains why it is unavailable).
 
 | Permission Bucket | Count | Tools |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ The service worker invokes [`agent-do`'s `runAgentLoop`](https://www.npmjs.com/p
 
 ### Provider-Native Tools (`src/provider-tools.ts`)
 
-Every provider also exposes server-executed tools merged into the tool set (local custom tools win on name conflict):
+Every provider also exposes server-executed tools injected into the provider request payload via `withNativeProviderTools` (`src/provider-tools.ts`). For Google Gemini, a custom stream wrapper attaches `googleSearch`, `urlContext`, and `codeExecution` tools and extracts native `executableCode`, `codeExecutionResult`, and `groundingMetadata` chunks:
 
 | Provider | Tools |
 | --- | --- |

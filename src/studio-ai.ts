@@ -5,11 +5,34 @@
  * iterative prompt refinement directly within the Chrome Extension.
  */
 
-import { generateText, generateImage, Output } from 'ai';
-import { z } from 'zod';
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createOpenAI } from '@ai-sdk/openai';
+import {
+  createModels,
+  type Api,
+  type AssistantMessage,
+  type ImageContent,
+  type Message,
+  type Model,
+  type MutableModels,
+  type TextContent,
+  type ThinkingLevel,
+  type UserMessage,
+} from '@earendil-works/pi-ai';
+import { googleProvider } from '@earendil-works/pi-ai/providers/google';
+import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+import {
+  arr,
+  bool,
+  compile,
+  num,
+  obj,
+  oneOf,
+  opt,
+  str,
+  union,
+  type Schema,
+  type Static,
+} from '@earendil-works/pi-schema';
 import { CAPABILITIES } from './capabilities';
 import { PROVIDER_DEFAULTS, type Provider } from './config';
 import type { ExtensionProjectData, IconBrief } from './compiler';
@@ -23,57 +46,234 @@ export interface InspirationAttachment {
   buffer?: Uint8Array;
 }
 
-export const generatedBlueprintSchema = z.object({
-  name: z.string().describe('Catchy concise name for the extension (e.g. "Sorting Hat").'),
-  slug: z.string().describe('URL-safe folder slug (e.g. "sorting-hat").'),
-  description: z.string().describe('1-2 sentence description explaining the purpose.'),
-  intentSummary: z.string().describe('Core problem solved and user interaction loop.'),
-  alarmMinutes: z.number().default(30).describe('Periodic alarm interval (5, 15, 30, 60, or 0).'),
-  permissions: z.array(z.string()).describe('Required permissions enabled on install (e.g. storage, alarms, tabs, notifications).'),
-  optional_permissions: z.array(z.string()).describe('Extra optional permissions the user can grant later in Settings.'),
-  host_permissions: z
-    .array(z.string())
-    .default(['<all_urls>'])
-    .describe('URL match patterns this extension needs access to, e.g. ["<all_urls>"] or ["https://github.com/*"].'),
-  agentSettings: z
-    .array(
-      z.object({
-        id: z.string(),
-        label: z.string(),
-        hint: z.string(),
-        type: z.enum(['boolean', 'select']),
-        default: z.union([z.string(), z.boolean()]),
-        options: z.array(z.object({ label: z.string(), value: z.string() })).optional(),
-      })
-    )
-    .optional(),
-  iconBrief: z.object({
-    symbol: z.string().describe('Suggested glyph metaphor: spark, tabs, shield, folder, search, bookmark, wand, terminal.'),
-    colors: z.array(z.string()).describe('2 hex color codes for gradient background, e.g. ["#8b5cf6", "#d946ef"].'),
-    styleDescription: z.string().describe('Brief aesthetic description.'),
-  }),
-  promptMarkdown: z.string().describe('The complete production prompt.md including ```ui fenced block, code_mode batching rules, multi-window safety, and undo toasts.'),
-});
+// ─── pi-ai Model Registry & Structured Output Helpers ──────────────────
 
-function getModelInstance(provider: Provider, modelId: string, apiKey: string) {
+let studioModelsInstance: MutableModels | null = null;
+
+function getStudioModels(): MutableModels {
+  if (!studioModelsInstance) {
+    const models = createModels();
+    models.setProvider(googleProvider());
+    models.setProvider(anthropicProvider());
+    models.setProvider(openaiProvider());
+    studioModelsInstance = models;
+  }
+  return studioModelsInstance;
+}
+
+function resolveStudioModel(models: MutableModels, provider: Provider, modelId: string): Model<Api> {
+  const id = (modelId || PROVIDER_DEFAULTS[provider].model).trim();
+  const known = models.getModel(provider, id);
+  if (known) return known;
+
+  const baseCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   switch (provider) {
-    case 'google': {
-      const g = createGoogleGenerativeAI({ apiKey });
-      return g(modelId || PROVIDER_DEFAULTS.google.model);
-    }
-    case 'anthropic': {
-      const a = createAnthropic({
-        apiKey,
-        headers: { 'anthropic-dangerous-direct-browser-access': 'true' },
-      });
-      return a(modelId || PROVIDER_DEFAULTS.anthropic.model);
-    }
-    case 'openai': {
-      const o = createOpenAI({ apiKey });
-      return o(modelId || PROVIDER_DEFAULTS.openai.model);
-    }
+    case 'google':
+      return {
+        id,
+        name: id,
+        api: 'google-generative-ai',
+        provider: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: baseCost,
+        contextWindow: 1048576,
+        maxTokens: 65536,
+      };
+    case 'anthropic':
+      return {
+        id,
+        name: id,
+        api: 'anthropic-messages',
+        provider: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: baseCost,
+        contextWindow: 200000,
+        maxTokens: 64000,
+      };
+    case 'openai':
+      return {
+        id,
+        name: id,
+        api: 'openai-responses',
+        provider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        reasoning: true,
+        input: ['text', 'image'],
+        cost: baseCost,
+        contextWindow: 272000,
+        maxTokens: 128000,
+      };
   }
 }
+
+function extractAssistantText(res: AssistantMessage): string {
+  if (res.stopReason === 'error' || res.stopReason === 'aborted') {
+    throw new Error(res.errorMessage || 'AI request failed');
+  }
+  return res.content
+    .filter((block): block is TextContent => block.type === 'text')
+    .map((block) => block.text)
+    .join('');
+}
+
+function parseJsonResponseText(raw: string): unknown {
+  let cleaned = raw.trim();
+  const fenced = cleaned.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  if (fenced) {
+    cleaned = fenced[1].trim();
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch (firstErr) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw firstErr;
+  }
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+async function completeStructuredObject<S extends Schema>({
+  provider,
+  modelId,
+  apiKey,
+  systemPrompt,
+  messages,
+  schema,
+  reasoning,
+}: {
+  provider: Provider;
+  modelId: string;
+  apiKey: string;
+  systemPrompt?: string;
+  messages: Message[];
+  schema: S;
+  reasoning?: ThinkingLevel;
+}): Promise<Static<S>> {
+  const models = getStudioModels();
+  const model = resolveStudioModel(models, provider, modelId);
+
+  const jsonSchemaInstruction = [
+    'Return ONLY a single valid JSON object (no markdown code fences, no prose before or after) matching this JSON Schema:',
+    JSON.stringify(schema),
+  ].join('\n');
+
+  const combinedSystemPrompt = systemPrompt
+    ? `${systemPrompt}\n\n${jsonSchemaInstruction}`
+    : jsonSchemaInstruction;
+
+  const res = await models.completeSimple(
+    model,
+    { systemPrompt: combinedSystemPrompt, messages },
+    {
+      apiKey,
+      reasoning: reasoning ?? 'low',
+      onPayload: (payload, m) => {
+        if (m.api === 'google-generative-ai' && payload && typeof payload === 'object') {
+          const googlePayload = payload as Record<string, unknown>;
+          const existingConfig =
+            googlePayload.config && typeof googlePayload.config === 'object'
+              ? (googlePayload.config as Record<string, unknown>)
+              : {};
+          googlePayload.config = {
+            ...existingConfig,
+            responseMimeType: 'application/json',
+          };
+          return googlePayload;
+        }
+        return undefined;
+      },
+    }
+  );
+
+  const text = extractAssistantText(res);
+  const parsed = parseJsonResponseText(text);
+  const validator = compile(schema, { coerce: true });
+  const validated = validator.parse(parsed);
+  if (!validated.ok) {
+    const details = validated.errors
+      .slice(0, 5)
+      .map((e) => `${e.path || '/'}: ${e.message}`)
+      .join('; ');
+    throw new Error(`AI response failed schema validation: ${details}`);
+  }
+  return validated.value as Static<S>;
+}
+
+// ─── Schemas ───────────────────────────────────────────────────────────
+
+export const generatedBlueprintSchema = obj(
+  {
+    name: str({ description: 'Catchy concise name for the extension (e.g. "Sorting Hat").' }),
+    slug: str({ description: 'URL-safe folder slug (e.g. "sorting-hat").' }),
+    description: str({ description: '1-2 sentence description explaining the purpose.' }),
+    intentSummary: str({ description: 'Core problem solved and user interaction loop.' }),
+    alarmMinutes: opt(
+      num({ default: 30, description: 'Periodic alarm interval (5, 15, 30, 60, or 0).' })
+    ),
+    permissions: arr(str(), {
+      description: 'Required permissions enabled on install (e.g. storage, alarms, tabs, notifications).',
+    }),
+    optional_permissions: opt(
+      arr(str(), {
+        description: 'Extra optional permissions the user can grant later in Settings.',
+      })
+    ),
+    host_permissions: opt(
+      arr(str(), {
+        default: ['<all_urls>'],
+        description: 'URL match patterns this extension needs access to, e.g. ["<all_urls>"] or ["https://github.com/*"].',
+      })
+    ),
+    agentSettings: opt(
+      arr(
+        obj(
+          {
+            id: str(),
+            label: str(),
+            hint: str(),
+            type: oneOf(['boolean', 'select']),
+            default: union([str(), bool()]),
+            options: opt(arr(obj({ label: str(), value: str() }, { open: true }))),
+          },
+          { open: true }
+        )
+      )
+    ),
+    iconBrief: obj(
+      {
+        symbol: str({
+          description: 'Suggested glyph metaphor: spark, tabs, shield, folder, search, bookmark, wand, terminal.',
+        }),
+        colors: arr(str(), {
+          description: '2 hex color codes for gradient background, e.g. ["#8b5cf6", "#d946ef"].',
+        }),
+        styleDescription: str({ description: 'Brief aesthetic description.' }),
+      },
+      { open: true }
+    ),
+    promptMarkdown: str({
+      description:
+        'The complete production prompt.md including ```ui fenced block, code_mode batching rules, multi-window safety, and undo toasts.',
+    }),
+  },
+  { open: true }
+);
 
 /**
  * Builds a capability reference markdown string from in-extension registry.
@@ -106,10 +306,7 @@ export async function generateExtensionFromInspiration({
 }): Promise<Partial<ExtensionProjectData>> {
   onProgress?.(`Contacting ${provider} (${modelId})...`);
 
-  const model = getModelInstance(provider, modelId, apiKey);
   const capabilitySummary = buildStudioCapabilitySummary();
-
-  const parts: any[] = [];
 
   let textPrompt = `You are the lead architect and prompt engineer of the "prompt-in-a-box" platform.
 Design a complete, production-grade Chrome Extension based on the inspiration and user instructions.
@@ -140,56 +337,57 @@ ${capabilitySummary}
 User Request: "${userPrompt || '(Infer intent completely from attached inspiration)'}"
 `;
 
-  // Attach text files
+  const imageParts: ImageContent[] = [];
+
   for (const att of attachments) {
     if (att.text) {
       textPrompt += `\n--- Inspiration Document: ${att.name} ---\n${att.text}\n`;
+      continue;
     }
-  }
-
-  parts.push({ type: 'text', text: textPrompt });
-
-  // Attach image files (using base64 data URLs converted to Uint8Array)
-  for (const att of attachments) {
-    if (att.dataUrl && att.type.startsWith('image/')) {
+    if (att.type.startsWith('image/')) {
       try {
-        const base64Data = att.dataUrl.split(',')[1];
-        const binaryStr = atob(base64Data);
-        const bytes = new Uint8Array(binaryStr.length);
-        for (let i = 0; i < binaryStr.length; i++) {
-          bytes[i] = binaryStr.charCodeAt(i);
+        let base64Data: string | undefined;
+        if (att.buffer && att.buffer.length > 0) {
+          base64Data = uint8ArrayToBase64(att.buffer);
+        } else if (att.dataUrl) {
+          base64Data = att.dataUrl.includes(',') ? att.dataUrl.split(',')[1] : att.dataUrl;
         }
-        parts.push({
-          type: 'file',
-          data: bytes,
-          mediaType: att.type,
-        });
+        if (base64Data) {
+          imageParts.push({
+            type: 'image',
+            data: base64Data,
+            mimeType: att.type,
+          });
+        }
       } catch (err) {
         console.warn('Failed to parse attachment image:', err);
       }
+    } else if (att.buffer || att.dataUrl) {
+      textPrompt += `\n--- Attached Binary/Document File: ${att.name} (${att.type || 'application/octet-stream'}, ${att.size} bytes) ---\n`;
     }
   }
 
+  const userContent: (TextContent | ImageContent)[] = [
+    { type: 'text', text: textPrompt },
+    ...imageParts,
+  ];
+
   onProgress?.('Synthesizing extension blueprint and prompt.md...');
 
-  const providerOptions =
-    provider === 'google'
-      ? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-      : undefined;
+  const userMessage: UserMessage = {
+    role: 'user',
+    content: userContent,
+    timestamp: Date.now(),
+  };
 
-  const result = await generateText({
-    model,
-    output: Output.object({ schema: generatedBlueprintSchema }),
-    messages: [
-      {
-        role: 'user',
-        content: parts,
-      },
-    ],
-    providerOptions: providerOptions as any,
+  const blueprint = await completeStructuredObject({
+    provider,
+    modelId,
+    apiKey,
+    messages: [userMessage],
+    schema: generatedBlueprintSchema,
+    reasoning: 'low',
   });
-
-  const blueprint = result.output;
 
   return {
     name: blueprint.name,
@@ -198,7 +396,7 @@ User Request: "${userPrompt || '(Infer intent completely from attached inspirati
     description: blueprint.description,
     alarmMinutes: blueprint.alarmMinutes ?? 30,
     permissions: blueprint.permissions,
-    optional_permissions: blueprint.optional_permissions,
+    optional_permissions: blueprint.optional_permissions ?? [],
     host_permissions: blueprint.host_permissions || ['<all_urls>'],
     agentSettings: blueprint.agentSettings || [],
     iconBrief: blueprint.iconBrief,
@@ -228,11 +426,8 @@ export async function refinePromptWithAI({
 }): Promise<string> {
   onProgress?.('Refining prompt with AI...');
 
-  const model = getModelInstance(provider, modelId, apiKey);
-  const providerOptions =
-    provider === 'google'
-      ? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-      : undefined;
+  const models = getStudioModels();
+  const model = resolveStudioModel(models, provider, modelId);
 
   const promptMessage = `You are an expert prompt engineer for "prompt-in-a-box".
 Review the current extension prompt.md and update it according to the user's instructions.
@@ -248,13 +443,24 @@ ${currentPrompt}
 
 Output ONLY the updated markdown text for prompt.md. Do not wrap in outer backtick blocks.`;
 
-  const result = await generateText({
+  const res = await models.completeSimple(
     model,
-    prompt: promptMessage,
-    providerOptions: providerOptions as any,
-  });
+    {
+      messages: [
+        {
+          role: 'user',
+          content: promptMessage,
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    {
+      apiKey,
+      reasoning: 'low',
+    }
+  );
 
-  return result.text.trim();
+  return extractAssistantText(res).trim();
 }
 
 // ─── Conversational AI Refinement & Debugging Chat ──────────────────────
@@ -266,31 +472,43 @@ export interface ChatTurn {
   timestamp?: number;
 }
 
-export const chatRefinementSchema = z.object({
-  reply: z.string().describe('Clear, friendly conversational response diagnosing the issue or explaining changes made.'),
-  updatedPromptMarkdown: z
-    .string()
-    .optional()
-    .describe('Full updated prompt.md content if changes to the prompt or ```ui block are needed. Omit if unchanged.'),
-  updatedPermissions: z
-    .array(z.string())
-    .optional()
-    .describe('Updated required permissions list (enabled on install) if capability changes are needed. Omit if unchanged.'),
-  updatedOptionalPermissions: z
-    .array(z.string())
-    .optional()
-    .describe('Updated optional_permissions list if optional capability changes are needed. Omit if unchanged.'),
-  updatedHostPermissions: z
-    .array(z.string())
-    .optional()
-    .describe('Updated host_permissions list (e.g. ["<all_urls>"]) if URL match patterns changed. Omit if unchanged.'),
-  changeSummary: z
-    .string()
-    .optional()
-    .describe('Concise 1-line summary of changes applied to the project (e.g. "Fixed code_mode timeout, added tab.canScript check, and granted <all_urls>").'),
-});
+export const chatRefinementSchema = obj(
+  {
+    reply: str({
+      description: 'Clear, friendly conversational response diagnosing the issue or explaining changes made.',
+    }),
+    updatedPromptMarkdown: opt(
+      str({
+        description:
+          'Full updated prompt.md content if changes to the prompt or ```ui block are needed. Omit if unchanged.',
+      })
+    ),
+    updatedPermissions: opt(
+      arr(str(), {
+        description: 'Updated required permissions list (enabled on install) if capability changes are needed. Omit if unchanged.',
+      })
+    ),
+    updatedOptionalPermissions: opt(
+      arr(str(), {
+        description: 'Updated optional_permissions list if optional capability changes are needed. Omit if unchanged.',
+      })
+    ),
+    updatedHostPermissions: opt(
+      arr(str(), {
+        description: 'Updated host_permissions list (e.g. ["<all_urls>"]) if URL match patterns changed. Omit if unchanged.',
+      })
+    ),
+    changeSummary: opt(
+      str({
+        description:
+          'Concise 1-line summary of changes applied to the project (e.g. "Fixed code_mode timeout, added tab.canScript check, and granted <all_urls>").',
+      })
+    ),
+  },
+  { open: true }
+);
 
-export type ChatRefinementResult = z.infer<typeof chatRefinementSchema>;
+export type ChatRefinementResult = Static<typeof chatRefinementSchema>;
 
 /**
  * Multi-turn conversational AI refinement for extension projects.
@@ -317,7 +535,8 @@ export async function chatRefineProjectWithAI({
 }): Promise<ChatRefinementResult> {
   onProgress?.(`Consulting AI Architect (${modelId})...`);
 
-  const model = getModelInstance(provider, modelId, apiKey);
+  const models = getStudioModels();
+  const model = resolveStudioModel(models, provider, modelId);
   const capabilitySummary = buildStudioCapabilitySummary();
 
   let systemPrompt = `You are the lead architect and prompt engineer for "prompt-in-a-box".
@@ -354,46 +573,77 @@ ${project.prompt}
     systemPrompt += `\n### Recent Test Runner Logs / Errors from the Live Browser:\n\`\`\`\n${recentLogsText.trim().slice(-4000)}\n\`\`\`\n`;
   }
 
-  const messages: any[] = [];
-  messages.push({ role: 'system', content: systemPrompt });
+  const now = Date.now();
+  const messages: Message[] = [];
 
   for (const turn of chatHistory) {
-    messages.push({ role: turn.role, content: turn.content });
+    const ts = turn.timestamp ?? now;
+    if (turn.role === 'user') {
+      messages.push({
+        role: 'user',
+        content: turn.content,
+        timestamp: ts,
+      });
+    } else {
+      messages.push({
+        role: 'assistant',
+        content: [{ type: 'text', text: turn.content }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: ts,
+      });
+    }
   }
 
-  messages.push({ role: 'user', content: userMessage });
+  messages.push({ role: 'user', content: userMessage, timestamp: Date.now() });
 
   onProgress?.('Generating solution & project updates...');
 
-  const providerOptions =
-    provider === 'google'
-      ? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-      : undefined;
-
-  const result = await generateText({
-    model,
-    output: Output.object({ schema: chatRefinementSchema }),
+  return completeStructuredObject({
+    provider,
+    modelId,
+    apiKey,
+    systemPrompt,
     messages,
-    providerOptions: providerOptions as any,
+    schema: chatRefinementSchema,
+    reasoning: 'low',
   });
-
-  return result.output;
 }
 
 // ─── AI Theme & Visual Styling ─────────────────────────────────────────
 
-export const styleUiSchema = z.object({
-  theme: z.enum(['compact', 'warm-paper', 'dark', 'default']).default('compact'),
-  accentColor: z.string().describe('Primary hex accent color, e.g. #3b82f6'),
-  backgroundGradient: z.string().optional().describe('CSS background gradient string or color, e.g. linear-gradient(135deg, #1e1b4b 0%, #0f172a 100%)'),
-  blurPx: z.number().optional().describe('Backdrop blur in pixels (8 to 24), e.g. 16'),
-  cardOpacity: z.number().optional().describe('Card opacity 0.0 to 1.0, e.g. 0.85'),
-  borderRadiusPx: z.number().optional().describe('Border radius in pixels, e.g. 10'),
-  customCss: z.string().optional().describe('Subtle custom CSS rules'),
-  themeSummary: z.string().describe('Brief 1-sentence aesthetic rationale.'),
-});
+export const styleUiSchema = obj(
+  {
+    theme: opt(oneOf(['compact', 'warm-paper', 'dark', 'default'], { default: 'compact' })),
+    accentColor: str({ description: 'Primary hex accent color, e.g. #3b82f6' }),
+    backgroundGradient: opt(
+      str({
+        description:
+          'CSS background gradient string or color, e.g. linear-gradient(135deg, #1e1b4b 0%, #0f172a 100%)',
+      })
+    ),
+    blurPx: opt(num({ description: 'Backdrop blur in pixels (8 to 24), e.g. 16' })),
+    cardOpacity: opt(num({ description: 'Card opacity 0.0 to 1.0, e.g. 0.85' })),
+    borderRadiusPx: opt(num({ description: 'Border radius in pixels, e.g. 10' })),
+    customCss: opt(str({ description: 'Subtle custom CSS rules' })),
+    themeSummary: str({ description: 'Brief 1-sentence aesthetic rationale.' }),
+  },
+  { open: true }
+);
 
-export type GeneratedThemeStyle = z.infer<typeof styleUiSchema>;
+export type GeneratedThemeStyle = Omit<Static<typeof styleUiSchema>, 'theme'> & {
+  theme: 'compact' | 'warm-paper' | 'dark' | 'default';
+};
 
 export async function generateThemeStyleWithAI({
   provider,
@@ -413,7 +663,6 @@ export async function generateThemeStyleWithAI({
   onProgress?: (status: string) => void;
 }): Promise<GeneratedThemeStyle> {
   onProgress?.(`Consulting AI designer (${provider} / ${modelId})...`);
-  const model = getModelInstance(provider, modelId, apiKey);
 
   const prompt = `You are a world-class UI/UX design director specializing in modern browser extension interfaces.
 Create a stunning visual theme for the Chrome Extension "${projectName}".
@@ -437,33 +686,45 @@ Provide:
 8. themeSummary: 1-sentence design rationale.
 `;
 
-  const providerOptions =
-    provider === 'google'
-      ? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-      : undefined;
-
-  const result = await generateText({
-    model,
-    output: Output.object({ schema: styleUiSchema }),
-    messages: [{ role: 'user', content: prompt }],
-    providerOptions: providerOptions as any,
+  const result = await completeStructuredObject({
+    provider,
+    modelId,
+    apiKey,
+    messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+    schema: styleUiSchema,
+    reasoning: 'low',
   });
 
-  return result.output;
+  return {
+    ...result,
+    theme: result.theme ?? 'compact',
+  };
 }
 
 // ─── AI UI Skeleton Generator ───────────────────────────────────────────
 
-export const uiSkeletonSchema = z.object({
-  title: z.string().describe('Display title for dashboard header'),
-  theme: z.enum(['compact', 'dark', 'warm-paper', 'default']).default('compact'),
-  layoutMode: z.enum(['stack', 'bento-grid', 'two-column', 'tabbed', 'chat-first', 'compact-feed']).default('bento-grid'),
-  accentColor: z.string().describe('Hex accent color matching aesthetic, e.g. #6366f1'),
-  summary: z.string().describe('One sentence explanation of this UI structure'),
-  components: z.array(z.record(z.string(), z.any())).describe('List of UIComponent objects forming the layout'),
-});
+export const uiSkeletonSchema = obj(
+  {
+    title: str({ description: 'Display title for dashboard header' }),
+    theme: opt(oneOf(['compact', 'dark', 'warm-paper', 'default'], { default: 'compact' })),
+    layoutMode: opt(
+      oneOf(['stack', 'bento-grid', 'two-column', 'tabbed', 'chat-first', 'compact-feed'], {
+        default: 'bento-grid',
+      })
+    ),
+    accentColor: str({ description: 'Hex accent color matching aesthetic, e.g. #6366f1' }),
+    summary: str({ description: 'One sentence explanation of this UI structure' }),
+    components: arr(obj({ type: str() }, { open: true }), {
+      description: 'List of UIComponent objects forming the layout',
+    }),
+  },
+  { open: true }
+);
 
-export type GeneratedUiSkeleton = z.infer<typeof uiSkeletonSchema>;
+export type GeneratedUiSkeleton = Omit<Static<typeof uiSkeletonSchema>, 'theme' | 'layoutMode'> & {
+  theme: 'compact' | 'dark' | 'warm-paper' | 'default';
+  layoutMode: 'stack' | 'bento-grid' | 'two-column' | 'tabbed' | 'chat-first' | 'compact-feed';
+};
 
 export async function generateUiSkeletonWithAI({
   provider,
@@ -489,7 +750,6 @@ export async function generateUiSkeletonWithAI({
   onProgress?: (status: string) => void;
 }): Promise<GeneratedUiSkeleton> {
   onProgress?.(`Synthesizing UI skeleton with AI (${provider} / ${modelId})...`);
-  const model = getModelInstance(provider, modelId, apiKey);
 
   const prompt = `You are a Principal UI/UX Architect for Chrome browser extensions.
 Analyze this extension's prompt.md, description, and agentSettings to design a production-grade declarative UI block (\`\`\`ui) for its popup dashboard.
@@ -497,6 +757,7 @@ Analyze this extension's prompt.md, description, and agentSettings to design a p
 ### Extension Details:
 - **Name**: "${projectName}"
 - **Description**: "${projectDescription || '(No description)'}"
+- **Current Theme**: "${currentTheme}"
 - **Granted Permissions**: [${permissions.join(', ')}]
 - **Agent Settings (from config.json)**:
 ${JSON.stringify(agentSettings, null, 2)}
@@ -532,19 +793,20 @@ ${promptText.slice(0, 8000)}
 6. Select an appropriate theme ('compact', 'dark', 'warm-paper', or 'default').
 `;
 
-  const providerOptions =
-    provider === 'google'
-      ? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-      : undefined;
-
-  const result = await generateText({
-    model,
-    output: Output.object({ schema: uiSkeletonSchema }),
-    messages: [{ role: 'user', content: prompt }],
-    providerOptions: providerOptions as any,
+  const result = await completeStructuredObject({
+    provider,
+    modelId,
+    apiKey,
+    messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+    schema: uiSkeletonSchema,
+    reasoning: 'low',
   });
 
-  return result.output;
+  return {
+    ...result,
+    theme: result.theme ?? 'compact',
+    layoutMode: result.layoutMode ?? 'bento-grid',
+  };
 }
 
 // ─── AI Icon Generation ────────────────────────────────────────────────
@@ -665,6 +927,110 @@ export async function downscaleImageDataUrl(
   });
 }
 
+async function fetchGeminiImageBase64(
+  apiKey: string,
+  modelId: string,
+  prompt: string
+): Promise<{ base64: string; mimeType: string }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseModalities: ['IMAGE', 'TEXT'],
+        imageConfig: { aspectRatio: '1:1' },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    let errDetail = res.statusText;
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson?.error?.message) errDetail = errJson.error.message;
+    } catch {
+      // ignore non-JSON error bodies
+    }
+    throw new Error(`Gemini image API error (${res.status}): ${errDetail}`);
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          inlineData?: { data?: string; mimeType?: string };
+          inline_data?: { data?: string; mime_type?: string };
+        }>;
+      };
+    }>;
+  };
+
+  for (const candidate of data.candidates ?? []) {
+    for (const part of candidate.content?.parts ?? []) {
+      const inline = part.inlineData ?? part.inline_data;
+      if (inline?.data) {
+        const mimeType =
+          (part.inlineData?.mimeType ?? part.inline_data?.mime_type) || 'image/png';
+        return { base64: inline.data, mimeType };
+      }
+    }
+  }
+
+  throw new Error(`Gemini model ${modelId} returned no image data`);
+}
+
+async function fetchOpenAIImageBase64(
+  apiKey: string,
+  modelId: string,
+  prompt: string
+): Promise<{ base64: string; mimeType: string }> {
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: modelId,
+      prompt,
+      n: 1,
+      size: '1024x1024',
+    }),
+  });
+
+  if (!res.ok) {
+    let errDetail = res.statusText;
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson?.error?.message) errDetail = errJson.error.message;
+    } catch {
+      // ignore non-JSON error bodies
+    }
+    throw new Error(`OpenAI image API error (${res.status}): ${errDetail}`);
+  }
+
+  const data = (await res.json()) as {
+    data?: Array<{ b64_json?: string; url?: string }>;
+  };
+  const first = data.data?.[0];
+  if (first?.b64_json) {
+    return { base64: first.b64_json, mimeType: 'image/png' };
+  }
+  if (first?.url) {
+    const imgRes = await fetch(first.url);
+    if (!imgRes.ok) {
+      throw new Error(`Failed to fetch generated OpenAI image (${imgRes.status})`);
+    }
+    const contentType = imgRes.headers.get('content-type')?.split(';')[0] || 'image/png';
+    const bytes = new Uint8Array(await imgRes.arrayBuffer());
+    return { base64: uint8ArrayToBase64(bytes), mimeType: contentType };
+  }
+
+  throw new Error(`OpenAI model ${modelId} returned no image data`);
+}
+
 /**
  * Generates an extension icon using an image LLM (gemini-nano-banana-2.1 by default).
  */
@@ -694,16 +1060,9 @@ export async function generateIconWithAI({
       );
     }
     onProgress?.(`Generating AI icon with OpenAI (${modelId})...`);
-    const openai = createOpenAI({ apiKey });
-    const model = openai.imageModel(modelId as any);
-    const { image } = await generateImage({
-      model,
-      prompt,
-      n: 1,
-      size: '1024x1024',
-    });
+    const { base64, mimeType } = await fetchOpenAIImageBase64(apiKey, modelId, prompt);
     onProgress?.('Processing icon bitmap...');
-    const dataUrl = await downscaleImageDataUrl(image.base64, image.mediaType || 'image/png', 512);
+    const dataUrl = await downscaleImageDataUrl(base64, mimeType, 512);
     return { dataUrl, modelUsed: modelId, promptUsed: prompt };
   } else {
     const apiKey = keys.google;
@@ -712,7 +1071,6 @@ export async function generateIconWithAI({
         'No Google Gemini API key found. Please enter your Gemini API key in Settings to generate AI icons.'
       );
     }
-    const google = createGoogleGenerativeAI({ apiKey });
     const modelsToTry = [
       modelId,
       'gemini-nano-banana-2.1',
@@ -725,15 +1083,9 @@ export async function generateIconWithAI({
     for (const mId of uniqueModels) {
       try {
         onProgress?.(`Generating AI icon with Gemini (${mId})...`);
-        const model = google.image(mId as any);
-        const { image } = await generateImage({
-          model,
-          prompt,
-          n: 1,
-          aspectRatio: '1:1',
-        });
+        const { base64, mimeType } = await fetchGeminiImageBase64(apiKey, mId, prompt);
         onProgress?.('Processing icon bitmap...');
-        const dataUrl = await downscaleImageDataUrl(image.base64, image.mediaType || 'image/png', 512);
+        const dataUrl = await downscaleImageDataUrl(base64, mimeType, 512);
         return { dataUrl, modelUsed: mId, promptUsed: prompt };
       } catch (err) {
         lastError = err as Error;

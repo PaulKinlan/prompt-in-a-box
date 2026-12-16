@@ -1,13 +1,13 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
-export const notificationShow = tool({
+export const notificationShow = defineTool({
   description:
     'Send a single desktop notification to the user. Keep titles short (<= 80 chars) and bodies concise (<= 400 chars).',
-  inputSchema: z.object({
-    title: z.string().max(80),
-    body: z.string().max(400),
-    artifactId: z.string().optional().describe("Optional ID of the artifact this relates to"),
+  parameters: obj({
+    title: str({ maxLength: 80 }),
+    body: str({ maxLength: 400 }),
+    artifactId: opt(str({ description: 'Optional ID of the artifact this relates to' })),
   }),
   execute: async ({ title, body, artifactId }) => {
     const id = artifactId ? `artifact-${artifactId}` : `pib-${Date.now()}`;

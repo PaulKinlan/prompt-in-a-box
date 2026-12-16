@@ -1,12 +1,12 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str } from '@earendil-works/pi-schema';
 import { sendToOffscreen } from '../offscreen-client';
+import { defineTool } from './define';
 
-export const clipboardWrite = tool({
+export const clipboardWrite = defineTool({
   description:
     "Write text to the user's clipboard. Cap this at short snippets; anything over ~10KB is unusual and probably wrong.",
-  inputSchema: z.object({
-    text: z.string().max(100_000),
+  parameters: obj({
+    text: str({ maxLength: 100_000 }),
   }),
   execute: async ({ text }) => {
     await sendToOffscreen({

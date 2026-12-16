@@ -5,7 +5,6 @@
  * and packaging standalone Chrome Extensions.
  */
 
-import './zod-jitless';
 import {
   getConfig,
   PROVIDER_DEFAULTS,

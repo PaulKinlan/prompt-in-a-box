@@ -1,12 +1,12 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { removeContextMenuIndex } from './context-menu-list';
+import { defineTool } from './define';
 
-export const contextMenuRemove = tool({
+export const contextMenuRemove = defineTool({
   description: 'Remove a single context menu item by id, or all items the extension owns when `all` is true.',
-  inputSchema: z.object({
-    id: z.string().optional(),
-    all: z.boolean().optional(),
+  parameters: obj({
+    id: opt(str()),
+    all: opt(bool()),
   }),
   execute: async ({ id, all }) => {
     if (all) {

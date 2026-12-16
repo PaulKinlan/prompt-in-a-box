@@ -2,57 +2,62 @@
  * code_mode and code_scripts AI SDK Tool Definitions
  */
 
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, num, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import {
   executeCodeMode,
   listSavedScripts,
   loadScript,
   deleteScript,
 } from '../code-mode';
+import { defineTool } from './define';
 
-export const codeMode = tool({
+export const codeMode = defineTool({
   description:
     'Execute sandboxed JavaScript to batch, chain, and parallelize extension tools in a single turn (e.g. analyzing 20 tabs in parallel with Promise.all, or grouping multiple clusters and setting state at once). Inside the script, ONLY tools.<name>(args) (supporting both snake_case and camelCase, e.g. tools.tab_read or tools.readPage), callTool(name, args), input, and log(...args) are exposed. No direct network or raw chrome.* APIs are accessible. Returns whatever the async function returns.',
-  inputSchema: z.object({
-    code: z
-      .string()
-      .optional()
-      .describe(
-        'The async JavaScript code to execute. Can use await tools.<toolName>(args), Promise.all([...]), Array methods, JSON, and return a value.',
-      ),
-    input: z
-      .any()
-      .optional()
-      .describe('Optional data object passed into the sandbox as `input`.'),
-    saveAs: z
-      .string()
-      .optional()
-      .describe(
-        'Optional identifier name to save this code routine in extension storage so it can be re-executed by name on future runs without re-generating code.',
-      ),
-    description: z
-      .string()
-      .optional()
-      .describe('Optional short description when saving a routine with `saveAs`.'),
-    onEvents: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'Optional Chrome event source names (e.g. ["tabs.onUpdated"]) to bind when saving a routine. Matching events run this routine on a zero-token fast path with `input.event`; return `{ handled: true }` if handled or `{ handled: false }` to fall back to the LLM.',
-      ),
-    scriptName: z
-      .string()
-      .optional()
-      .describe('Optional name of a previously saved script to execute.'),
-    timeoutMs: z
-      .number()
-      .optional()
-      .describe('Execution timeout in milliseconds (default 60000, max 180000).'),
-    maxToolCalls: z
-      .number()
-      .optional()
-      .describe('Maximum number of inner tool calls permitted (default 100, max 250).'),
+  parameters: obj({
+    code: opt(
+      str({
+        description:
+          'The async JavaScript code to execute. Can use await tools.<toolName>(args), Promise.all([...]), Array methods, JSON, and return a value.',
+      }),
+    ),
+    input: opt(
+      unknown({
+        description: 'Optional data object passed into the sandbox as `input`.',
+      }),
+    ),
+    saveAs: opt(
+      str({
+        description:
+          'Optional identifier name to save this code routine in extension storage so it can be re-executed by name on future runs without re-generating code.',
+      }),
+    ),
+    description: opt(
+      str({
+        description: 'Optional short description when saving a routine with `saveAs`.',
+      }),
+    ),
+    onEvents: opt(
+      arr(str(), {
+        description:
+          'Optional Chrome event source names (e.g. ["tabs.onUpdated"]) to bind when saving a routine. Matching events run this routine on a zero-token fast path with `input.event`; return `{ handled: true }` if handled or `{ handled: false }` to fall back to the LLM.',
+      }),
+    ),
+    scriptName: opt(
+      str({
+        description: 'Optional name of a previously saved script to execute.',
+      }),
+    ),
+    timeoutMs: opt(
+      num({
+        description: 'Execution timeout in milliseconds (default 60000, max 180000).',
+      }),
+    ),
+    maxToolCalls: opt(
+      num({
+        description: 'Maximum number of inner tool calls permitted (default 100, max 250).',
+      }),
+    ),
   }),
   execute: async ({
     code,
@@ -77,21 +82,23 @@ export const codeMode = tool({
   },
 });
 
-export const codeScripts = tool({
+export const codeScripts = defineTool({
   description:
     'Manage saved reusable code_mode scripts stored in the extension (including any `onEvents` fast-path event subscriptions). Use this to list available scripts, inspect their code, or delete unused ones.',
-  inputSchema: z.object({
-    action: z
-      .enum(['list', 'get', 'delete'])
-      .describe('The action to perform: list, get, or delete.'),
-    name: z
-      .string()
-      .optional()
-      .describe('The script name (required for get, and for delete unless deleting by onEvents).'),
-    onEvents: z
-      .array(z.string())
-      .optional()
-      .describe('Optional Chrome event source filter when listing or deleting event-bound scripts.'),
+  parameters: obj({
+    action: oneOf(['list', 'get', 'delete'] as const, {
+      description: 'The action to perform: list, get, or delete.',
+    }),
+    name: opt(
+      str({
+        description: 'The script name (required for get, and for delete unless deleting by onEvents).',
+      }),
+    ),
+    onEvents: opt(
+      arr(str(), {
+        description: 'Optional Chrome event source filter when listing or deleting event-bound scripts.',
+      }),
+    ),
   }),
   execute: async ({ action, name, onEvents }) => {
     if (action === 'list') {

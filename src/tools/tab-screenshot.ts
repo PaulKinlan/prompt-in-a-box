@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { int, num, obj, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { opfs } from '../storage/opfs';
 
 export const SCREENSHOT_DIR = 'screenshots';
@@ -55,12 +55,18 @@ export async function pruneScreenshots(
  * Only the active tab of the given window can be captured. Chrome
  * enforces this to avoid background-tab snooping.
  */
-export const tabScreenshot = tool({
+export const tabScreenshot = defineTool({
   description:
     `Capture the visible area of the active tab in a window and save it as PNG/JPEG to OPFS under \`${SCREENSHOT_DIR}/<timestamp>.png\`. Retains the newest ${MAX_SCREENSHOTS} screenshots automatically. Returns the OPFS path.`,
-  inputSchema: z.object({
-    windowId: z.number().optional().describe('Target window. Default: the currently-focused window.'),
-    quality: z.number().int().min(1).max(100).optional().describe('JPEG quality 1-100. Omit for lossless PNG.'),
+  parameters: obj({
+    windowId: opt(num({ description: 'Target window. Default: the currently-focused window.' })),
+    quality: opt(
+      int({
+        minimum: 1,
+        maximum: 100,
+        description: 'JPEG quality 1-100. Omit for lossless PNG.',
+      }),
+    ),
   }),
   execute: async ({ windowId, quality }) => {
     const format: 'png' | 'jpeg' = quality === undefined ? 'png' : 'jpeg';

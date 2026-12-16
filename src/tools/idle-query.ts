@@ -1,17 +1,17 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { int, obj, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
-export const idleQuery = tool({
+export const idleQuery = defineTool({
   description:
     'Query whether the user/system is currently "active", "idle", or "locked". Use this when Wait for Idle is enabled before performing background tab organization.',
-  inputSchema: z.object({
-    detectionIntervalInSeconds: z
-      .number()
-      .int()
-      .min(15)
-      .max(3600)
-      .optional()
-      .describe('Idle threshold in seconds (minimum 15, default 60).'),
+  parameters: obj({
+    detectionIntervalInSeconds: opt(
+      int({
+        minimum: 15,
+        maximum: 3600,
+        description: 'Idle threshold in seconds (minimum 15, default 60).',
+      }),
+    ),
   }),
   execute: async ({ detectionIntervalInSeconds }) => {
     const interval = Math.max(15, detectionIntervalInSeconds ?? 60);

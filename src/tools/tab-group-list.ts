@@ -1,11 +1,11 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
-export const tabGroupList = tool({
+export const tabGroupList = defineTool({
   description:
     'List all current browser tab groups across windows, including their groupId, title, color, collapsed state, and windowId.',
-  inputSchema: z.object({
-    windowId: z.number().optional().describe('Optional windowId filter.'),
+  parameters: obj({
+    windowId: opt(num({ description: 'Optional windowId filter.' })),
   }),
   execute: async ({ windowId }) => {
     const query: chrome.tabGroups.QueryInfo = {};

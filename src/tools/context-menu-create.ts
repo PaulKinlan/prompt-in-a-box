@@ -1,6 +1,6 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { upsertContextMenuIndex } from './context-menu-list';
+import { defineTool } from './define';
 
 /**
  * Context menu items the prompt creates are event sources for the
@@ -12,15 +12,18 @@ import { upsertContextMenuIndex } from './context-menu-list';
  * doesn't need to write an event listener; it just needs to know the
  * item id and decide what to do when the click event arrives.
  */
-export const contextMenuCreate = tool({
+export const contextMenuCreate = defineTool({
   description:
     "Add an item to the right-click context menu. Clicks on this item will wake the agent and trigger a new run with the click event as context, so the prompt can handle it. Set `contexts` to control where the item appears (e.g. 'selection' only when text is selected).",
-  inputSchema: z.object({
-    id: z.string().min(1).describe('Stable identifier; used on clicks so the prompt can tell which item was picked.'),
-    title: z.string().min(1),
-    contexts: z
-      .array(
-        z.enum([
+  parameters: obj({
+    id: str({
+      minLength: 1,
+      description: 'Stable identifier; used on clicks so the prompt can tell which item was picked.',
+    }),
+    title: str({ minLength: 1 }),
+    contexts: opt(
+      arr(
+        oneOf([
           'all',
           'page',
           'frame',
@@ -33,15 +36,15 @@ export const contextMenuCreate = tool({
           'page_action',
           'action',
           'launcher',
-        ]),
-      )
-      .optional()
-      .describe('Where the item appears. Default ["page"].'),
-    parentId: z.string().optional(),
-    type: z.enum(['normal', 'checkbox', 'radio', 'separator']).optional(),
-    enabled: z.boolean().optional(),
-    documentUrlPatterns: z.array(z.string()).optional(),
-    targetUrlPatterns: z.array(z.string()).optional(),
+        ] as const),
+        { description: 'Where the item appears. Default ["page"].' },
+      ),
+    ),
+    parentId: opt(str()),
+    type: opt(oneOf(['normal', 'checkbox', 'radio', 'separator'] as const)),
+    enabled: opt(bool()),
+    documentUrlPatterns: opt(arr(str())),
+    targetUrlPatterns: opt(arr(str())),
   }),
   execute: async (opts) => {
     await new Promise<void>((resolve, reject) => {

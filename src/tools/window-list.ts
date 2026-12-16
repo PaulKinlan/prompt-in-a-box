@@ -1,11 +1,11 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
-export const windowList = tool({
+export const windowList = defineTool({
   description:
     "List the user's browser windows. Each window carries its id, type (normal/popup/devtools), focused/incognito flags, bounds, and the number of tabs it contains.",
-  inputSchema: z.object({
-    populate: z.boolean().optional().describe('If true, include the tabs in each window. Default false.'),
+  parameters: obj({
+    populate: opt(bool({ description: 'If true, include the tabs in each window. Default false.' })),
   }),
   execute: async ({ populate }) => {
     const windows = await chrome.windows.getAll({ populate: populate ?? false });

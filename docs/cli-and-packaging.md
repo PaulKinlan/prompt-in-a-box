@@ -37,10 +37,10 @@ Prompt in a Box ships Node scripts (`engines.node >= 22`) for building the exten
 - `dist/ui-renderer.css`
 - `dist/studio.js` + `dist/studio.html` (`src/studio.ts` — included for root builds, or standalone examples when `--with-studio` is passed)
 
-### Build-Time CSP & Service Worker Shims
+### MV3 CSP & Pure-Browser Bundling
 
-- **Jitless Zod Banner**: Injects `globalThis.__zod_globalConfig = Object.assign(globalThis.__zod_globalConfig || {}, { jitless: true });` at the top of every bundle to guarantee eval-free MV3 CSP compliance.
-- **Node & MCP Stubs (`src/stubs/`)**: Redirects `@modelcontextprotocol/sdk/*` (`src/stubs/mcp-sdk.ts`), `node:module` (`src/stubs/node-module.ts`), other `node:*` built-ins, and `just-bash` (`src/stubs/node-only.ts`) to failing runtime shims because MV3 service workers cannot spawn subprocesses. Keep `AgentConfig.mcpServers` undefined.
+- **Zero-`eval` Validation**: Tool and CLI schemas use `@earendil-works/pi-schema`, compiling pure-JS JSON Schema validators with zero `eval` or `new Function` calls — no runtime CSP banners or JITless workarounds are required.
+- **Zero Node.js Stubs**: `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai/providers/{anthropic,google,openai}`, and `@earendil-works/pi-schema` bundle cleanly with `platform: 'browser'` for Chrome MV3 service workers without `node:*` or MCP SDK shims.
 - **Catalog Generation**: Every `build.js` invocation scans `examples/*` and writes `src/generated-examples.json` for Studio template discovery.
 
 ### Build CLI Flags
@@ -143,5 +143,7 @@ Current test suites in `tests/`:
 - `tests/event-queue.test.ts` — OPFS event queue batch preservation (`MAX_EVENTS_PER_BATCH = 50`) and prompt-scoped event subscription detection.
 - `tests/manifest-merge.test.ts` — Manifest merging, host permission narrowing, `commands`/`omnibox` preservation, and `web_accessible_resources` hygiene.
 - `tests/opfs-pruning.test.ts` — Audit index (`500`), artifact index + empty date folder (`2,000`), and screenshot (`50`) pruning.
+- `tests/pi-runtime.test.ts` — Pi SDK runtime (`defineTool` / `toPiAgentTools` validation & coercion, `withNativeProviderTools` & Google grounding/code-execution extraction, and deterministic `runPiAgentLoop` / `Agent` execution with `fauxProvider`).
 - `tests/scheduling.test.ts` — System alarm `prompt-in-a-box-tick` deletion protection, scheduled-run timestamp rules, and 85% jitter guard.
+- `tests/tooling.test.ts` — `manifest-merge` hardening, TypeScript Compiler API tool/event registry scanner, `inspirationAnalysisSchema` validation, and `extractPermissionsFromPrompt`.
 - `tests/ui-security.test.ts` — `chrome-api` allowlists, SVG/icon/image sanitization, CSS & model `customCss` stripping, `message-guard` sender/policy verification, `resolvePromptPath`, and `agentSettings` key resolution.

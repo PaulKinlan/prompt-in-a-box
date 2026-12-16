@@ -1,13 +1,13 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, num, obj } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentTabMutation } from '../events/mutation-guard';
 
-export const tabMute = tool({
+export const tabMute = defineTool({
   description: 'Mute or unmute a tab. Useful for quieting background audio without closing it.',
-  inputSchema: z.object({
-    tabId: z.number(),
-    muted: z.boolean(),
+  parameters: obj({
+    tabId: num(),
+    muted: bool(),
   }),
   execute: async ({ tabId, muted }) => {
     let before: chrome.tabs.Tab;

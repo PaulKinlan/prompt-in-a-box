@@ -1,16 +1,16 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj, oneOf, opt } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 
-export const windowResize = tool({
+export const windowResize = defineTool({
   description: 'Resize or reposition a window. Any omitted dimension is left unchanged. Set state to change minimize/maximize/fullscreen.',
-  inputSchema: z.object({
-    windowId: z.number(),
-    top: z.number().optional(),
-    left: z.number().optional(),
-    width: z.number().optional(),
-    height: z.number().optional(),
-    state: z.enum(['normal', 'minimized', 'maximized', 'fullscreen']).optional(),
+  parameters: obj({
+    windowId: num(),
+    top: opt(num()),
+    left: opt(num()),
+    width: opt(num()),
+    height: opt(num()),
+    state: opt(oneOf(['normal', 'minimized', 'maximized', 'fullscreen'] as const)),
   }),
   execute: async ({ windowId, top, left, width, height, state }) => {
     let previousBounds: {

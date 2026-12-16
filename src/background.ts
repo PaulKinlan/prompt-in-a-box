@@ -4,9 +4,9 @@
  * Everything the extension actually *does* is decided by prompt.md.
  * This file's responsibilities are:
  *   1. Keep an alarm alive so the SW is revived on schedule.
- *   2. When revived (or asked), load prompt.md, build the ToolSet
+ *   2. When revived (or asked), load prompt.md, build the ToolRegistry
  *      from manifest permissions, pick the right provider, drain any
- *      queued Chrome events, and run agent-do's loop.
+ *      queued Chrome events, and run the Pi agent loop.
  *   3. Capture a full audit trail (tool calls, token usage, cost) to
  *      OPFS + a summary index in chrome.storage.
  *   4. On first install, open the options page so the user can pick
@@ -16,48 +16,16 @@
  *      (context-menu clicks, bookmark changes, downloads, etc.).
  */
 
-import './zod-jitless';
-import { generateText } from 'ai';
-import { runAgentLoop, DEFAULT_PRICING, estimateCost } from 'agent-do';
-import type { AgentHooks } from 'agent-do';
-
-/** Supplemental pricing entries for models not yet in agent-do's DEFAULT_PRICING. */
-const SUPPLEMENTAL_PRICING: Record<string, { input: number; output: number }> = {
-  'claude-fable-5-2': { input: 8.0, output: 40.0 },
-  'claude-fable-5-1': { input: 10.0, output: 50.0 },
-  'claude-opus-5-5': { input: 4.0, output: 20.0 },
-  'claude-sonnet-5-5': { input: 2.0, output: 10.0 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5 },
-  'gemini-4-carbon': { input: 4.0, output: 20.0 },
-  'gemini-4-neon': { input: 3.0, output: 15.0 },
-  'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
-  'gemini-4-argon': { input: 2.0, output: 10.0 },
-  'gemini-3.8-flash': { input: 0.75, output: 3.75 },
-  'gemini-3.7-flash': { input: 0.75, output: 3.75 },
-  'gemini-3.1-pro-preview': { input: 2.0, output: 10.0 },
-  'gpt-6.2-astra': { input: 8.0, output: 40.0 },
-  'gpt-6.2-sol': { input: 2.0, output: 10.0 },
-  'gpt-6.1-sol': { input: 2.0, output: 10.0 },
-  'gpt-6.1-terra': { input: 1.0, output: 5.0 },
-  'gpt-6-astra': { input: 10.0, output: 50.0 },
-  'gpt-6-sol': { input: 2.0, output: 10.0 },
-  'gpt-6-luna': { input: 0.1, output: 0.5 },
-  'gpt-5.5': { input: 5.0, output: 30.0 },
-  'gpt-5.5-pro': { input: 30.0, output: 180.0 },
-  'gpt-5.4-pro': { input: 30.0, output: 180.0 },
-  'gpt-5.4-mini': { input: 0.75, output: 4.5 },
-  'gpt-5.4-nano': { input: 0.2, output: 1.25 },
-};
-
-const RUNTIME_PRICING: Record<string, { input: number; output: number }> = {
-  ...SUPPLEMENTAL_PRICING,
-  ...DEFAULT_PRICING,
-};
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { createOpenAI } from '@ai-sdk/openai';
 import { buildToolSet } from './tools';
-import { getProviderTools, filterProviderTools } from './provider-tools';
+import { toPiAgentTools } from './tools/define';
+import { getEnabledProviderToolNames } from './provider-tools';
+import {
+  createExtensionModels,
+  resolveExtensionModel,
+  runPiAgentLoop,
+  estimateFallbackCost,
+  type PiAgentHooks,
+} from './pi-runtime';
 import {
   getConfig,
   getStaticConfig,
@@ -678,21 +646,14 @@ async function executeRun(
     keepalive = startServiceWorkerKeepalive(abortController);
     const basePrompt = await loadPrompt();
     const customTools = await buildToolSet(basePrompt);
-    const providerTools = filterProviderTools(
-      getProviderTools(cfg.provider, apiKey),
-      cfg.disabledProviderTools,
-    );
-    // Merge: custom tools win on name conflict (never expected, but let's
-    // be deterministic if anthropic ever ships a tool named the same as
-    // one of ours).
-    const tools = { ...providerTools, ...customTools };
-    const codeModePrompt = await buildRuntimeCodeModePrompt(tools);
+    const agentTools = toPiAgentTools(customTools);
+    const codeModePrompt = await buildRuntimeCodeModePrompt(customTools);
     const prompt = codeModePrompt ? `${basePrompt}\n\n${codeModePrompt}` : basePrompt;
     const pendingByName = new Map<string, Array<{ at: number; args: unknown }>>();
 
     setActiveRunToolContext({
       runId,
-      tools,
+      tools: customTools,
       recordToolCall: (call) => toolCalls.push(call),
       signal: abortController.signal,
     });
@@ -701,7 +662,7 @@ async function executeRun(
     const { userMessage, contextSummary } = await composeUserMessage(trigger, customUserMessage);
     updateActiveRunContext(runToken, contextSummary);
 
-    const hooks: AgentHooks = {
+    const hooks: PiAgentHooks = {
       onStepStart: async (event) => {
         if (abortController.signal.aborted) {
           throw new Error('Run stopped by user');
@@ -813,7 +774,12 @@ async function executeRun(
       startTitle,
     );
 
-    const model = pickModel(cfg.provider, cfg.model, apiKey, abortController.signal);
+    const models = createExtensionModels({
+      getEnabledProviderTools: (provider) =>
+        getEnabledProviderToolNames(provider, cfg.disabledProviderTools),
+      onGoogleNativeData: streamLogger.onGoogleNativeData,
+    });
+    const model = resolveExtensionModel(models, cfg.provider, cfg.model);
     void emitAgentLog({
       runId,
       channel: 'user-prompt',
@@ -821,27 +787,19 @@ async function executeRun(
       body: userMessage,
     });
 
-    const manifest = chrome.runtime.getManifest();
-    const result = await runAgentLoop(
-      {
-        id: manifest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-        name: manifest.name,
-        model,
-        systemPrompt: prompt,
-        tools,
-        maxIterations: 12,
-        signal: abortController.signal,
-        hooks,
-        usage: { enabled: true, pricing: RUNTIME_PRICING },
-        debug: {
-          all: true,
-          traceResponseParts: true,
-          maxBodyBytes: 64 * 1024,
-          sink: streamLogger.onDebugEvent,
-        },
-      },
+    const result = await runPiAgentLoop({
+      models,
+      model,
+      apiKey,
+      systemPrompt: prompt,
       userMessage,
-    );
+      tools: agentTools,
+      maxIterations: 12,
+      signal: abortController.signal,
+      onPayload: streamLogger.onPayload,
+      hooks,
+      onAgentEvent: streamLogger.onAgentEvent,
+    });
 
     if (tokens.estimatedCost === 0 && result.usage) {
       tokens = {
@@ -849,11 +807,10 @@ async function executeRun(
         output: result.usage.totalOutputTokens,
         estimatedCost:
           result.usage.totalCost ||
-          estimateCost(
+          estimateFallbackCost(
             cfg.model,
             result.usage.totalInputTokens,
             result.usage.totalOutputTokens,
-            RUNTIME_PRICING,
           ) ||
           0,
       };
@@ -1313,18 +1270,48 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   const timeout = setTimeout(() => abortController.abort(new Error('Connection test timed out after 20s')), 20_000);
 
   try {
-    const model = pickModel(cfg.provider, cfg.model, apiKey, abortController.signal);
-    const result = await generateText({
-      model: model as unknown as Parameters<typeof generateText>[0]['model'],
-      prompt: 'Reply with OK.',
-      maxOutputTokens: 16,
-      abortSignal: abortController.signal,
-    });
+    const models = createExtensionModels();
+    const model = resolveExtensionModel(models, cfg.provider, cfg.model);
+    const res = await models.completeSimple(
+      model,
+      {
+        messages: [
+          {
+            role: 'user',
+            content: 'Reply with OK.',
+            timestamp: Date.now(),
+          },
+        ],
+      },
+      {
+        apiKey,
+        maxTokens: 16,
+        signal: abortController.signal,
+      },
+    );
 
-    const inputTokens = result.usage?.inputTokens ?? 0;
-    const outputTokens = result.usage?.outputTokens ?? 0;
+    if (res.stopReason === 'error' || res.stopReason === 'aborted') {
+      throw new Error(
+        res.errorMessage ||
+          (res.stopReason === 'aborted' ? 'Connection test aborted' : 'Provider error'),
+      );
+    }
+
+    const responseText = res.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('')
+      .trim();
+
+    const inputTokens =
+      (res.usage?.input ?? 0) +
+      (res.usage?.cacheRead ?? 0) +
+      (res.usage?.cacheWrite ?? 0);
+    const outputTokens = res.usage?.output ?? 0;
     const estimatedCost =
-      estimateCost(cfg.model, inputTokens, outputTokens, RUNTIME_PRICING) || 0;
+      (res.usage?.cost?.total && res.usage.cost.total > 0
+        ? res.usage.cost.total
+        : estimateFallbackCost(cfg.model, inputTokens, outputTokens)) || 0;
 
     const entry: AuditEntry = {
       runId,
@@ -1334,8 +1321,8 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
       status: 'ok',
       provider: cfg.provider,
       model: cfg.model,
-      summary: `Connection verified (${(result.text || 'OK').trim().slice(0, 60)})`,
-      finalText: result.text,
+      summary: `Connection verified (${(responseText || 'OK').slice(0, 60)})`,
+      finalText: responseText,
       steps: 1,
       toolCalls: [],
       tokens: {
@@ -1365,66 +1352,6 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
     return entry;
   } finally {
     clearTimeout(timeout);
-  }
-}
-
-// ─── Provider wiring ───────────────────────────────────────────────
-
-function combineAbortSignals(a: AbortSignal, b: AbortSignal): AbortSignal {
-  const anyFn = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-  if (typeof anyFn === 'function') {
-    return anyFn([a, b]);
-  }
-  const controller = new AbortController();
-  if (a.aborted) {
-    controller.abort(a.reason);
-    return controller.signal;
-  }
-  if (b.aborted) {
-    controller.abort(b.reason);
-    return controller.signal;
-  }
-  const onAbortA = () => {
-    b.removeEventListener('abort', onAbortB);
-    controller.abort(a.reason);
-  };
-  const onAbortB = () => {
-    a.removeEventListener('abort', onAbortA);
-    controller.abort(b.reason);
-  };
-  a.addEventListener('abort', onAbortA, { once: true });
-  b.addEventListener('abort', onAbortB, { once: true });
-  return controller.signal;
-}
-
-function pickModel(provider: Provider, modelId: string, apiKey: string, abortSignal?: AbortSignal) {
-  const customFetch = abortSignal
-    ? (input: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.signal) {
-          const combined = combineAbortSignals(init.signal, abortSignal);
-          return fetch(input, { ...init, signal: combined });
-        }
-        return fetch(input, { ...init, signal: abortSignal });
-      }
-    : undefined;
-
-  switch (provider) {
-    case 'anthropic': {
-      const p = createAnthropic({
-        apiKey,
-        headers: { 'anthropic-dangerous-direct-browser-access': 'true' },
-        fetch: customFetch,
-      });
-      return p(modelId) as unknown as Parameters<typeof runAgentLoop>[0]['model'];
-    }
-    case 'google': {
-      const p = createGoogleGenerativeAI({ apiKey, fetch: customFetch });
-      return p(modelId) as unknown as Parameters<typeof runAgentLoop>[0]['model'];
-    }
-    case 'openai': {
-      const p = createOpenAI({ apiKey, fetch: customFetch });
-      return p(modelId) as unknown as Parameters<typeof runAgentLoop>[0]['model'];
-    }
   }
 }
 

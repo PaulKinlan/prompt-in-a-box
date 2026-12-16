@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { assertSafeHttpUrl } from './url-safety';
 
@@ -11,13 +11,13 @@ function api(): ReadingListApi {
   return (chrome as unknown as { readingList: ReadingListApi }).readingList;
 }
 
-export const readingListAdd = tool({
+export const readingListAdd = defineTool({
   description:
     "Add a URL to the user's reading list. Optionally mark it as already read.",
-  inputSchema: z.object({
-    url: z.string().url(),
-    title: z.string().min(1),
-    hasBeenRead: z.boolean().optional(),
+  parameters: obj({
+    url: str({ format: 'uri' }),
+    title: str({ minLength: 1 }),
+    hasBeenRead: opt(bool()),
   }),
   execute: async ({ url, title, hasBeenRead }) => {
     try {

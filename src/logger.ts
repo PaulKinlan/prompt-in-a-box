@@ -1,14 +1,18 @@
 /**
- * Structured agent-do Console Logger & Real-Time Telemetry Broadcaster
+ * Structured pi-agent Console Logger & Real-Time Telemetry Broadcaster
  *
  * Provides real-time console logging and live visual telemetry for everything
- * agent-do is doing during a run — system prompt, user prompt, reasoning/thinking,
- * step start, tool arguments, tool outputs, token usage, and completion.
+ * the Pi agent runtime is doing during a run — system prompt, user prompt,
+ * reasoning/thinking, step start, tool arguments, tool outputs, token usage,
+ * native provider tool telemetry, and completion.
  *
  * Broadcasts events so open Popup, Side Panel, and Options views mirror the exact
  * same logs in their DevTools console and display a live visual activity drawer.
  */
 
+import type { AgentEvent } from '@earendil-works/pi-agent-core';
+import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai';
+import type { GoogleNativeTurnData } from './provider-tools';
 import { withKeyLock } from './storage/mutex';
 
 export type AgentLogChannel =
@@ -304,7 +308,7 @@ const CHANNEL_COLORS: Record<AgentLogChannel, { badgeBg: string; badgeColor: str
  * Format and print a structured log entry into the active DevTools console.
  * Deduplicates so multiple listeners in the same window only print once.
  */
-export function printAgentLogToConsole(event: AgentLogEvent, sourcePrefix = '[agent-do]'): void {
+export function printAgentLogToConsole(event: AgentLogEvent, sourcePrefix = '[pi-agent]'): void {
   if (printedLogIds.has(event.id)) return;
   printedLogIds.add(event.id);
   if (printedLogIds.size > 2000) {
@@ -461,12 +465,118 @@ export async function clearLiveLogs(): Promise<void> {
   }
 }
 
+function extractPayloadSystemPrompt(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const rec = payload as Record<string, unknown>;
+
+  // Google: payload.config.systemInstruction
+  const config = rec.config as Record<string, unknown> | undefined;
+  if (config && typeof config === 'object') {
+    const si = config.systemInstruction;
+    if (typeof si === 'string' && si.trim()) return si;
+    if (si && typeof si === 'object' && Array.isArray((si as { parts?: unknown }).parts)) {
+      const text = ((si as { parts: Array<{ text?: unknown }> }).parts)
+        .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+        .join('\n')
+        .trim();
+      if (text) return text;
+    }
+  }
+
+  // Anthropic: payload.system
+  if (typeof rec.system === 'string' && rec.system.trim()) {
+    return rec.system;
+  }
+  if (Array.isArray(rec.system)) {
+    const text = rec.system
+      .map((block) =>
+        block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
+          ? (block as { text: string }).text
+          : '',
+      )
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    if (text) return text;
+  }
+
+  // OpenAI Responses: payload.instructions or leading system/developer item in payload.input
+  if (typeof rec.instructions === 'string' && rec.instructions.trim()) {
+    return rec.instructions;
+  }
+  if (Array.isArray(rec.input)) {
+    for (const item of rec.input) {
+      if (!item || typeof item !== 'object') continue;
+      const msg = item as Record<string, unknown>;
+      if (msg.role !== 'system' && msg.role !== 'developer') continue;
+      if (typeof msg.content === 'string' && msg.content.trim()) return msg.content;
+      if (Array.isArray(msg.content)) {
+        const text = msg.content
+          .map((part) =>
+            part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+              ? (part as { text: string }).text
+              : '',
+          )
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+        if (text) return text;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function extractPayloadToolNames(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const rec = payload as Record<string, unknown>;
+  const names: string[] = [];
+
+  // Anthropic / OpenAI: payload.tools
+  if (Array.isArray(rec.tools)) {
+    for (const entry of rec.tools) {
+      if (!entry || typeof entry !== 'object') continue;
+      const t = entry as Record<string, unknown>;
+      if (typeof t.name === 'string' && t.name) {
+        names.push(t.name);
+      } else if (typeof t.type === 'string' && t.type) {
+        names.push(t.type);
+      }
+    }
+  }
+
+  // Google: payload.config.tools
+  const config = rec.config as Record<string, unknown> | undefined;
+  if (config && typeof config === 'object' && Array.isArray(config.tools)) {
+    for (const entry of config.tools) {
+      if (!entry || typeof entry !== 'object') continue;
+      const t = entry as Record<string, unknown>;
+      if (Array.isArray(t.functionDeclarations)) {
+        for (const decl of t.functionDeclarations) {
+          if (decl && typeof decl === 'object' && typeof (decl as { name?: unknown }).name === 'string') {
+            names.push((decl as { name: string }).name);
+          }
+        }
+      }
+      if ('googleSearch' in t) names.push('google_search');
+      if ('urlContext' in t) names.push('url_context');
+      if ('codeExecution' in t) names.push('code_execution');
+    }
+  }
+
+  return names;
+}
+
 /**
- * Creates a stream logger that hooks into agent-do's debug surface to capture
- * streaming reasoning deltas, text deltas, system prompt, and message payloads.
+ * Creates a stream logger that hooks into Pi SDK's AgentEvent stream,
+ * `onPayload` request observer, and Google native tool telemetry to capture
+ * streaming reasoning deltas, text deltas, system prompt, and request payloads.
  */
 export function createRunStreamLogger(runId: string) {
   let currentStep = 0;
+  let turnCount = 0;
+  let loggedSystemPrompt = false;
   let reasoningBuffer = '';
   let textBuffer = '';
   let toolArgsBuffer = '';
@@ -523,72 +633,32 @@ export function createRunStreamLogger(runId: string) {
     }
   }
 
+  function flushAll() {
+    flushReasoning();
+    flushText();
+    toolArgsBuffer = '';
+  }
+
   return {
-    onDebugEvent: (event: any) => {
+    onAgentEvent: (event: AgentEvent) => {
       if (!event || typeof event !== 'object') return;
-      if (typeof event.step === 'number') currentStep = event.step;
 
-      switch (event.channel) {
-        case 'system-prompt': {
-          void emitAgentLog({
-            runId,
-            channel: 'system-prompt',
-            step: 0,
-            title: `Resolved system prompt (${event.bytes ?? event.content?.length ?? 0} bytes)`,
-            body: event.content,
-          });
+      switch (event.type) {
+        case 'turn_start': {
+          const nextStep = turnCount++;
+          if (nextStep !== currentStep) {
+            flushAll();
+            currentStep = nextStep;
+          }
           break;
         }
 
-        case 'request': {
-          const names = Array.isArray(event.toolNames) ? event.toolNames.join(', ') : 'none';
-          void emitAgentLog(
-            {
-              runId,
-              channel: 'request',
-              step: event.step,
-              title: `Model request: ${event.model || 'LLM'} with ${event.toolCount ?? 0} tools`,
-              body: `Available tools:\n${names}`,
-              data: {
-                model: event.model,
-                toolCount: event.toolCount,
-                toolNames: event.toolNames,
-                providerOptions: event.providerOptions,
-              },
-            },
-            `Invoking ${event.model}...`,
-          );
-          break;
-        }
+        case 'message_update': {
+          const ame = event.assistantMessageEvent;
+          if (!ame) break;
 
-        case 'messages': {
-          void emitAgentLog({
-            runId,
-            channel: 'messages',
-            step: event.step,
-            title: `Prompt conversation messages (${(event.messages || []).length} items)`,
-            data: event.messages,
-          });
-          break;
-        }
-
-        case 'cache': {
-          void emitAgentLog({
-            runId,
-            channel: 'usage',
-            step: event.step,
-            title: `Step ${event.step + 1} tokens: ${event.noCacheTokens ?? 0} uncached, ${event.cacheReadTokens ?? 0} cache-read, ${event.outputTokens ?? 0} output`,
-            data: event,
-          });
-          break;
-        }
-
-        case 'response-part': {
-          const part = event.part || {};
-          const partType = event.partType || part.type;
-
-          if (partType === 'reasoning' || partType === 'reasoning-delta') {
-            const delta = part.textDelta || part.text || part.delta || '';
+          if (ame.type === 'thinking_delta') {
+            const delta = ame.delta || '';
             if (delta) {
               reasoningBuffer += delta;
               const now = Date.now();
@@ -597,8 +667,8 @@ export function createRunStreamLogger(runId: string) {
                 broadcastStreamDelta('reasoning', delta, reasoningBuffer);
               }
             }
-          } else if (partType === 'text-delta') {
-            const delta = part.textDelta || part.text || part.delta || '';
+          } else if (ame.type === 'text_delta') {
+            const delta = ame.delta || '';
             if (delta) {
               textBuffer += delta;
               const now = Date.now();
@@ -607,8 +677,8 @@ export function createRunStreamLogger(runId: string) {
                 broadcastStreamDelta('text', delta, textBuffer);
               }
             }
-          } else if (partType === 'tool-call-delta' || partType === 'tool-input-delta') {
-            const delta = part.argsTextDelta || part.inputTextDelta || part.delta || '';
+          } else if (ame.type === 'toolcall_delta') {
+            const delta = ame.delta || '';
             if (delta) {
               toolArgsBuffer += delta;
               const now = Date.now();
@@ -617,29 +687,139 @@ export function createRunStreamLogger(runId: string) {
                 broadcastStreamDelta('plan', delta, 'Preparing tool action...');
               }
             }
-          } else if (partType === 'tool-call') {
+          } else if (ame.type === 'thinking_end') {
             flushReasoning();
+          } else if (ame.type === 'text_end') {
             flushText();
-            toolArgsBuffer = '';
-          } else if (partType === 'finish' || partType === 'step-finish') {
-            flushReasoning();
-            flushText();
-            toolArgsBuffer = '';
+          } else if (ame.type === 'toolcall_end') {
+            flushAll();
           }
+          break;
+        }
+
+        case 'message_end': {
+          if (event.message.role === 'assistant') {
+            flushAll();
+            const msg = event.message as AssistantMessage;
+            const u = msg.usage;
+            if (u && (u.input > 0 || u.cacheRead > 0 || u.cacheWrite > 0 || u.output > 0)) {
+              void emitAgentLog({
+                runId,
+                channel: 'usage',
+                step: currentStep,
+                title: `Step ${currentStep + 1} tokens: ${u.input} uncached, ${u.cacheRead} cache-read, ${u.output} output`,
+                data: {
+                  input: u.input,
+                  output: u.output,
+                  cacheRead: u.cacheRead,
+                  cacheWrite: u.cacheWrite,
+                  ...(u.reasoning !== undefined ? { reasoning: u.reasoning } : {}),
+                  totalTokens: u.totalTokens,
+                  cost: u.cost,
+                },
+              });
+            }
+          }
+          break;
+        }
+
+        case 'turn_end':
+        case 'agent_end': {
+          flushAll();
           break;
         }
       }
     },
-    flush: () => {
-      flushReasoning();
-      flushText();
-      toolArgsBuffer = '';
+
+    onPayload: (payload: unknown, model: Model<Api>): undefined => {
+      if (!loggedSystemPrompt) {
+        const systemPrompt = extractPayloadSystemPrompt(payload);
+        if (systemPrompt) {
+          loggedSystemPrompt = true;
+          void emitAgentLog({
+            runId,
+            channel: 'system-prompt',
+            step: 0,
+            title: `Resolved system prompt (${systemPrompt.length} chars)`,
+            body: clipLogText(systemPrompt, MAX_LOG_BODY_CHARS),
+          });
+        }
+      }
+
+      const toolNames = extractPayloadToolNames(payload);
+      const namesStr = toolNames.length > 0 ? toolNames.join(', ') : 'none';
+      void emitAgentLog(
+        {
+          runId,
+          channel: 'request',
+          step: currentStep,
+          title: `Model request: ${model.id} with ${toolNames.length} tools`,
+          body: `Available tools:\n${clipLogText(namesStr, MAX_LOG_BODY_CHARS)}`,
+          data: {
+            provider: model.provider,
+            api: model.api,
+            model: model.id,
+            toolCount: toolNames.length,
+            toolNames,
+          },
+        },
+        `Invoking ${model.id}...`,
+      );
+      return undefined;
     },
+
+    onGoogleNativeData: (data: GoogleNativeTurnData) => {
+      const summaryParts: string[] = [];
+      if (data.executableCodes.length > 0 || data.codeExecutionResults.length > 0) {
+        summaryParts.push(
+          `code_execution (${data.executableCodes.length} code, ${data.codeExecutionResults.length} result)`,
+        );
+      }
+      if (data.webSearchQueries.length > 0 || data.groundingSources.length > 0) {
+        summaryParts.push(
+          `google_search (${data.webSearchQueries.length} queries, ${data.groundingSources.length} sources)`,
+        );
+      }
+      if (summaryParts.length === 0) return;
+
+      const bodyLines: string[] = [];
+      if (data.webSearchQueries.length > 0) {
+        bodyLines.push(`Queries: ${data.webSearchQueries.join(' | ')}`);
+      }
+      if (data.groundingSources.length > 0) {
+        bodyLines.push(
+          'Sources:\n' +
+            data.groundingSources
+              .slice(0, 10)
+              .map((s) => (s.title ? `- ${s.title} (${s.uri})` : `- ${s.uri}`))
+              .join('\n'),
+        );
+      }
+      if (data.codeExecutionResults.length > 0) {
+        bodyLines.push(
+          data.codeExecutionResults
+            .map((r) => `[${r.outcome}] ${r.output.trim()}`)
+            .join('\n'),
+        );
+      }
+
+      void emitAgentLog({
+        runId,
+        channel: 'tool-result',
+        step: currentStep,
+        title: `Google native tools: ${summaryParts.join(', ')}`,
+        body: bodyLines.join('\n\n') || undefined,
+        data,
+      });
+    },
+
+    flush: () => {
+      flushAll();
+    },
+
     setStep: (step: number) => {
       if (step !== currentStep) {
-        flushReasoning();
-        flushText();
-        toolArgsBuffer = '';
+        flushAll();
         currentStep = step;
       }
     },

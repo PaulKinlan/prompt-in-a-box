@@ -1,11 +1,11 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str } from '@earendil-works/pi-schema';
 import { canClearAlarm, SYSTEM_ALARM_NAME } from '../scheduling';
+import { defineTool } from './define';
 
-export const alarmClear = tool({
+export const alarmClear = defineTool({
   description:
     `Clear a named alarm. The system schedule alarm '${SYSTEM_ALARM_NAME}' is protected and cannot be cleared.`,
-  inputSchema: z.object({ name: z.string().min(1) }),
+  parameters: obj({ name: str({ minLength: 1 }) }),
   execute: async ({ name }) => {
     const check = canClearAlarm(name);
     if (!check.allowed) {

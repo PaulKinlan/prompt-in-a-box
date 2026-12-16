@@ -1,22 +1,22 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { markAgentTabMutation, markAgentWindowMutation } from '../events/mutation-guard';
 import { assertSafeHttpUrl } from './url-safety';
 
-export const windowCreate = tool({
+export const windowCreate = defineTool({
   description:
     'Open a new browser window. Optionally with one or more starting URLs, a specific type (normal/popup), position/size, focus state, and incognito mode.',
-  inputSchema: z.object({
-    urls: z.array(z.string().url()).optional(),
-    type: z.enum(['normal', 'popup', 'panel']).optional(),
-    focused: z.boolean().optional(),
-    incognito: z.boolean().optional(),
-    top: z.number().optional(),
-    left: z.number().optional(),
-    width: z.number().optional(),
-    height: z.number().optional(),
-    state: z.enum(['normal', 'minimized', 'maximized', 'fullscreen']).optional(),
+  parameters: obj({
+    urls: opt(arr(str({ format: 'uri' }))),
+    type: opt(oneOf(['normal', 'popup', 'panel'] as const)),
+    focused: opt(bool()),
+    incognito: opt(bool()),
+    top: opt(num()),
+    left: opt(num()),
+    width: opt(num()),
+    height: opt(num()),
+    state: opt(oneOf(['normal', 'minimized', 'maximized', 'fullscreen'] as const)),
   }),
   execute: async ({ urls, type, focused, incognito, top, left, width, height, state }) => {
     try {

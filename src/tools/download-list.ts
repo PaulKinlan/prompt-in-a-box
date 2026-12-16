@@ -1,16 +1,16 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { sanitizeUntrustedText } from '../security/untrusted';
+import { defineTool } from './define';
 
-export const downloadList = tool({
+export const downloadList = defineTool({
   description:
     "Search the user's downloads. Returns up to 100 matching items ordered most-recent first. All filters are optional.",
-  inputSchema: z.object({
-    query: z.array(z.string()).optional().describe('Keywords matched against filename and URL'),
-    state: z.enum(['in_progress', 'interrupted', 'complete']).optional(),
-    startedAfter: z.string().optional().describe('ISO date string'),
-    startedBefore: z.string().optional().describe('ISO date string'),
-    limit: z.number().int().positive().max(100).optional(),
+  parameters: obj({
+    query: opt(arr(str(), { description: 'Keywords matched against filename and URL' })),
+    state: opt(oneOf(['in_progress', 'interrupted', 'complete'] as const)),
+    startedAfter: opt(str({ description: 'ISO date string' })),
+    startedBefore: opt(str({ description: 'ISO date string' })),
+    limit: opt(int({ minimum: 1, maximum: 100 })),
   }),
   execute: async ({ query, state, startedAfter, startedBefore, limit }) => {
     const results = await chrome.downloads.search({

@@ -1,12 +1,12 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str } from '@earendil-works/pi-schema';
 import { sanitizeUntrustedText } from '../security/untrusted';
+import { defineTool } from './define';
 
-export const bookmarkSearch = tool({
+export const bookmarkSearch = defineTool({
   description:
     'Search the user\'s bookmarks by keyword (matches title and URL). Returns up to 50 results.',
-  inputSchema: z.object({
-    query: z.string().min(1),
+  parameters: obj({
+    query: str({ minLength: 1 }),
   }),
   execute: async ({ query }) => {
     const results = await chrome.bookmarks.search(query);

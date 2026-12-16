@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, str, unknown } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { writeStateValue } from '../storage/state-keys';
 
@@ -16,12 +16,12 @@ function exceedsUndoValueCap(value: unknown): boolean {
   }
 }
 
-export const storageSet = tool({
+export const storageSet = defineTool({
   description:
     'Save a named blob of state for future invocations. Value must be JSON-serialisable. Use storage_get to read it back.',
-  inputSchema: z.object({
-    key: z.string().min(1),
-    value: z.any(),
+  parameters: obj({
+    key: str({ minLength: 1 }),
+    value: unknown(),
   }),
   execute: async ({ key, value }) => {
     const { fullKey, shortKey, hadPrevious, previousValue } = await writeStateValue(key, value);

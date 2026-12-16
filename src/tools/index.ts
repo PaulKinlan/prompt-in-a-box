@@ -8,7 +8,13 @@
  * we just pass it through to the prompt.
  */
 
-import type { ToolSet } from 'ai';
+import { obj } from '@earendil-works/pi-schema';
+import {
+  defineTool,
+  toPiAgentTools,
+  type ToolDefinition,
+  type ToolRegistry,
+} from './define';
 import { getStaticConfig } from '../config';
 import { tabList } from './tab-list';
 import { tabClose } from './tab-close';
@@ -90,7 +96,7 @@ import { codeMode, codeScripts } from './code-mode';
 /**
  * Map Chrome permission → tools it unlocks.
  */
-const TOOLS_BY_PERMISSION: Record<string, ToolSet> = {
+const TOOLS_BY_PERMISSION: Record<string, ToolRegistry> = {
   __always__: {
     code_mode: codeMode,
     code_scripts: codeScripts,
@@ -239,14 +245,16 @@ function isApiAvailable(perm: string): boolean {
   return true;
 }
 
-export async function buildToolSet(promptText?: string): Promise<ToolSet> {
+export { toPiAgentTools, type ToolDefinition, type ToolRegistry };
+
+export async function buildToolSet(promptText?: string): Promise<ToolRegistry> {
   const granted = new Set(await listGrantedPermissions());
   const staticCfg = await getStaticConfig().catch(() => null);
   const blockedPerms = new Set(staticCfg?.permissions?.blocked || []);
   const allowedPerms = staticCfg?.permissions?.allowed ? new Set(staticCfg.permissions.allowed) : null;
   const promptLower = (promptText || '').toLowerCase();
 
-  const tools: ToolSet = {};
+  const tools: ToolRegistry = {};
 
   for (const [perm, bucket] of Object.entries(TOOLS_BY_PERMISSION)) {
     const isPolicyBlocked = blockedPerms.has(perm) || (allowedPerms !== null && perm !== '__always__' && !allowedPerms.has(perm));
@@ -257,10 +265,10 @@ export async function buildToolSet(promptText?: string): Promise<ToolSet> {
       if (isGranted && isAvailable) {
         tools[toolName] = {
           ...toolObj,
-          execute: async (args: any, options: any) => {
+          execute: async (args, options) => {
             try {
-              return await (toolObj.execute as any)(args, options);
-            } catch (err: any) {
+              return await toolObj.execute(args, options);
+            } catch (err: unknown) {
               return {
                 ok: false,
                 error: err instanceof Error ? err.message : String(err),
@@ -276,13 +284,14 @@ export async function buildToolSet(promptText?: string): Promise<ToolSet> {
           ? `The tool '${toolName}' is not currently available because the Chrome API for '${perm}' is not present or supported in this browser environment.`
           : `The tool '${toolName}' requires the optional Chrome permission '${perm}' which is not currently granted. Please explain to the user why you need this permission and ask them to enable it in the extension settings (Options page).`;
 
-        tools[toolName] = {
-          ...toolObj,
+        tools[toolName] = defineTool({
+          description: toolObj.description,
+          parameters: obj({}, { open: true }),
           execute: async () => ({
             ok: false,
             error: errorReason,
           }),
-        };
+        });
       }
     }
   }

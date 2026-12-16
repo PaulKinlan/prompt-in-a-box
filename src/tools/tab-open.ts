@@ -1,14 +1,14 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordAction } from '../action-history';
 import { markAgentTabMutation } from '../events/mutation-guard';
 import { assertSafeHttpUrl } from './url-safety';
 
-export const tabOpen = tool({
+export const tabOpen = defineTool({
   description: 'Open a URL in a new tab. Returns the new tab\'s id and title after it has loaded.',
-  inputSchema: z.object({
-    url: z.string().url(),
-    active: z.boolean().optional().describe('Whether the new tab should be active (focused). Default false.'),
+  parameters: obj({
+    url: str({ format: 'uri' }),
+    active: opt(bool({ description: 'Whether the new tab should be active (focused). Default false.' })),
   }),
   execute: async ({ url, active }) => {
     try {

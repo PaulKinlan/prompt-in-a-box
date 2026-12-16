@@ -1,17 +1,17 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { upsertContextMenuIndex } from './context-menu-list';
+import { defineTool } from './define';
 
-export const contextMenuUpdate = tool({
+export const contextMenuUpdate = defineTool({
   description: 'Update a context menu item (title, enabled, contexts, etc.) by its id. Only fields you provide are changed.',
-  inputSchema: z.object({
-    id: z.string().min(1),
-    title: z.string().optional(),
-    enabled: z.boolean().optional(),
-    checked: z.boolean().optional(),
-    contexts: z
-      .array(
-        z.enum([
+  parameters: obj({
+    id: str({ minLength: 1 }),
+    title: opt(str()),
+    enabled: opt(bool()),
+    checked: opt(bool()),
+    contexts: opt(
+      arr(
+        oneOf([
           'all',
           'page',
           'frame',
@@ -23,9 +23,9 @@ export const contextMenuUpdate = tool({
           'audio',
           'page_action',
           'action',
-        ]),
-      )
-      .optional(),
+        ] as const),
+      ),
+    ),
   }),
   execute: async (opts) => {
     await new Promise<void>((resolve, reject) => {

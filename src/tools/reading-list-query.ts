@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 
 interface ReadingListEntry {
   url: string;
@@ -15,12 +15,12 @@ function api(): ReadingListApi {
   return (chrome as unknown as { readingList: ReadingListApi }).readingList;
 }
 
-export const readingListQuery = tool({
+export const readingListQuery = defineTool({
   description:
     "Query the user's reading list. All filters are optional; omit them all to list everything.",
-  inputSchema: z.object({
-    hasBeenRead: z.boolean().optional(),
-    url: z.string().url().optional(),
+  parameters: obj({
+    hasBeenRead: opt(bool()),
+    url: opt(str({ format: 'uri' })),
   }),
   execute: async ({ hasBeenRead, url }) => {
     const entries = await api().query({ hasBeenRead, url });

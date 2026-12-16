@@ -1,15 +1,15 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { getConfig } from '../config';
 import { SYSTEM_ALARM_NAME } from '../scheduling';
+import { defineTool } from './define';
 
-export const alarmSet = tool({
+export const alarmSet = defineTool({
   description:
     'Create or replace a named Chrome alarm. When the alarm fires, the extension wakes and invokes the agent with the alarm name in context. Note: Alarms cannot run more frequently than the user-configured schedule interval.',
-  inputSchema: z.object({
-    name: z.string().min(1),
-    delayMinutes: z.number().positive().optional(),
-    periodMinutes: z.number().positive().optional(),
+  parameters: obj({
+    name: str({ minLength: 1 }),
+    delayMinutes: opt(num({ exclusiveMinimum: 0 })),
+    periodMinutes: opt(num({ exclusiveMinimum: 0 })),
   }),
   execute: async ({ name, delayMinutes, periodMinutes }) => {
     if (name === SYSTEM_ALARM_NAME) {

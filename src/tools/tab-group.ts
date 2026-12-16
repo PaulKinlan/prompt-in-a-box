@@ -1,5 +1,5 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { arr, bool, num, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { recordSortSnapshotIfNeeded, actionToast } from './action-toast';
 import { recordAction, type TabGroupColor } from '../action-history';
 import {
@@ -7,6 +7,18 @@ import {
   markAgentGroupMutation,
   markAgentTabMutation,
 } from '../events/mutation-guard';
+
+const TAB_GROUP_COLORS = [
+  'grey',
+  'blue',
+  'red',
+  'yellow',
+  'green',
+  'pink',
+  'purple',
+  'cyan',
+  'orange',
+] as const;
 
 type ProcessGroupResult =
   | {
@@ -28,66 +40,77 @@ type ProcessGroupResult =
     }
   | null;
 
-export const tabGroup = tool({
+export const tabGroup = defineTool({
   description:
     'Group tabs together safely. Supports single-group mode or batch mode (creating multiple tab groups across windows in one call), auto-reuses existing groups with matching titles in the same window, strictly preserves collapsed state without expanding collapsed groups, and ignores pinned tabs.',
-  inputSchema: z.object({
-    groups: z
-      .array(
-        z.object({
-          groupId: z
-            .number()
-            .optional()
-            .describe('Optional existing groupId to add tabs into directly without creating a duplicate group.'),
-          title: z
-            .string()
-            .optional()
-            .describe('Group title (optional when adding to an existing groupId; required when creating a new group).'),
-          color: z
-            .enum(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'])
-            .optional(),
-          tabIds: z.array(z.any()).describe('Tab IDs or objects to place in this group.'),
-          windowId: z.number().optional().describe('Window ID for this group.'),
-          collapsed: z.boolean().optional(),
-          allowCrossWindow: z
-            .boolean()
-            .optional()
-            .describe('When true, moves non-incognito tabs from other windows into windowId before grouping them.'),
+  parameters: obj({
+    groups: opt(
+      arr(
+        obj({
+          groupId: opt(
+            num({
+              description:
+                'Optional existing groupId to add tabs into directly without creating a duplicate group.',
+            }),
+          ),
+          title: opt(
+            str({
+              description:
+                'Group title (optional when adding to an existing groupId; required when creating a new group).',
+            }),
+          ),
+          color: opt(oneOf(TAB_GROUP_COLORS)),
+          tabIds: arr(unknown(), { description: 'Tab IDs or objects to place in this group.' }),
+          windowId: opt(num({ description: 'Window ID for this group.' })),
+          collapsed: opt(bool()),
+          allowCrossWindow: opt(
+            bool({
+              description:
+                'When true, moves non-incognito tabs from other windows into windowId before grouping them.',
+            }),
+          ),
         }),
-      )
-      .optional()
-      .describe('Batch mode: define multiple tab groups to apply across windows in a single fast call.'),
-    toastMessage: z
-      .string()
-      .optional()
-      .describe('Optional Undo Toast message (e.g. "Sorted 12 tabs into 3 groups") to show immediately after grouping.'),
-    tabIds: z.array(z.any()).optional().describe('Tab ids or tab objects to add to the group.'),
-    ids: z.array(z.any()).optional().describe('Alias for tabIds.'),
-    tabs: z.array(z.any()).optional().describe('Alias for tabIds (can be tab objects or ids).'),
-    groupId: z
-      .number()
-      .optional()
-      .describe('Existing group id. Omit to create a new one or reuse an existing matching group.'),
-    id: z.number().optional().describe('Alias for groupId.'),
-    windowId: z.number().optional().describe('Optional windowId to restrict or assign this group.'),
-    title: z.string().optional(),
-    name: z.string().optional().describe('Alias for title.'),
-    color: z
-      .enum(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'])
-      .optional(),
-    collapsed: z
-      .boolean()
-      .optional()
-      .describe(
-        "Whether the group should be collapsed. If omitted when adding to an existing group, the group's current collapsed state is preserved.",
+        {
+          description:
+            'Batch mode: define multiple tab groups to apply across windows in a single fast call.',
+        },
       ),
-    includePinned: z.boolean().optional().describe('Whether to allow grouping pinned tabs (default false).'),
-    allowCrossWindow: z
-      .boolean()
-      .optional()
-      .describe(
-        'When true, moves non-incognito tabs from other windows into the destination window before grouping (default false).',
-      ),
+    ),
+    toastMessage: opt(
+      str({
+        description:
+          'Optional Undo Toast message (e.g. "Sorted 12 tabs into 3 groups") to show immediately after grouping.',
+      }),
+    ),
+    tabIds: opt(arr(unknown(), { description: 'Tab ids or tab objects to add to the group.' })),
+    ids: opt(arr(unknown(), { description: 'Alias for tabIds.' })),
+    tabs: opt(arr(unknown(), { description: 'Alias for tabIds (can be tab objects or ids).' })),
+    groupId: opt(
+      num({
+        description:
+          'Existing group id. Omit to create a new one or reuse an existing matching group.',
+      }),
+    ),
+    id: opt(num({ description: 'Alias for groupId.' })),
+    windowId: opt(num({ description: 'Optional windowId to restrict or assign this group.' })),
+    title: opt(str()),
+    name: opt(str({ description: 'Alias for title.' })),
+    color: opt(oneOf(TAB_GROUP_COLORS)),
+    collapsed: opt(
+      bool({
+        description:
+          "Whether the group should be collapsed. If omitted when adding to an existing group, the group's current collapsed state is preserved.",
+      }),
+    ),
+    includePinned: opt(
+      bool({ description: 'Whether to allow grouping pinned tabs (default false).' }),
+    ),
+    allowCrossWindow: opt(
+      bool({
+        description:
+          'When true, moves non-incognito tabs from other windows into the destination window before grouping (default false).',
+      }),
+    ),
   }),
   execute: async ({
     groups,

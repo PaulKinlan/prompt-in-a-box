@@ -1,7 +1,7 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentBookmarkMutation } from '../events/mutation-guard';
+import { defineTool } from './define';
 
 function collectSubtreeIds(
   nodes: chrome.bookmarks.BookmarkTreeNode[],
@@ -17,12 +17,12 @@ function collectSubtreeIds(
   }
 }
 
-export const bookmarkRemove = tool({
+export const bookmarkRemove = defineTool({
   description:
     'Delete a bookmark or folder by id. Set recursive=true to delete non-empty folders.',
-  inputSchema: z.object({
-    id: z.string().min(1),
-    recursive: z.boolean().optional(),
+  parameters: obj({
+    id: str({ minLength: 1 }),
+    recursive: opt(bool()),
   }),
   execute: async ({ id, recursive }) => {
     const removedNodes: Array<{ parentId?: string; index?: number; title: string; url?: string }> = [];

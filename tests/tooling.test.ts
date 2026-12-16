@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { compile } from '@earendil-works/pi-schema';
 
 import {
   mergeExampleManifest,
@@ -217,19 +218,20 @@ describe('scripts/lib/inspiration & build.js helpers', () => {
       iconBrief: { symbol: 'spark', colors: ['#fff'], styleDescription: 'clean' },
     };
 
-    assert.equal(inspirationAnalysisSchema.safeParse(base).success, true);
+    const validator = compile(inspirationAnalysisSchema, { coerce: true });
+    assert.equal(validator.parse(base).ok, true);
     assert.equal(
-      inspirationAnalysisSchema.safeParse({
+      validator.parse({
         ...base,
         visualAndUi: { ...base.visualAndUi, theme: 'dark' },
-      }).success,
+      }).ok,
       true,
     );
     assert.equal(
-      inspirationAnalysisSchema.safeParse({
+      validator.parse({
         ...base,
         agentSettings: [{ id: 'bad', label: 'Bad', hint: 'Bad', type: 'number', defaultValue: '1' }],
-      }).success,
+      }).ok,
       false,
     );
   });

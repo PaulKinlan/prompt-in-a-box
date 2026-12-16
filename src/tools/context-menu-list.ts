@@ -1,6 +1,6 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj } from '@earendil-works/pi-schema';
 import { opfs } from '../storage/opfs';
+import { defineTool } from './define';
 
 /**
  * Chrome doesn't expose an enumeration API for context menu items the
@@ -76,10 +76,10 @@ export async function removeContextMenuIndex(opts: { id?: string; all?: boolean 
   });
 }
 
-export const contextMenuList = tool({
+export const contextMenuList = defineTool({
   description:
     "List context menu items the agent has registered (tracked in an OPFS-backed registry; Chrome does not expose a query API for context menus).",
-  inputSchema: z.object({}),
+  parameters: obj({}),
   execute: async () => {
     return await readContextMenuIndex();
   },

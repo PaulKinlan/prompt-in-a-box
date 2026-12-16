@@ -1,12 +1,12 @@
-import { tool } from 'ai';
-import { z } from 'zod';
+import { obj, opt, str } from '@earendil-works/pi-schema';
+import { defineTool } from './define';
 import { readStateValue } from '../storage/state-keys';
 
-export const storageGet = tool({
+export const storageGet = defineTool({
   description:
     'Read a named blob of state the prompt previously saved via storage_set. If key is omitted, defaults to "default". Returns the value or null.',
-  inputSchema: z.object({
-    key: z.string().optional().describe('State key name. Defaults to "default".'),
+  parameters: obj({
+    key: opt(str({ description: 'State key name. Defaults to "default".' })),
   }),
   execute: async ({ key }) => {
     return await readStateValue(key);
