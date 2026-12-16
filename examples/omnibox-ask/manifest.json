@@ -1,0 +1,19 @@
+{
+  "name": "Omnibox Ask",
+  "description": "Type 'ask <question>' in the Chrome address bar to get a quick desktop notification answer.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "offscreen",
+    "sidePanel",
+    "notifications",
+    "tabs",
+    "bookmarks",
+    "downloads",
+    "readingList"
+  ],
+  "host_permissions": [],
+  "omnibox": {
+    "keyword": "ask"
+  }
+}

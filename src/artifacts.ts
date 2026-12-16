@@ -26,7 +26,7 @@ import { opfs } from './storage/opfs';
 
 export const ARTIFACT_DIR = 'artifacts';
 const INDEX_KEY = '__pib_artifact_index';
-const MAX_INDEX = 2000;
+export const MAX_ARTIFACT_INDEX = 2000;
 
 export type ArtifactKind =
   | 'markdown'
@@ -95,7 +95,55 @@ export interface CreateArtifactInput {
 }
 
 /**
- * Write an artifact to OPFS and append a row to the index.
+ * Trims an artifact index to `maxEntries` and deletes the evicted OPFS artifact
+ * files (and any now-empty parent date directories) so OPFS cannot grow unbounded.
+ */
+export async function pruneArtifactIndex(
+  entries: ArtifactIndexEntry[],
+  maxEntries = MAX_ARTIFACT_INDEX,
+  fsAdapter: {
+    remove: (path: string, recursive?: boolean) => Promise<void>;
+    list?: (path: string) => Promise<Array<{ name: string; kind: 'file' | 'directory' }>>;
+  } = opfs,
+): Promise<{ kept: ArtifactIndexEntry[]; evicted: ArtifactIndexEntry[] }> {
+  const kept = entries.slice(0, maxEntries);
+  const evicted = entries.slice(maxEntries);
+  const touchedDirs = new Set<string>();
+
+  for (const old of evicted) {
+    try {
+      await fsAdapter.remove(old.path);
+    } catch {
+      // File may already have been deleted — ignore.
+    }
+    const lastSlash = old.path.lastIndexOf('/');
+    if (lastSlash > 0) {
+      const parentDir = old.path.slice(0, lastSlash);
+      if (parentDir !== ARTIFACT_DIR) {
+        touchedDirs.add(parentDir);
+      }
+    }
+  }
+
+  // Remove empty date subdirectories left behind after pruning
+  if (fsAdapter.list) {
+    for (const dir of touchedDirs) {
+      try {
+        const remaining = await fsAdapter.list(dir);
+        if (remaining.length === 0) {
+          await fsAdapter.remove(dir, true);
+        }
+      } catch {
+        // Ignore if already removed
+      }
+    }
+  }
+
+  return { kept, evicted };
+}
+
+/**
+ * Write an artifact to OPFS and append a row to the index, pruning any evicted files.
  */
 export async function createArtifact(
   input: CreateArtifactInput,
@@ -134,8 +182,11 @@ export async function createArtifact(
   };
 
   const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
-  const next = [entry, ...(existing as ArtifactIndexEntry[])].slice(0, MAX_INDEX);
-  await chrome.storage.local.set({ [INDEX_KEY]: next });
+  const { kept } = await pruneArtifactIndex(
+    [entry, ...(existing as ArtifactIndexEntry[])],
+    MAX_ARTIFACT_INDEX,
+  );
+  await chrome.storage.local.set({ [INDEX_KEY]: kept });
 
   return entry;
 }

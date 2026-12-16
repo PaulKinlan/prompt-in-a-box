@@ -17,6 +17,7 @@
  */
 
 import './zod-jitless';
+import { generateText } from 'ai';
 import { runAgentLoop, DEFAULT_PRICING, estimateCost } from 'agent-do';
 import type { AgentHooks } from 'agent-do';
 
@@ -52,7 +53,15 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { buildToolSet } from './tools';
 import { getProviderTools, filterProviderTools } from './provider-tools';
-import { getConfig, activeKey, type Config, type Provider } from './config';
+import {
+  getConfig,
+  getStaticConfig,
+  resolvePromptPath,
+  readAgentSettingsValues,
+  activeKey,
+  type Config,
+  type Provider,
+} from './config';
 import {
   writeAudit,
   getAuditIndex,
@@ -69,8 +78,15 @@ import {
   listArtifacts,
 } from './artifacts';
 import { startEvents } from './events/dispatcher';
-import { drainEvents, peekEventCount } from './events/queue';
+import { drainEventsBatch, MAX_EVENTS_PER_BATCH, peekEventCount } from './events/queue';
 import { recordToolMutationFromCall } from './events/mutation-guard';
+import {
+  SYSTEM_ALARM_NAME,
+  LAST_SCHEDULED_RUN_KEY,
+  shouldRecordScheduledRun,
+  shouldSkipScheduledAlarm,
+} from './scheduling';
+import { isAuthorizedExtensionSender, checkMessagePolicy } from './security/message-guard';
 import {
   promptNeedsBootstrap,
   promptNeedsStartupRun,
@@ -111,8 +127,7 @@ import {
 } from './code-mode';
 import { removeContextMenuIndex } from './tools/context-menu-list';
 
-const ALARM_NAME = 'prompt-in-a-box-tick';
-const LAST_SCHEDULED_RUN_KEY = '__pib_last_scheduled_run_at';
+const ALARM_NAME = SYSTEM_ALARM_NAME;
 
 let activeRunPromise: Promise<AuditEntry> | null = null;
 let pendingEventRetrigger = false;
@@ -123,7 +138,8 @@ async function ensureScheduled(alarmMinutes?: number, forceReset = false): Promi
   const minutes = alarmMinutes !== undefined ? alarmMinutes : cfg.alarmMinutes;
   if (!chrome.alarms) return;
   if (minutes <= 0) {
-    await chrome.alarms.clearAll();
+    // Only clear the system schedule alarm; preserve prompt-created named alarms (#24)
+    await chrome.alarms.clear(ALARM_NAME);
     log('alarm disabled (never)');
     return;
   }
@@ -134,15 +150,8 @@ async function ensureScheduled(alarmMinutes?: number, forceReset = false): Promi
     return;
   }
 
-  // Clear any stale or rogue non-system alarms (e.g. earlier 1-minute agent timers)
-  const allAlarms = await chrome.alarms.getAll();
-  for (const a of allAlarms) {
-    if (a.name !== ALARM_NAME && (forceReset || (a.periodInMinutes !== undefined && a.periodInMinutes < minutes))) {
-      await chrome.alarms.clear(a.name);
-      log('Cleared stale/rogue alarm:', a.name);
-    }
-  }
-
+  // Recreate only the system tick alarm without wiping prompt-created named alarms (#24)
+  await chrome.alarms.clear(ALARM_NAME);
   await chrome.alarms.create(ALARM_NAME, {
     delayInMinutes: minutes,
     periodInMinutes: minutes,
@@ -230,27 +239,32 @@ chrome.runtime.onStartup.addListener(async () => {
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
   const cfg = await getConfig();
-  if (cfg.alarmMinutes <= 0) {
-    await chrome.alarms.clearAll();
+  if (alarm.name === ALARM_NAME && cfg.alarmMinutes <= 0) {
+    await chrome.alarms.clear(ALARM_NAME);
     return;
   }
 
-  // Guard against premature or duplicate alarm triggers (e.g. browser wake catchup or rogue alarms)
-  const stored = await chrome.storage.local.get(LAST_SCHEDULED_RUN_KEY);
-  const lastRun = typeof stored[LAST_SCHEDULED_RUN_KEY] === 'number' ? stored[LAST_SCHEDULED_RUN_KEY] : 0;
-  const minElapsedMs = cfg.alarmMinutes * 60_000 * 0.85; // 85% interval buffer for timer jitter
-  if (lastRun > 0 && Date.now() - lastRun < minElapsedMs) {
-    const elapsedSec = Math.round((Date.now() - lastRun) / 1000);
-    log(`Skipping premature alarm '${alarm.name}' (${elapsedSec}s since last run, configured interval: ${cfg.alarmMinutes}m)`);
-    return;
-  }
-
+  // Guard against premature or duplicate system tick alarm triggers (#24)
   if (alarm.name === ALARM_NAME) {
-    await run('alarm');
+    const stored = await chrome.storage.local.get(LAST_SCHEDULED_RUN_KEY);
+    const lastRun = typeof stored[LAST_SCHEDULED_RUN_KEY] === 'number' ? stored[LAST_SCHEDULED_RUN_KEY] : 0;
+    const guard = shouldSkipScheduledAlarm({
+      alarmName: alarm.name,
+      lastScheduledRunAt: lastRun,
+      alarmMinutes: cfg.alarmMinutes,
+    });
+    if (guard.skip) {
+      log(
+        `Skipping premature alarm '${alarm.name}' (${guard.elapsedSec ?? 0}s since last scheduled run, configured interval: ${cfg.alarmMinutes}m)`,
+      );
+      return;
+    }
+    await run('alarm', undefined, ALARM_NAME);
   } else {
     await run(
       'alarm',
       `Named Chrome alarm '${alarm.name}' fired at ${new Date().toISOString()}. Execute any scheduled tasks associated with this alarm.`,
+      alarm.name,
     );
   }
 });
@@ -311,47 +325,75 @@ startEvents(triggerRun, fastPathEventRunner).catch((err) => {
 
 // ─── Popup / options RPC ───────────────────────────────────────────
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Ignore messages targeted at the offscreen document.
   if (msg?.target === 'offscreen') return false;
 
+  // Verify sender originates from this extension's own trusted pages (#26)
+  if (
+    !isAuthorizedExtensionSender(
+      sender,
+      chrome.runtime.id,
+      chrome.runtime.getURL(''),
+    )
+  ) {
+    sendResponse({ error: 'Unauthorized message sender' });
+    return false;
+  }
+
   (async () => {
     try {
-      if (msg?.type === 'run-now') {
+      const msgType = typeof msg?.type === 'string' ? msg.type : '';
+      const cfg = await getConfig();
+      const policy = checkMessagePolicy(msgType, cfg.ui);
+      if (!policy.allowed) {
+        sendResponse({ error: policy.error });
+        return;
+      }
+
+      if (msgType === 'run-now') {
         sendResponse(await run('manual'));
-      } else if (msg?.type === 'test-provider') {
+      } else if (msgType === 'test-provider') {
         sendResponse(await testProvider(msg.config as Partial<Config>));
-      } else if (msg?.type === 'get-audit-index') {
+      } else if (msgType === 'get-audit-index') {
         sendResponse(await getAuditIndex());
-      } else if (msg?.type === 'get-audit-entry') {
+      } else if (msgType === 'get-audit-entry') {
         sendResponse(await getAuditEntry(msg.runId as string));
-      } else if (msg?.type === 'clear-audit') {
+      } else if (msgType === 'clear-audit') {
         await clearAudit();
         sendResponse({ ok: true });
-      } else if (msg?.type === 'list-artifacts') {
+      } else if (msgType === 'list-artifacts') {
         sendResponse(await listArtifacts());
-      } else if (msg?.type === 'get-artifact') {
+      } else if (msgType === 'get-artifact') {
         sendResponse(await getArtifact(msg.artifactId as string));
-      } else if (msg?.type === 'delete-artifact') {
+      } else if (msgType === 'delete-artifact') {
         await deleteArtifact(msg.artifactId as string);
         sendResponse({ ok: true });
-      } else if (msg?.type === 'clear-artifacts') {
+      } else if (msgType === 'clear-artifacts') {
         await clearArtifacts();
         sendResponse({ ok: true });
-      } else if (msg?.type === 'ui-opened') {
+      } else if (msgType === 'ui-opened') {
+        // Side panel auto-run is opt-in unless explicitly triggered by the user (#20)
+        const isExplicit = msg.explicit === true;
+        if (!isExplicit && cfg.ui.autoRunOnSidePanelOpen !== true) {
+          sendResponse({ ok: true, skipped: true, reason: 'autoRunOnSidePanelOpen is disabled' });
+          return;
+        }
+        if (cfg.ui.allowManualRun === false) {
+          sendResponse({ error: 'Manual agent runs are disabled by extension configuration.' });
+          return;
+        }
         const userMsg = `The user has opened the dynamic UI view: '${msg.view}'. Inspect the current state of the browser, bookmarks, tabs, or whatever is relevant, and define the layout, styling, and action triggers by calling the ui_update tool.`;
         sendResponse(await run('manual', userMsg));
-      } else if (msg?.type === 'ui-interaction') {
+      } else if (msgType === 'ui-interaction') {
         const userMsg = `The user clicked UI component '${msg.componentId}' (action: '${msg.action}', payload: ${JSON.stringify(msg.payload ?? {})}). Execute the requested action immediately in a single step if possible. Do NOT call ui_update unless the prompt explicitly requires replacing the UI layout.`;
         sendResponse(await run('manual', userMsg));
-      } else if (msg?.type === 'reschedule-alarm') {
-        const cfg = await getConfig();
+      } else if (msgType === 'reschedule-alarm') {
         await ensureScheduled(cfg.alarmMinutes, true);
         // Permissions may have changed since last boot; re-scan.
         startEvents(triggerRun, fastPathEventRunner).catch(() => {});
         sendResponse({ ok: true });
-      } else if (msg?.type === 'complete-onboarding') {
-        const cfg = await getConfig();
+      } else if (msgType === 'complete-onboarding') {
         let bootstrapTriggered = false;
         if (activeKey(cfg)) {
           const pending = await getPendingBootstrap();
@@ -377,16 +419,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           }
         }
         sendResponse({ ok: true, bootstrapTriggered });
-      } else if (msg?.type === 'get-action-history') {
+      } else if (msgType === 'get-action-history') {
         const history = await listActionHistory(msg.limit || 30);
         sendResponse({ ok: true, history });
-      } else if (msg?.type === 'undo-action') {
+      } else if (msgType === 'undo-action') {
         sendResponse(await undoActionById(msg.actionId));
-      } else if (msg?.type === 'action-toast-undo') {
-        const snapRes = await restoreSortSnapshot();
+      } else if (msgType === 'action-toast-undo') {
+        const snapRes = await restoreTabSnapshot();
         const journalRes = await undoLastRun();
         sendResponse({ ok: snapRes.ok || journalRes.ok, snapRes, journalRes });
-      } else if (msg?.type === 'action-toast-dismiss') {
+      } else if (msgType === 'action-toast-dismiss') {
         await chrome.storage.local.remove(['activeUndoToast', 'lastSortSnapshot']);
         try {
           await chrome.action.setBadgeText({ text: '' });
@@ -395,9 +437,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           // ignore
         }
         sendResponse({ ok: true });
-      } else if (msg?.type === 'get-live-logs') {
+      } else if (msgType === 'get-live-logs') {
         sendResponse(await getLiveLogs());
-      } else if (msg?.type === 'get-run-status') {
+      } else if (msgType === 'get-run-status') {
         const meta = getActiveRunMeta();
         const { status } = await getLiveLogs();
         sendResponse({
@@ -407,17 +449,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           contextSummary: meta?.contextSummary || status?.contextSummary,
           status,
         });
-      } else if (msg?.type === 'stop-run') {
+      } else if (msgType === 'stop-run') {
         const stopped = await abortActiveRun();
         sendResponse({ ok: true, stopped });
-      } else if (msg?.type === 'clear-live-logs') {
+      } else if (msgType === 'clear-live-logs') {
         await clearLiveLogs();
         sendResponse({ ok: true });
-      } else if (msg?.type === 'code-mode-tool-call') {
+      } else if (msgType === 'code-mode-tool-call') {
         sendResponse(await handleCodeModeToolCall(msg));
-      } else if (msg?.type === 'code-mode-log') {
+      } else if (msgType === 'code-mode-log') {
         sendResponse(await handleCodeModeLog(msg));
-      } else if (msg?.type === 'studio-test-run') {
+      } else if (msgType === 'studio-test-run') {
         const trigger = (msg.trigger as AuditEntry['trigger']) || 'manual';
         const userMsg = msg.customUserMessage as string | undefined;
         sendResponse(await run(trigger, userMsg));
@@ -436,6 +478,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 async function run(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
+  alarmName?: string,
 ): Promise<AuditEntry> {
   if (activeRunPromise) {
     if (trigger === 'event') {
@@ -496,7 +539,7 @@ async function run(
       }
     }
 
-    if (trigger !== 'onboarding-test') {
+    if (shouldRecordScheduledRun(trigger, alarmName)) {
       void chrome.storage.local.set({ [LAST_SCHEDULED_RUN_KEY]: startedAt }).catch(() => {});
     }
 
@@ -560,15 +603,8 @@ async function run(
         throw new Error('Run stopped by user');
       }
       streamLogger.setStep(event.step);
-      const isTabExt = contextSummary.tabCount !== undefined;
-      const stepTitle = isTabExt
-        ? (event.step === 0
-            ? `Sorting ${contextSummary.tabCount} open tabs (${contextSummary.ungroupedCount ?? 0} ungrouped)`
-            : `Refining tab groups (step ${event.step + 1})`)
-        : `Starting step ${event.step + 1} (tokens: ${event.tokensSoFar})`;
-      const stepBody = isTabExt && contextSummary.sampleDomains && contextSummary.sampleDomains.length > 0
-        ? `Domains: ${contextSummary.sampleDomains.join(', ')}${contextSummary.groupCount ? ` · ${contextSummary.groupCount} existing groups` : ''}`
-        : undefined;
+      const stepTitle = `Step ${event.step + 1} (${event.tokensSoFar} tokens)`;
+      const stepBody = undefined;
 
       void emitAgentLog(
         {
@@ -657,13 +693,8 @@ async function run(
   };
 
   try {
-    const isTabExt = contextSummary.tabCount !== undefined;
-    const startTitle = isTabExt
-      ? `Scanning ${contextSummary.tabCount} open tabs...`
-      : `Agent run started (${trigger})`;
-    const startBody = isTabExt && contextSummary.sampleDomains && contextSummary.sampleDomains.length > 0
-      ? `Found ${contextSummary.ungroupedCount ?? 0} ungrouped tabs across ${contextSummary.sampleDomains.join(', ')}${contextSummary.groupCount ? ` (${contextSummary.groupCount} existing groups)` : ''}. Model: ${cfg.model}`
-      : `Model: ${cfg.model} (${cfg.provider})`;
+    const startTitle = `Agent run started (${trigger})`;
+    const startBody = `Model: ${cfg.model} (${cfg.provider})`;
 
     void emitAgentLog(
       {
@@ -801,7 +832,7 @@ async function run(
   }
 }
 
-async function restoreSortSnapshot(): Promise<{ ok: boolean; restoredTabs: number; error?: string }> {
+async function restoreTabSnapshot(): Promise<{ ok: boolean; restoredTabs: number; error?: string }> {
   try {
     const stored = await chrome.storage.local.get(['activeUndoToast', 'lastSortSnapshot']);
     type TabGroupColor = chrome.tabGroups.Color;
@@ -896,19 +927,6 @@ async function restoreSortSnapshot(): Promise<{ ok: boolean; restoredTabs: numbe
       // ignore
     }
 
-    // Reset lastSort timestamp in storage
-    try {
-      const storedState = await chrome.storage.local.get('state:sorting_hat_state');
-      const val = storedState['state:sorting_hat_state'];
-      if (val && typeof val === 'object') {
-        delete (val as any).lastSort;
-        delete (val as any).lastSortTimestamp;
-        await chrome.storage.local.set({ 'state:sorting_hat_state': val });
-      }
-    } catch {
-      // ignore
-    }
-
     // Broadcast instant update to open views
     try {
       chrome.runtime.sendMessage({ type: 'action-history-updated' }).catch(() => {});
@@ -937,7 +955,14 @@ async function composeUserMessage(
           ? 'The browser just started. Re-check any state you rely on (context menus will have survived, but storage is your source of truth); drain queued events below.'
           : null;
 
-  const events = await drainEvents();
+  const shouldDrainEvents =
+    trigger === 'event' ||
+    trigger === 'alarm' ||
+    trigger === 'startup' ||
+    (trigger === 'manual' && !customUserMessage);
+  const { events, remainingCount } = shouldDrainEvents
+    ? await drainEventsBatch(MAX_EVENTS_PER_BATCH)
+    : { events: [], remainingCount: 0 };
 
   const parts: string[] = [];
   if (customUserMessage) {
@@ -959,16 +984,13 @@ async function composeUserMessage(
     `Current local time: ${dayNames[nowDate.getDay()]} ${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')} ${localHHMM} (dayOfWeek=${nowDate.getDay()}, timezone=${localTz}, epochMs=${nowDate.getTime()})`,
   );
 
-  // Inject user-configured agent settings if declared
+  // Inject user-configured agent settings if declared (honoring agentSettings.storageKey #26)
   if (cfg.agentSettings?.fields && cfg.agentSettings.fields.length > 0) {
-    const stored = await chrome.storage.local.get('agentSettingsValues');
-    const userValues = (stored.agentSettingsValues as Record<string, unknown>) || {};
+    const userValues = await readAgentSettingsValues(cfg.agentSettings);
     const effective: Record<string, unknown> = {};
     for (const field of cfg.agentSettings.fields) {
       effective[field.id] = userValues[field.id] !== undefined ? userValues[field.id] : field.default;
     }
-    contextSummary.sortMode = typeof effective.sortMode === 'string' ? effective.sortMode : undefined;
-    contextSummary.usePageContent = Boolean(effective.usePageContent);
     parts.push(`Current user-configured agent settings:\n\`\`\`json\n${JSON.stringify(effective, null, 2)}\n\`\`\``);
   }
 
@@ -1040,18 +1062,17 @@ async function composeUserMessage(
 
   if (events.length > 0) {
     const lines = events
-      .slice(0, 50) // safety cap in case a burst accumulated
       .map(
         (e) =>
           `  - ${new Date(e.at).toISOString()} [${e.source}] ${sanitizeUntrustedText(JSON.stringify(e.payload), 500)}`,
       )
       .join('\n');
-    const truncationNote =
-      events.length > 50
-        ? `\n  (+${events.length - 50} more events truncated)`
+    const remainingNote =
+      remainingCount > 0
+        ? `\n  (+${remainingCount} more queued events preserved for the next run)`
         : '';
     parts.push(
-      `Chrome events have fired since your last run. Decide what, if anything, to act on.\n\n${wrapUntrustedBrowserData('chrome_events', `${lines}${truncationNote}`)}`,
+      `Chrome events have fired since your last run. Decide what, if anything, to act on.\n\n${wrapUntrustedBrowserData('chrome_events', `${lines}${remainingNote}`)}`,
     );
   } else if (bootstrapHint) {
     parts.push('No queued events.');
@@ -1061,7 +1082,15 @@ async function composeUserMessage(
   return { userMessage, contextSummary };
 }
 
+/**
+ * Safely validates provider credentials and model reachability (#17):
+ * - Does NOT mutate chrome.storage.local
+ * - Does NOT run prompt.md or expose any browser tools
+ * - Does NOT touch active runs or drain the event queue
+ */
 async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
+  const runId = newRunId();
+  const startedAt = Date.now();
   const base = await getConfig();
   const cfg: Config = {
     ...base,
@@ -1070,10 +1099,9 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   };
   const apiKey = activeKey(cfg);
   if (!apiKey) {
-    const runId = newRunId();
     return {
       runId,
-      startedAt: Date.now(),
+      startedAt,
       finishedAt: Date.now(),
       trigger: 'onboarding-test',
       status: 'skipped',
@@ -1084,22 +1112,63 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
       tokens: { input: 0, output: 0, estimatedCost: 0 },
     };
   }
-  const snapshot = await chrome.storage.local.get([
-    'provider',
-    'model',
-    'keys',
-    'disabledProviderTools',
-  ]);
-  await chrome.storage.local.set({
-    provider: cfg.provider,
-    model: cfg.model,
-    keys: cfg.keys,
-    disabledProviderTools: cfg.disabledProviderTools,
-  });
+
+  const abortController = new AbortController();
+  const timeout = setTimeout(() => abortController.abort(new Error('Connection test timed out after 20s')), 20_000);
+
   try {
-    return await run('onboarding-test');
+    const model = pickModel(cfg.provider, cfg.model, apiKey, abortController.signal);
+    const result = await generateText({
+      model: model as unknown as Parameters<typeof generateText>[0]['model'],
+      prompt: 'Reply with OK.',
+      maxOutputTokens: 16,
+      abortSignal: abortController.signal,
+    });
+
+    const inputTokens = result.usage?.inputTokens ?? 0;
+    const outputTokens = result.usage?.outputTokens ?? 0;
+    const estimatedCost =
+      estimateCost(cfg.model, inputTokens, outputTokens, RUNTIME_PRICING) || 0;
+
+    const entry: AuditEntry = {
+      runId,
+      startedAt,
+      finishedAt: Date.now(),
+      trigger: 'onboarding-test',
+      status: 'ok',
+      provider: cfg.provider,
+      model: cfg.model,
+      summary: `Connection verified (${(result.text || 'OK').trim().slice(0, 60)})`,
+      finalText: result.text,
+      steps: 1,
+      toolCalls: [],
+      tokens: {
+        input: inputTokens,
+        output: outputTokens,
+        estimatedCost,
+      },
+    };
+    await writeAudit(entry);
+    return entry;
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    const entry: AuditEntry = {
+      runId,
+      startedAt,
+      finishedAt: Date.now(),
+      trigger: 'onboarding-test',
+      status: 'error',
+      provider: cfg.provider,
+      model: cfg.model,
+      summary: errorMsg,
+      error: err instanceof Error ? err.stack ?? err.message : String(err),
+      toolCalls: [],
+      tokens: { input: 0, output: 0, estimatedCost: 0 },
+    };
+    await writeAudit(entry);
+    return entry;
   } finally {
-    await chrome.storage.local.set(snapshot);
+    clearTimeout(timeout);
   }
 }
 
@@ -1146,11 +1215,13 @@ async function loadPrompt(): Promise<string> {
       return override.prompt;
     }
   } catch {
-    // fallback to bundled prompt.md
+    // fallback to configured bundled prompt
   }
-  const url = chrome.runtime.getURL('prompt.md');
+  const staticCfg = await getStaticConfig().catch(() => null);
+  const promptPath = resolvePromptPath(staticCfg);
+  const url = chrome.runtime.getURL(promptPath);
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to load prompt.md: ${res.status}`);
+  if (!res.ok) throw new Error(`Failed to load ${promptPath}: ${res.status}`);
   return await res.text();
 }
 

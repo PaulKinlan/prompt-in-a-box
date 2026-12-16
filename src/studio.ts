@@ -176,7 +176,8 @@ function normalizeProjectPermissions(p: ExtensionProjectData): ExtensionProjectD
   const opt = p.optional_permissions || [];
 
   const hasNonCoreReq = Array.from(req).some((x) => !coreOnly.has(x));
-  const looksLikeFullTemplateOptDump = opt.includes('fontSettings') || opt.includes('nativeMessaging');
+  const looksLikeFullTemplateOptDump =
+    opt.includes('fontSettings') || opt.includes('nativeMessaging') || opt.length >= 15;
 
   if (!hasNonCoreReq && opt.length > 0 && !looksLikeFullTemplateOptDump) {
     for (const perm of opt) {

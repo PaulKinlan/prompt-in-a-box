@@ -7,15 +7,15 @@
  *   npm run build -- --example=<example-name>
  *
  * Default built files go to dist/.
- * Standalone example files go to examples/<example-name>/dist/.
+ * Standalone example builds go to dist/examples/<example-name>/ (source files
+ * under examples/<example-name>/ are never overwritten in place).
  */
 import { build, context } from 'esbuild';
 import { cpSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { syncVersionOnPack } from './scripts/version.js';
-
-const watch = process.argv.includes('--watch');
-const prod = process.argv.includes('--prod');
+import { mergeExampleManifest } from './scripts/lib/manifest-merge.js';
 
 /**
  * Scans all examples/ subdirectories and generates a catalog of starter templates
@@ -27,7 +27,7 @@ export function generateExamplesCatalog() {
     return [];
   }
   const dirents = readdirSync(examplesDir, { withFileTypes: true })
-    .filter(dirent => dirent.isDirectory() && !dirent.name.startsWith('.'))
+    .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const catalog = [];
@@ -78,7 +78,7 @@ export function generateExamplesCatalog() {
     if (!name) {
       name = slug
         .split('-')
-        .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
         .join(' ');
     }
 
@@ -104,7 +104,7 @@ export function generateExamplesCatalog() {
       permissions = ['storage', 'alarms'];
     }
 
-    let optional_permissions = Array.isArray(manifest.optional_permissions)
+    const optional_permissions = Array.isArray(manifest.optional_permissions)
       ? manifest.optional_permissions
       : [];
 
@@ -124,7 +124,7 @@ export function generateExamplesCatalog() {
       }
     }
 
-    let host_permissions = Array.isArray(manifest.host_permissions)
+    const host_permissions = Array.isArray(manifest.host_permissions)
       ? manifest.host_permissions
       : ['<all_urls>'];
 
@@ -135,8 +135,15 @@ export function generateExamplesCatalog() {
       alarmMinutes = manifest.prompt_in_a_box.alarm_minutes;
     }
 
-    const agentSettings = Array.isArray(config.agentSettings) ? config.agentSettings : undefined;
+    // Support both config.json's `{ fields: [...] }` object and legacy array form (#26)
+    const agentSettings = Array.isArray(config.agentSettings)
+      ? config.agentSettings
+      : Array.isArray(config.agentSettings?.fields)
+        ? config.agentSettings.fields
+        : undefined;
     const uiConfig = config.ui || undefined;
+    const commands = manifest.commands || undefined;
+    const omnibox = manifest.omnibox || undefined;
 
     catalog.push({
       id: `example-${slug}`,
@@ -150,6 +157,8 @@ export function generateExamplesCatalog() {
       alarmMinutes,
       agentSettings,
       uiConfig,
+      ...(commands ? { commands } : {}),
+      ...(omnibox ? { omnibox } : {}),
     });
   }
 
@@ -160,17 +169,15 @@ export function generateExamplesCatalog() {
 }
 
 /**
- * Packs/prepares a standalone example, writing pack_hash into config.json
- * and stripping prompt_in_a_box from manifest.json.
+ * Prepares a built example directory by writing any pack_hash into config.json
+ * and ensuring prompt_in_a_box is stripped from manifest.json.
  */
-export function packExample(exampleName) {
-  const exampleDir = join('examples', exampleName);
-  const exampleManifest = join(exampleDir, 'manifest.json');
-  const exampleConfig = join(exampleDir, 'config.json');
+export function packExample(exampleName, targetDir = join('dist', 'examples', exampleName)) {
+  const exampleManifest = join(targetDir, 'manifest.json');
+  const exampleConfig = join(targetDir, 'config.json');
 
   let packHash = null;
 
-  // If manifest has prompt_in_a_box, extract pack_hash if present, then strip prompt_in_a_box
   if (existsSync(exampleManifest)) {
     try {
       const manifest = JSON.parse(readFileSync(exampleManifest, 'utf8'));
@@ -187,13 +194,10 @@ export function packExample(exampleName) {
     }
   }
 
-  // Write pack_hash into config.json
-  if (existsSync(exampleConfig)) {
+  if (existsSync(exampleConfig) && packHash) {
     try {
       const config = JSON.parse(readFileSync(exampleConfig, 'utf8'));
-      if (packHash) {
-        config.pack_hash = packHash;
-      }
+      config.pack_hash = packHash;
       writeFileSync(exampleConfig, JSON.stringify(config, null, 2) + '\n', 'utf8');
       console.log(`📝 Updated pack_hash in ${exampleConfig}`);
     } catch (err) {
@@ -202,155 +206,7 @@ export function packExample(exampleName) {
   }
 }
 
-// Parse target example
-const args = process.argv.slice(2);
-let exampleName = null;
-for (const arg of args) {
-  if (arg.startsWith('--example=')) {
-    exampleName = arg.split('=')[1];
-  } else if (!arg.startsWith('-') && arg !== 'default') {
-    exampleName = arg;
-  }
-}
-
-let outDir = 'dist';
-
-if (exampleName) {
-  const examplesDir = resolve('examples');
-  const examples = readdirSync(examplesDir, { withFileTypes: true })
-    .filter(dirent => dirent.isDirectory() && !dirent.name.startsWith('.'))
-    .map(dirent => dirent.name);
-
-  if (!examples.includes(exampleName)) {
-    console.error(`\n❌ Error: Example "${exampleName}" not found.\n`);
-    console.error('Available examples:');
-    for (const ex of examples) {
-      console.error(`  - ${ex}`);
-    }
-    process.exit(1);
-  }
-
-  const exampleDir = join('examples', exampleName);
-  outDir = join(exampleDir, 'dist');
-  console.log(`🔨 Building standalone example "${exampleName}" → ${outDir}...`);
-
-  // Ensure prompt.md exists in the example folder (must)
-  if (!existsSync(join(exampleDir, 'prompt.md'))) {
-    console.error(`❌ Error: Example "${exampleName}" is missing "prompt.md".`);
-    process.exit(1);
-  }
-
-  // Ensure manifest.json exists, and merge it with the baseline template
-  const defaultManifestPath = resolve('scripts/templates/manifest.json');
-  if (existsSync(defaultManifestPath)) {
-    try {
-      const manifestContent = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
-      const exampleManifest = join(exampleDir, 'manifest.json');
-      
-      if (existsSync(exampleManifest)) {
-        const exampleContent = JSON.parse(readFileSync(exampleManifest, 'utf8'));
-        
-        if (exampleContent.name) manifestContent.name = exampleContent.name;
-        if (exampleContent.version) manifestContent.version = exampleContent.version;
-        if (exampleContent.description) manifestContent.description = exampleContent.description;
-        if (exampleContent.action) {
-          manifestContent.action = { ...manifestContent.action, ...exampleContent.action };
-        }
-        if (manifestContent.name) {
-          manifestContent.action = manifestContent.action || {};
-          manifestContent.action.default_title = manifestContent.name;
-        }
-        
-        if (exampleContent.prompt_in_a_box) {
-          manifestContent.prompt_in_a_box = {
-            ...manifestContent.prompt_in_a_box,
-            ...exampleContent.prompt_in_a_box
-          };
-        }
-        delete manifestContent.prompt_in_a_box;
-        
-        if (exampleContent.permissions) {
-          manifestContent.permissions = Array.from(new Set(exampleContent.permissions));
-        }
-        
-        if (exampleContent.host_permissions) {
-          const mergedHosts = new Set([...manifestContent.host_permissions, ...exampleContent.host_permissions]);
-          manifestContent.host_permissions = Array.from(mergedHosts);
-        }
-
-        if (exampleContent.optional_permissions) {
-          const mergedOptPerms = new Set([...(manifestContent.optional_permissions || []), ...exampleContent.optional_permissions]);
-          manifestContent.optional_permissions = Array.from(mergedOptPerms);
-        }
-
-        // Deduplicate: optional permissions must never contain required permissions
-        if (manifestContent.optional_permissions && manifestContent.permissions) {
-          const reqSet = new Set(manifestContent.permissions);
-          manifestContent.optional_permissions = manifestContent.optional_permissions.filter(p => !reqSet.has(p));
-        }
-
-        // Deduplicate: optional host permissions must never contain required host permissions
-        if (manifestContent.optional_host_permissions && manifestContent.host_permissions) {
-          const reqHostSet = new Set(manifestContent.host_permissions);
-          manifestContent.optional_host_permissions = manifestContent.optional_host_permissions.filter(h => !reqHostSet.has(h));
-        }
-        
-        // Ensure standard sandbox and content_security_policy from template are applied
-        const baseTmpl = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
-        if (baseTmpl.sandbox) manifestContent.sandbox = baseTmpl.sandbox;
-        if (baseTmpl.content_security_policy) manifestContent.content_security_policy = baseTmpl.content_security_policy;
-
-        console.log(`📋 Merging custom manifest settings for ${exampleName}...`);
-      } else {
-        const titleCaseName = exampleName
-          .split('-')
-          .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-          .join(' ');
-        
-        manifestContent.name = titleCaseName;
-        manifestContent.description = `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`;
-        manifestContent.action = manifestContent.action || {};
-        manifestContent.action.default_title = titleCaseName;
-        
-        console.log(`📋 Generating default standalone manifest for ${exampleName}...`);
-      }
-      
-      writeFileSync(exampleManifest, JSON.stringify(manifestContent, null, 2) + '\n', 'utf8');
-      console.log(`✨ Manifest written successfully to ${exampleManifest}`);
-    } catch (err) {
-      console.error(`❌ Error building manifest for example:`, err.message);
-      process.exit(1);
-    }
-  }
-
-  // Ensure config.json exists in example folder, otherwise copy default template
-  const exampleConfig = join(exampleDir, 'config.json');
-  if (!existsSync(exampleConfig)) {
-    const templateConfig = resolve('scripts/templates/config.json');
-    if (existsSync(templateConfig)) {
-      cpSync(templateConfig, exampleConfig);
-      console.log(`⚙️ Copied default config.json to ${exampleConfig}`);
-    } else if (existsSync('config.json')) {
-      cpSync('config.json', exampleConfig);
-      console.log(`⚙️ Copied config.json to ${exampleConfig}`);
-    }
-  }
-
-  // Ensure the icon set exists, otherwise copy each missing size from root.
-  const iconFiles = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];
-  for (const iconFile of iconFiles) {
-    const exampleIcon = join(exampleDir, iconFile);
-    if (!existsSync(exampleIcon) && existsSync(iconFile)) {
-      cpSync(iconFile, exampleIcon);
-      console.log(`🎨 Copied ${iconFile} to ${exampleIcon}`);
-    }
-  }
-
-  // Pack/prepare example: write pack_hash into config.json and strip prompt_in_a_box from manifest.json
-  packExample(exampleName);
-} else {
-  console.log('🔨 Building default workspace extension → dist/...');
-}
+export { mergeExampleManifest };
 
 const MCP_STUB = resolve('src/stubs/mcp-sdk.ts');
 const NODE_MODULE_STUB = resolve('src/stubs/node-module.ts');
@@ -362,56 +218,153 @@ const NODE_BUILTIN_STUB = resolve('src/stubs/node-only.ts');
  */
 const stubNodeOnlyImports = {
   name: 'stub-node-only-imports',
-  setup(build) {
-    build.onResolve({ filter: /^@modelcontextprotocol\/sdk\// }, () => ({
+  setup(buildApi) {
+    buildApi.onResolve({ filter: /^@modelcontextprotocol\/sdk\// }, () => ({
       path: MCP_STUB,
     }));
-    build.onResolve({ filter: /^node:module$/ }, () => ({
+    buildApi.onResolve({ filter: /^node:module$/ }, () => ({
       path: NODE_MODULE_STUB,
     }));
-    build.onResolve({ filter: /^node:/ }, () => ({
+    buildApi.onResolve({ filter: /^node:/ }, () => ({
       path: NODE_BUILTIN_STUB,
     }));
-    build.onResolve({ filter: /^just-bash$/ }, () => ({
+    buildApi.onResolve({ filter: /^just-bash$/ }, () => ({
       path: NODE_BUILTIN_STUB,
     }));
   },
 };
 
-const common = {
-  bundle: true,
-  format: 'esm',
-  platform: 'browser',
-  target: ['chrome120'],
-  sourcemap: prod ? false : 'linked',
-  minify: prod,
-  logLevel: 'info',
-  plugins: [stubNodeOnlyImports],
-  banner: {
-    js: 'globalThis.__zod_globalConfig = Object.assign(globalThis.__zod_globalConfig || {}, { jitless: true });',
-  },
-  define: {
-    'import.meta.vitest': 'undefined',
-  },
-};
+async function runCli() {
+  const args = process.argv.slice(2);
+  const watch = args.includes('--watch');
+  const prod = args.includes('--prod');
+  const noBump = args.includes('--no-bump') || Boolean(process.env.PIB_NO_BUMP);
 
-const includeStudio = !exampleName || args.includes('--with-studio');
+  let exampleName = null;
+  for (const arg of args) {
+    if (arg.startsWith('--example=')) {
+      exampleName = arg.split('=')[1];
+    } else if (!arg.startsWith('-') && arg !== 'default') {
+      exampleName = arg;
+    }
+  }
 
-const entries = [
-  { in: 'src/background.ts', out: join(outDir, 'background.js') },
-  { in: 'src/popup.ts', out: join(outDir, 'popup.js') },
-  { in: 'src/sidepanel.ts', out: join(outDir, 'sidepanel.js') },
-  { in: 'src/options.ts', out: join(outDir, 'options.js') },
-  { in: 'src/offscreen.ts', out: join(outDir, 'offscreen.js') },
-  { in: 'src/artifacts-browser.ts', out: join(outDir, 'artifacts-browser.js') },
-  { in: 'src/sandbox.ts', out: join(outDir, 'sandbox.js') },
-];
+  let outDir = 'dist';
+  let exampleBuildRoot = null;
 
-if (includeStudio) {
-  entries.push({ in: 'src/studio.ts', out: join(outDir, 'studio.js') });
-}
+  if (exampleName) {
+    const examplesDir = resolve('examples');
+    const examples = readdirSync(examplesDir, { withFileTypes: true })
+      .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
+      .map((dirent) => dirent.name);
 
-async function run() {
+    if (!examples.includes(exampleName)) {
+      console.error(`\n❌ Error: Example "${exampleName}" not found.\n`);
+      console.error('Available examples:');
+      for (const ex of examples) {
+        console.error(`  - ${ex}`);
+      }
+      process.exit(1);
+    }
+
+    const exampleDir = join('examples', exampleName);
+    exampleBuildRoot = join('dist', 'examples', exampleName);
+    outDir = join(exampleBuildRoot, 'dist');
+    console.log(`🔨 Building standalone example "${exampleName}" → ${exampleBuildRoot}/...`);
+
+    const sourcePromptPath = join(exampleDir, 'prompt.md');
+    if (!existsSync(sourcePromptPath)) {
+      console.error(`❌ Error: Example "${exampleName}" is missing "prompt.md".`);
+      process.exit(1);
+    }
+
+    mkdirSync(exampleBuildRoot, { recursive: true });
+    cpSync(sourcePromptPath, join(exampleBuildRoot, 'prompt.md'));
+
+    // Merge manifest into build output WITHOUT overwriting source examples/<name>/manifest.json (#25)
+    const defaultManifestPath = resolve('scripts/templates/manifest.json');
+    if (existsSync(defaultManifestPath)) {
+      try {
+        const templateManifest = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
+        const sourceManifestPath = join(exampleDir, 'manifest.json');
+        const sourceManifest = existsSync(sourceManifestPath)
+          ? JSON.parse(readFileSync(sourceManifestPath, 'utf8'))
+          : null;
+
+        const mergedManifest = mergeExampleManifest(templateManifest, sourceManifest, exampleName);
+        const builtManifestPath = join(exampleBuildRoot, 'manifest.json');
+        writeFileSync(builtManifestPath, JSON.stringify(mergedManifest, null, 2) + '\n', 'utf8');
+        console.log(`✨ Merged manifest written to ${builtManifestPath} (source untouched)`);
+      } catch (err) {
+        console.error(`❌ Error building manifest for example:`, err.message);
+        process.exit(1);
+      }
+    }
+
+    // Copy config.json (or template fallback) into build output
+    const sourceConfigPath = join(exampleDir, 'config.json');
+    const builtConfigPath = join(exampleBuildRoot, 'config.json');
+    if (existsSync(sourceConfigPath)) {
+      cpSync(sourceConfigPath, builtConfigPath);
+    } else {
+      const templateConfig = resolve('scripts/templates/config.json');
+      if (existsSync(templateConfig)) {
+        cpSync(templateConfig, builtConfigPath);
+      } else if (existsSync('config.json')) {
+        cpSync('config.json', builtConfigPath);
+      }
+    }
+
+    // Copy icons (example icons if present, fallback to root icons) into build output
+    const iconFiles = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];
+    for (const iconFile of iconFiles) {
+      const sourceIcon = join(exampleDir, iconFile);
+      const destIcon = join(exampleBuildRoot, iconFile);
+      if (existsSync(sourceIcon)) {
+        cpSync(sourceIcon, destIcon);
+      } else if (existsSync(iconFile)) {
+        cpSync(iconFile, destIcon);
+      }
+    }
+
+    packExample(exampleName, exampleBuildRoot);
+  } else {
+    console.log('🔨 Building default workspace extension → dist/...');
+  }
+
+  const common = {
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    target: ['chrome120'],
+    sourcemap: prod ? false : 'linked',
+    minify: prod,
+    logLevel: 'info',
+    plugins: [stubNodeOnlyImports],
+    banner: {
+      js: 'globalThis.__zod_globalConfig = Object.assign(globalThis.__zod_globalConfig || {}, { jitless: true });',
+    },
+    define: {
+      'import.meta.vitest': 'undefined',
+    },
+  };
+
+  const includeStudio = !exampleName || args.includes('--with-studio');
+
+  const entries = [
+    { in: 'src/background.ts', out: join(outDir, 'background.js') },
+    { in: 'src/popup.ts', out: join(outDir, 'popup.js') },
+    { in: 'src/sidepanel.ts', out: join(outDir, 'sidepanel.js') },
+    { in: 'src/options.ts', out: join(outDir, 'options.js') },
+    { in: 'src/offscreen.ts', out: join(outDir, 'offscreen.js') },
+    { in: 'src/artifacts-browser.ts', out: join(outDir, 'artifacts-browser.js') },
+    { in: 'src/sandbox.ts', out: join(outDir, 'sandbox.js') },
+  ];
+
+  if (includeStudio) {
+    entries.push({ in: 'src/studio.ts', out: join(outDir, 'studio.js') });
+  }
+
   generateExamplesCatalog();
   mkdirSync(outDir, { recursive: true });
   // Copy static assets that aren't TS sources.
@@ -426,7 +379,6 @@ async function run() {
   if (includeStudio) {
     cpSync('src/studio.html', join(outDir, 'studio.html'));
   } else {
-    // Ensure no stale studio files exist in standalone example dist
     rmSync(join(outDir, 'studio.html'), { force: true });
     rmSync(join(outDir, 'studio.js'), { force: true });
     rmSync(join(outDir, 'studio.js.map'), { force: true });
@@ -450,25 +402,21 @@ async function run() {
   }
   console.log('build complete');
 
-  // If running build directly (not from pack.js and not in watch mode),
-  // sync/bump the version and package the versioned zip file.
-  if (!watch && !process.env.PIB_PACK_RUNNING) {
-    syncVersionOnPack(exampleName || null);
-    if (exampleName) {
-      try {
-        const { execSync } = await import('node:child_process');
-        execSync(`node scripts/pack.js ${exampleName}`, {
-          stdio: 'inherit',
-          env: { ...process.env, PIB_SKIP_BUILD: '1' },
-        });
-      } catch (packErr) {
-        console.warn(`Warning: Could not package zip for ${exampleName}:`, packErr.message);
-      }
-    }
+  if (exampleBuildRoot) {
+    console.log(`📂 Standalone unpacked extension ready at: ${resolve(exampleBuildRoot)}`);
+  }
+
+  if (!watch && !process.env.PIB_PACK_RUNNING && !noBump && !exampleName) {
+    syncVersionOnPack(null);
   }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMainModule =
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  runCli().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

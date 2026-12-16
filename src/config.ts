@@ -63,6 +63,7 @@ export interface UIConfig {
   showSidePanelStatusBar: boolean;
   showActivityDrawer: boolean;
   showRecentRuns: boolean;
+  autoRunOnSidePanelOpen: boolean;
 
   // Options — Settings
   showOnboardingBanner: boolean;
@@ -119,6 +120,7 @@ export const DEFAULT_UI_CONFIG: UIConfig = {
   showSidePanelStatusBar: true,
   showActivityDrawer: true,
   showRecentRuns: true,
+  autoRunOnSidePanelOpen: false,
 
   // Options — Settings
   showOnboardingBanner: true,
@@ -177,6 +179,7 @@ export interface ExtensionConfig {
     blocked?: string[];
   };
   ui?: Partial<UIConfig>;
+  themeConfig?: Record<string, unknown>;
   agentSettings?: AgentSettingsConfig | null;
   features?: {
     showAgentUI?: boolean;
@@ -214,12 +217,15 @@ export interface Config {
   disabledProviderTools: string[];
   /** Fine-grained UI visibility settings. */
   ui: UIConfig;
+  /** Optional custom theme tokens from config.json. */
+  themeConfig?: Record<string, unknown>;
   /** Optional custom agent setting definitions from config.json. */
   agentSettings?: AgentSettingsConfig | null;
 }
 
-export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSettings' | 'permissions' | 'prompt' | 'pack_hash' | 'showAgentUI' | 'showAuditUI'>> & {
+export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSettings' | 'permissions' | 'prompt' | 'pack_hash' | 'showAgentUI' | 'showAuditUI' | 'themeConfig'>> & {
   agentSettings: AgentSettingsConfig | null;
+  themeConfig?: Record<string, unknown>;
   permissions?: {
     allowed?: string[];
     blocked?: string[];
@@ -704,8 +710,64 @@ export async function getConfig(): Promise<Config> {
     onboarded: Boolean(stored.onboarded),
     disabledProviderTools,
     ui,
+    themeConfig: staticCfg.themeConfig,
     agentSettings: staticCfg.agentSettings ?? null,
   };
+}
+
+/**
+ * Resolves the packaged prompt file path from static config (`config.prompt`),
+ * falling back to `'prompt.md'` and rejecting path traversal or absolute URLs.
+ */
+export function resolvePromptPath(cfg?: ExtensionConfig | null): string {
+  const raw = typeof cfg?.prompt === 'string' ? cfg.prompt.trim() : '';
+  if (!raw) return 'prompt.md';
+  const cleaned = raw.replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('..') || /^[a-z]+:/i.test(cleaned)) {
+    return 'prompt.md';
+  }
+  return cleaned;
+}
+
+export const LEGACY_AGENT_SETTINGS_KEY = 'agentSettingsValues';
+
+/**
+ * Resolves the chrome.storage.local key for agent settings using `agentSettings.storageKey`
+ * when declared, falling back to the legacy `'agentSettingsValues'` key.
+ */
+export function getAgentSettingsStorageKey(agentSettings?: AgentSettingsConfig | null): string {
+  const raw = typeof agentSettings?.storageKey === 'string' ? agentSettings.storageKey.trim() : '';
+  if (!raw || raw.startsWith('__pib_')) {
+    return LEGACY_AGENT_SETTINGS_KEY;
+  }
+  return raw;
+}
+
+export async function readAgentSettingsValues(
+  agentSettings?: AgentSettingsConfig | null,
+): Promise<Record<string, unknown>> {
+  const primaryKey = getAgentSettingsStorageKey(agentSettings);
+  const keys = primaryKey === LEGACY_AGENT_SETTINGS_KEY
+    ? [primaryKey]
+    : [primaryKey, LEGACY_AGENT_SETTINGS_KEY];
+  const stored = await chrome.storage.local.get(keys);
+  const primaryVal = stored[primaryKey];
+  if (primaryVal && typeof primaryVal === 'object' && !Array.isArray(primaryVal)) {
+    return { ...(primaryVal as Record<string, unknown>) };
+  }
+  const legacyVal = stored[LEGACY_AGENT_SETTINGS_KEY];
+  if (legacyVal && typeof legacyVal === 'object' && !Array.isArray(legacyVal)) {
+    return { ...(legacyVal as Record<string, unknown>) };
+  }
+  return {};
+}
+
+export async function writeAgentSettingsValues(
+  agentSettings: AgentSettingsConfig | null | undefined,
+  values: Record<string, unknown>,
+): Promise<void> {
+  const primaryKey = getAgentSettingsStorageKey(agentSettings);
+  await chrome.storage.local.set({ [primaryKey]: values });
 }
 
 export async function setConfig(patch: Partial<Config>): Promise<void> {

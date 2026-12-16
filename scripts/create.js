@@ -200,7 +200,7 @@ function createExampleManifest(analysis) {
   delete manifest.prompt_in_a_box;
 
   // Merge permissions uniquely
-  const corePerms = new Set(['storage', 'alarms', 'offscreen']);
+  const corePerms = new Set(['storage', 'alarms', 'offscreen', 'sidePanel']);
   for (const p of analysis.permissions || []) {
     corePerms.add(p);
   }

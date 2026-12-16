@@ -17,10 +17,10 @@
  *      true, an agent run is triggered.
  */
 
-import { ALL_SOURCES, type EventSource } from './registry';
+import { ALL_SOURCES, IMMEDIATE_SOURCES, type EventSource } from './registry';
 import { enqueueEvent } from './queue';
 import { isSelfOriginatedEvent } from './mutation-guard';
-import { getStaticConfig } from '../config';
+import { getStaticConfig, resolvePromptPath } from '../config';
 import {
   isInStartupCooldown,
   readCachedOptionalPermissions,
@@ -33,10 +33,23 @@ export type FastPathEventHandler = (event: {
   payload: unknown;
 }) => Promise<{ handled: boolean; scriptName?: string; result?: unknown }>;
 
+export interface PromptEventSubscription {
+  sources: Set<string>;
+  subscribeAll: boolean;
+}
+
+const IMMEDIATE_SOURCE_IDS = new Set<string>(IMMEDIATE_SOURCES.map((s) => s.id));
+const SAVED_SCRIPTS_KEY = '__pib_saved_scripts';
+
 const grantedPerms = new Set<string>();
 const blockedPerms = new Set<string>();
 let allowedPermsList: Set<string> | null = null;
 let promptTriggerSources = new Set<string>();
+let promptSubscription: PromptEventSubscription = {
+  sources: new Set(IMMEDIATE_SOURCE_IDS),
+  subscribeAll: false,
+};
+let savedScriptEvents = new Set<string>();
 let initReady: Promise<unknown> | null = null;
 let initCompleted = false;
 let lastTriggerCallback: (() => Promise<void>) | null = null;
@@ -103,6 +116,54 @@ export function detectPromptTriggerSources(promptText: string): Set<string> {
   return triggers;
 }
 
+/**
+ * Inspects prompt.md text to determine which Chrome event sources should be
+ * enqueued at all, preventing noisy unsubscribed browser events (e.g. tab/window
+ * focus churn) from flooding unrelated prompts.
+ */
+export function detectPromptSubscribedEvents(promptText: string): PromptEventSubscription {
+  const sources = new Set<string>(IMMEDIATE_SOURCE_IDS);
+  if (!promptText) {
+    return { sources, subscribeAll: false };
+  }
+
+  // Strip declarative ```ui ... ``` JSON blocks before scanning
+  const body = promptText.replace(/```ui[\s\S]*?```/gi, '');
+
+  for (const trigger of detectPromptTriggerSources(body)) {
+    sources.add(trigger);
+  }
+
+  for (const src of ALL_SOURCES) {
+    const escaped = src.id.replace('.', '\\.');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(body)) {
+      sources.add(src.id);
+    }
+  }
+
+  // Explicit catch-all opt-in (only if prompt asks for all/any Chrome events)
+  const subscribeAll = /\b(?:all|any)\s+(?:chrome|browser)\s+events?\b/i.test(body);
+
+  return { sources, subscribeAll };
+}
+
+/**
+ * Determines whether a Chrome event should be enqueued for the current prompt
+ * and saved fast-path scripts.
+ */
+export function shouldEnqueueEvent(
+  source: string,
+  triggersRun: boolean,
+  subscription: PromptEventSubscription,
+  scriptEvents?: Set<string>,
+): boolean {
+  if (triggersRun || IMMEDIATE_SOURCE_IDS.has(source)) return true;
+  if (subscription.subscribeAll) return true;
+  if (subscription.sources.has(source)) return true;
+  if (scriptEvents && (scriptEvents.has('*') || scriptEvents.has(source))) return true;
+  return false;
+}
+
 function shouldWakeForPromptEvent(source: string, payload: unknown): boolean {
   if (!promptTriggerSources.has(source)) return false;
 
@@ -122,6 +183,24 @@ function shouldWakeForPromptEvent(source: string, payload: unknown): boolean {
   return true;
 }
 
+async function refreshSavedScriptEvents(): Promise<void> {
+  const next = new Set<string>();
+  try {
+    const stored = await chrome.storage.local.get(SAVED_SCRIPTS_KEY);
+    const scripts = (stored[SAVED_SCRIPTS_KEY] || {}) as Record<string, { onEvents?: string[] }>;
+    for (const entry of Object.values(scripts)) {
+      if (Array.isArray(entry?.onEvents)) {
+        for (const ev of entry.onEvents) {
+          if (typeof ev === 'string' && ev.trim()) next.add(ev.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  savedScriptEvents = next;
+}
+
 async function refreshPromptTriggers(): Promise<void> {
   try {
     let promptText = '';
@@ -136,7 +215,9 @@ async function refreshPromptTriggers(): Promise<void> {
     }
 
     if (!promptText) {
-      const url = chrome.runtime.getURL('prompt.md');
+      const staticCfg = await getStaticConfig().catch(() => null);
+      const promptPath = resolvePromptPath(staticCfg);
+      const url = chrome.runtime.getURL(promptPath);
       const res = await fetch(url);
       if (res.ok) {
         promptText = await res.text();
@@ -144,6 +225,8 @@ async function refreshPromptTriggers(): Promise<void> {
     }
 
     promptTriggerSources = detectPromptTriggerSources(promptText);
+    promptSubscription = detectPromptSubscribedEvents(promptText);
+    await refreshSavedScriptEvents();
   } catch {
     // ignore
   }
@@ -217,7 +300,7 @@ try {
     syncListeners(false);
   });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
-    if (areaName === 'local' && changes.studioLiveOverride) {
+    if (areaName === 'local' && (changes.studioLiveOverride || changes[SAVED_SCRIPTS_KEY])) {
       initReady = refreshPromptTriggers();
     }
   });
@@ -268,15 +351,20 @@ function syncListeners(optimisticTickZero = false): void {
             if (!isPermPermitted(src.permission)) return;
             if (isSelfOriginatedEvent(source, payload)) return;
 
+            // 2. Skip noisy unsubscribed browser events so they do not flood unrelated prompts (#23)
+            if (!shouldEnqueueEvent(source, triggersRun, promptSubscription, savedScriptEvents)) {
+              return;
+            }
+
             let wakeNow = triggersRun || shouldWakeForPromptEvent(source, payload);
 
-            // 2. Suppress individual wakes during browser session-restore startup storms
+            // 3. Suppress individual wakes during browser session-restore startup storms
             if (wakeNow && !triggersRun && (await isInStartupCooldown())) {
               wakeNow = false;
             }
 
-            // 3. Zero-token deterministic fast-path via saved `code_mode` event routines (`onEvents`)
-            if (wakeNow && lastFastPathCallback) {
+            // 4. Zero-token deterministic fast-path via saved `code_mode` event routines (`onEvents`)
+            if ((wakeNow || savedScriptEvents.has(source) || savedScriptEvents.has('*')) && lastFastPathCallback) {
               try {
                 const fast = await lastFastPathCallback({ at: eventAt, source, payload });
                 if (fast.handled) {

@@ -37,10 +37,7 @@
     "default_path": "dist/sidepanel.html"
   },
   "optional_permissions": [
-    "fontSettings",
-    "proxy",
     "tts",
-    "declarativeNetRequest",
     "bookmarks",
     "contextMenus",
     "downloads",
@@ -49,7 +46,6 @@
     "webNavigation",
     "cookies",
     "browsingData",
-    "contentSettings",
     "system.cpu",
     "system.memory",
     "system.storage",
@@ -58,13 +54,9 @@
     "readingList",
     "pageCapture",
     "management",
-    "privacy",
     "power",
     "search",
-    "webRequest",
-    "userScripts",
     "clipboardWrite",
-    "nativeMessaging",
     "tabGroups",
     "scripting",
     "activeTab",
@@ -77,22 +69,6 @@
     "https://api.openai.com/*"
   ],
   "optional_host_permissions": [],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "config.json",
-        "prompt.md",
-        "icon.png",
-        "icon-16.png",
-        "icon-32.png",
-        "icon-48.png",
-        "icon-128.png"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    }
-  ],
   "sandbox": {
     "pages": [
       "dist/sandbox.html"

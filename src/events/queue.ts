@@ -2,24 +2,13 @@
  * Event queue, persisted to OPFS.
  *
  * Events captured by the dispatcher (src/events/dispatcher.ts) land
- * here as JSONL. The background loop drains the queue at the start of
- * each run and passes the events to the agent as part of the user
- * message: "Events since last run: […]". The prompt is expected to
- * decide what (if anything) to do about them.
- *
- * Why OPFS and not chrome.storage? Events can be bursty (every tab
- * navigation, every bookmark add). OPFS gives us append-via-file +
- * drain-and-truncate semantics without the 10MB total-quota pressure
- * that chrome.storage.local sits under.
- *
- * JSONL rather than a single JSON array: appending to JSONL is just a
- * write-with-truncate-flag. Keeping an in-memory array and rewriting
- * the whole file on every event would turn high-frequency event
- * sources (webNavigation.onCompleted fires on every page load) into
- * a non-trivial disk-IO storm.
+ * here as JSONL. The background loop drains a bounded batch at the
+ * start of eligible runs and preserves any remaining events in OPFS
+ * for subsequent runs rather than silently discarding events beyond 50.
  */
 
 export const EVENT_QUEUE_PATH = 'events/queue.jsonl';
+export const MAX_EVENTS_PER_BATCH = 50;
 const MAX_QUEUE_BYTES = 1024 * 1024; // 1 MB cap; oldest lines get dropped beyond this.
 
 export interface QueuedEvent {
@@ -27,6 +16,47 @@ export interface QueuedEvent {
   source: string;
   triggersRun: boolean;
   payload: unknown;
+}
+
+export interface DrainBatchResult {
+  events: QueuedEvent[];
+  remainingCount: number;
+}
+
+/**
+ * Pure helper: extracts up to `maxCount` valid events from JSONL text and
+ * returns the remaining JSONL lines intact for future runs.
+ */
+export function takeEventBatchFromJsonl(
+  text: string,
+  maxCount = MAX_EVENTS_PER_BATCH,
+): { events: QueuedEvent[]; remainingText: string; remainingCount: number } {
+  if (!text) {
+    return { events: [], remainingText: '', remainingCount: 0 };
+  }
+  const limit = Math.max(0, Math.floor(maxCount));
+  const rawLines = text.split('\n').filter((line) => line.length > 0);
+  const events: QueuedEvent[] = [];
+  const remainingLines: string[] = [];
+
+  for (const line of rawLines) {
+    if (events.length < limit) {
+      try {
+        events.push(JSON.parse(line) as QueuedEvent);
+      } catch {
+        // Skip malformed lines rather than fail the whole drain.
+      }
+    } else {
+      remainingLines.push(line);
+    }
+  }
+
+  const remainingText = remainingLines.length > 0 ? remainingLines.join('\n') + '\n' : '';
+  return {
+    events,
+    remainingText,
+    remainingCount: remainingLines.length,
+  };
 }
 
 async function getQueueFile(): Promise<FileSystemFileHandle> {
@@ -63,26 +93,33 @@ export async function enqueueEvent(event: QueuedEvent): Promise<void> {
   });
 }
 
-export async function drainEvents(): Promise<QueuedEvent[]> {
+/**
+ * Drains up to `maxCount` events from the front of the queue and persists
+ * any remaining events back to OPFS so nothing is silently discarded.
+ */
+export async function drainEventsBatch(
+  maxCount = MAX_EVENTS_PER_BATCH,
+): Promise<DrainBatchResult> {
   return withQueueLock(async () => {
     const fh = await getQueueFile();
     const file = await fh.getFile();
     const text = await file.text();
-    if (!text) return [];
+    if (!text) return { events: [], remainingCount: 0 };
+
+    const { events, remainingText, remainingCount } = takeEventBatchFromJsonl(text, maxCount);
     const w = await fh.createWritable();
-    await w.write('');
+    await w.write(remainingText);
     await w.close();
-    const events: QueuedEvent[] = [];
-    for (const line of text.split('\n')) {
-      if (!line) continue;
-      try {
-        events.push(JSON.parse(line) as QueuedEvent);
-      } catch {
-        // Skip malformed lines rather than fail the whole drain.
-      }
-    }
-    return events;
+    return { events, remainingCount };
   });
+}
+
+/**
+ * Drains all queued events (or up to `maxCount` if specified).
+ */
+export async function drainEvents(maxCount?: number): Promise<QueuedEvent[]> {
+  const res = await drainEventsBatch(maxCount ?? Number.MAX_SAFE_INTEGER);
+  return res.events;
 }
 
 export async function peekEventCount(): Promise<number> {

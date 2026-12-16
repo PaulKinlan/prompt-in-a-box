@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Activates an example by copying its prompt.md and manifest.json (if present)
- * to the repository root. This makes it extremely easy to run and test any
- * example in Chrome using the unpacked developer mode.
+ * Activates an example by copying its prompt.md and merging its manifest.json
+ * (if present) onto the baseline MV3 template at the repository root.
+ *
+ * Backs up the previous root files to `.pib-backup/` before overwriting.
  *
  * Usage:
  *   npm run use <example-name>
@@ -11,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mergeExampleManifest } from './lib/manifest-merge.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,19 +20,29 @@ const repoRoot = path.resolve(__dirname, '..');
 
 const examplesDir = path.join(repoRoot, 'examples');
 const templatesDir = path.join(repoRoot, 'scripts', 'templates');
+const backupDir = path.join(repoRoot, '.pib-backup');
 
-// Find all examples (subdirectories under examples/ that are not README.md or hidden)
 const getExamples = () => {
   try {
     return fs.readdirSync(examplesDir, { withFileTypes: true })
-      .filter(dirent => dirent.isDirectory() && !dirent.name.startsWith('.'))
-      .map(dirent => dirent.name)
+      .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
+      .map((dirent) => dirent.name)
       .sort();
   } catch (err) {
     console.error('Error reading examples directory:', err.message);
     return [];
   }
 };
+
+function backupRootFiles() {
+  fs.mkdirSync(backupDir, { recursive: true });
+  for (const filename of ['prompt.md', 'manifest.json', 'config.json']) {
+    const src = path.join(repoRoot, filename);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(backupDir, filename));
+    }
+  }
+}
 
 const examples = getExamples();
 const target = process.argv[2];
@@ -43,12 +55,14 @@ if (!target) {
     console.log(`  - ${ex}`);
   }
   console.log('\nSpecial options:');
-  console.log('  - default / reset : Restore the default/baseline templates\n');
+  console.log('  - default / reset : Restore the default Studio Hub workspace\n');
   process.exit(0);
 }
 
 if (target === 'default' || target === 'reset') {
-  const defaultPrompt = path.join(templatesDir, 'prompt.md');
+  const studioPrompt = path.join(templatesDir, 'studio-prompt.md');
+  const fallbackPrompt = path.join(templatesDir, 'prompt.md');
+  const defaultPrompt = fs.existsSync(studioPrompt) ? studioPrompt : fallbackPrompt;
   const defaultManifest = path.join(templatesDir, 'manifest.json');
 
   if (!fs.existsSync(defaultPrompt) || !fs.existsSync(defaultManifest)) {
@@ -56,15 +70,20 @@ if (target === 'default' || target === 'reset') {
     process.exit(1);
   }
 
+  backupRootFiles();
+
   fs.copyFileSync(defaultPrompt, path.join(repoRoot, 'prompt.md'));
   fs.copyFileSync(defaultManifest, path.join(repoRoot, 'manifest.json'));
 
-  const defaultConfig = path.join(templatesDir, 'config.json');
+  const studioConfig = path.join(templatesDir, 'studio-config.json');
+  const fallbackConfig = path.join(templatesDir, 'config.json');
+  const defaultConfig = fs.existsSync(studioConfig) ? studioConfig : fallbackConfig;
   if (fs.existsSync(defaultConfig)) {
     fs.copyFileSync(defaultConfig, path.join(repoRoot, 'config.json'));
   }
 
-  console.log('\n✨ Reset workspace to baseline prompt.md, manifest.json, and config.json!');
+  console.log('\n✨ Restored default Studio Hub prompt.md, manifest.json, and config.json!');
+  console.log('   (Previous root files backed up to .pib-backup/)');
   process.exit(0);
 }
 
@@ -79,42 +98,40 @@ if (!examples.includes(target)) {
 
 const exampleDir = path.join(examplesDir, target);
 const examplePrompt = path.join(exampleDir, 'prompt.md');
-const exampleManifest = path.join(exampleDir, 'manifest.json');
+const exampleManifestPath = path.join(exampleDir, 'manifest.json');
+const defaultManifestPath = path.join(templatesDir, 'manifest.json');
 
 if (!fs.existsSync(examplePrompt)) {
   console.error(`\n❌ Error: Example "${target}" is missing "prompt.md".`);
   process.exit(1);
 }
 
+backupRootFiles();
+
 // Copy prompt.md
 fs.copyFileSync(examplePrompt, path.join(repoRoot, 'prompt.md'));
 console.log(`📝 Copied examples/${target}/prompt.md -> prompt.md`);
 
-// Copy manifest.json or restore default
-if (fs.existsSync(exampleManifest)) {
-  fs.copyFileSync(exampleManifest, path.join(repoRoot, 'manifest.json'));
-  console.log(`📋 Copied examples/${target}/manifest.json -> manifest.json (custom manifest)`);
-} else {
-  const defaultManifest = path.join(templatesDir, 'manifest.json');
-  if (fs.existsSync(defaultManifest)) {
-    fs.copyFileSync(defaultManifest, path.join(repoRoot, 'manifest.json'));
-    console.log(`📋 No custom manifest found. Restored baseline to manifest.json`);
-  }
+// Merge manifest.json onto baseline template so partial example manifests stay valid MV3 (#25)
+if (fs.existsSync(defaultManifestPath)) {
+  const templateManifest = JSON.parse(fs.readFileSync(defaultManifestPath, 'utf8'));
+  const exampleManifest = fs.existsSync(exampleManifestPath)
+    ? JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
+    : null;
+  const merged = mergeExampleManifest(templateManifest, exampleManifest, target);
+  fs.writeFileSync(
+    path.join(repoRoot, 'manifest.json'),
+    JSON.stringify(merged, null, 2) + '\n',
+    'utf8',
+  );
+  console.log(
+    exampleManifest
+      ? `📋 Merged examples/${target}/manifest.json onto baseline -> manifest.json`
+      : `📋 Generated merged baseline manifest for "${target}" -> manifest.json`,
+  );
 }
 
-// Ensure action.default_title matches the extension name
-const destManifestPath = path.join(repoRoot, 'manifest.json');
-if (fs.existsSync(destManifestPath)) {
-  try {
-    const m = JSON.parse(fs.readFileSync(destManifestPath, 'utf8'));
-    if (m.name && m.action) {
-      m.action.default_title = m.name;
-      fs.writeFileSync(destManifestPath, JSON.stringify(m, null, 2) + '\n', 'utf8');
-    }
-  } catch {}
-}
-
-// Copy config.json or restore default
+// Copy config.json or restore default template
 const exampleConfig = path.join(exampleDir, 'config.json');
 if (fs.existsSync(exampleConfig)) {
   fs.copyFileSync(exampleConfig, path.join(repoRoot, 'config.json'));
@@ -127,7 +144,7 @@ if (fs.existsSync(exampleConfig)) {
   }
 }
 
-console.log(`\n✨ Activated example "${target}"!`);
+console.log(`\n✨ Activated example "${target}"! (Previous root files backed up to .pib-backup/)`);
 console.log('👉 Next steps:');
 console.log('   1. Run `npm run build` to update the extension logic.');
 console.log('   2. Reload the extension in chrome://extensions to apply changes.\n');

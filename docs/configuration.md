@@ -1,225 +1,318 @@
-# Configuration
+# Configuration & Manifest Reference (`config.json` / `manifest.json`)
 
-An extension built with Prompt in a Box is configured in three places:
+Prompt in a Box separates **runtime behavior** ([`prompt.md`](../prompt.md)), **capabilities** ([`manifest.json`](../manifest.json)), and **static policy / UI governance** ([`config.json`](../config.json)). Extensions can declare static policies in `config.json` (or per-example `examples/<slug>/config.json`) to enforce locked enterprise, deployment, or evaluation configurations.
 
-| Where | Who sets it | What it controls |
-| --- | --- | --- |
-| `manifest.json` | The extension author | What Chrome allows: permissions, host access, CSP. |
-| `config.json` | The extension author | Product defaults, policy locks, UI visibility and user-facing agent settings. |
-| Options page, popup, side panel | The end user | Provider, API key, model, schedule, provider tools, optional permissions, agent setting values. |
+## Configuration Precedence
 
-- [How settings are resolved](#how-settings-are-resolved)
-- [config.json reference](#configjson-reference)
-- [Locking down an extension](#locking-down-an-extension)
-- [manifest.json](#manifestjson)
-- [Fields that exist but are not read](#fields-that-exist-but-are-not-read)
+At runtime (`src/config.ts`), configuration values resolve in this order:
 
-## How settings are resolved
+1. **Studio Live Override** (`chrome.storage.local.studioLiveOverride`, when enabled in Studio) — overlays `prompt` and `config` for live workspace testing.
+2. **User Preferences** (`chrome.storage.local`) — provider choice, model, alarm minutes, per-provider API keys, and disabled provider tools set via Options / Popup (unless locked by policy).
+3. **Static Extension Config** ([`config.json`](../config.json)) — bundled defaults, policy locks, UI visibility flags, `themeConfig`, and `agentSettings`.
+4. **Legacy Manifest Fallback** (`manifest.prompt_in_a_box`) — checked only if `config.json` is absent or fails to load (stripped during modern `build` / `pack` runs).
+5. **Hardcoded Fallbacks** (`DEFAULT_STATIC_CONFIG` / `FALLBACKS` in `src/config.ts`).
 
-`getConfig()` in `src/config.ts` computes the effective configuration on every use:
+> [!NOTE]
+> API keys are stored *per provider* (`anthropic`, `google`, `openai`) in `chrome.storage.local` so switching providers never erases other keys. Only the currently selected provider's key is used at run time.
 
-1. **A lock in `config.json` wins.** If `lockProvider`, `lockModel`, `lockSchedule` or `lockProviderTools` is true, the configured default is used and the user's stored choice is ignored.
-2. **Otherwise the user's stored value** in `chrome.storage.local`.
-3. **Otherwise the default in `config.json`.**
-4. **Otherwise a legacy `prompt_in_a_box` block in `manifest.json`** (`default_provider`, `default_model`, `alarm_minutes`). The build strips this block from examples, so treat it as deprecated.
-5. **Otherwise hardcoded fallbacks:** Google, `gemini-3.8-flash`, 30 minutes.
+---
 
-Additional rules:
-
-- If the chosen provider is not in `providers.allowed`, the first allowed provider is used.
-- If `models.allowCustomModelInput` is false and the stored model is not in the allowed list for the provider, the first allowed model is used.
-- `config.json` is merged over built-in defaults section by section, so you only need to include the keys you change.
-- `config.json` is cached in memory per page and per service worker lifetime. Reload the extension after editing it.
-- When a Studio live override is active, its config is merged over `config.json`.
-
-## config.json reference
-
-A minimal file:
+## Complete `config.json` Schema
 
 ```json
 {
-  "providers": { "default": "anthropic" },
-  "models": { "default": "claude-sonnet-5-5" },
-  "schedule": { "defaultAlarmMinutes": 60 }
+  "version": "1.0.0",
+  "prompt": "prompt.md",
+  "pack_hash": "...",
+  "showAgentUI": true,
+  "providers": {
+    "allowed": ["google", "anthropic", "openai"],
+    "default": "google",
+    "lockProvider": false
+  },
+  "models": {
+    "default": "gemini-3.8-flash",
+    "lockModel": false,
+    "allowCustomModelInput": true,
+    "allowed": {
+      "google": ["gemini-3.8-flash", "gemini-4-argon"],
+      "anthropic": ["claude-sonnet-5-5", "claude-haiku-5-5"],
+      "openai": ["gpt-6.1-sol", "gpt-5.6-sol"]
+    }
+  },
+  "schedule": {
+    "defaultAlarmMinutes": 30,
+    "lockSchedule": false
+  },
+  "providerTools": {
+    "disabledByDefault": [],
+    "lockProviderTools": false
+  },
+  "permissions": {
+    "allowed": ["tabs", "storage", "alarms"],
+    "blocked": []
+  },
+  "themeConfig": {
+    "accentColor": "#2563eb",
+    "borderRadiusPx": 10
+  },
+  "agentSettings": {
+    "storageKey": "my_extension_settings",
+    "title": "Extension Preferences",
+    "fields": [
+      {
+        "id": "enableFeatureX",
+        "label": "Enable Feature X",
+        "hint": "Turns on auxiliary scanning.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "id": "scanMode",
+        "label": "Scan Mode",
+        "hint": "Choose between quick and deep scanning.",
+        "type": "select",
+        "default": "quick",
+        "options": [
+          { "label": "Quick Scan", "value": "quick" },
+          { "label": "Deep Scan", "value": "deep" }
+        ]
+      }
+    ]
+  },
+  "ui": {
+    "showAgentUI": true,
+    "showCosts": true,
+    "showTokenUsage": true,
+    "showToolCallDetails": true,
+    "showHistory": true,
+    "showVersionBadge": true,
+    "showPolicyBadge": true,
+    "showStudio": false,
+    "showPopupHeader": true,
+    "showViewSwitcher": true,
+    "showStatusCard": true,
+    "showKeyStatusBadge": true,
+    "showScheduleSummary": true,
+    "showRecentArtifacts": true,
+    "showPopupFooter": true,
+    "allowSettingsAccess": true,
+    "allowSidePanel": true,
+    "showSidePanelHeader": true,
+    "showSidePanelStatusBar": true,
+    "showActivityDrawer": true,
+    "showRecentRuns": true,
+    "autoRunOnSidePanelOpen": false,
+    "showOnboardingBanner": true,
+    "showProviderSelector": true,
+    "showApiKeyInput": true,
+    "showModelSelector": true,
+    "showProviderTools": true,
+    "showPermissionsManager": true,
+    "showSchedule": true,
+    "allowTestConnection": true,
+    "allowManualRun": true,
+    "showAuditLog": true,
+    "showAuditStats": true,
+    "showAuditFilters": true,
+    "allowExportAudit": true,
+    "allowClearAudit": true,
+    "allowArtifacts": true,
+    "showArtifactStats": true,
+    "showArtifactFilters": true,
+    "allowCopyArtifact": true,
+    "allowDownloadArtifact": true,
+    "allowDeleteArtifacts": true
+  },
+  "features": {
+    "showAgentUI": true,
+    "showProviderSelector": true,
+    "showModelSelector": true,
+    "showProviderTools": true,
+    "showPermissionsManager": true,
+    "showSchedule": true,
+    "showAuditLog": true,
+    "allowExportAudit": true,
+    "allowClearAudit": true,
+    "allowSidePanel": true,
+    "allowArtifacts": true,
+    "allowManualRun": true
+  }
 }
 ```
 
-### Top level
+---
+
+## Configuration Reference
+
+### 1. Top-Level Options
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `version` | string | manifest version | Written by the build. Do not edit by hand. |
-| `pack_hash` | string | `""` | SHA-256 of the extension contents, written by the build and used to decide whether to bump the version. |
-| `prompt` | string | `"prompt.md"` | Present for completeness. The runtime always loads `prompt.md`. See [below](#fields-that-exist-but-are-not-read). |
-| `showAgentUI` | boolean | `true` | Shorthand for `ui.showAgentUI`. `showAuditUI` is accepted as an alias. |
+| `version` | `string` | `"1.0.0"` (root repo: `"0.7.28"`) | Extension package version. Auto-bumped on build/pack when content hash changes. |
+| `prompt` | `string` | `"prompt.md"` | Relative path to the markdown file defining the agent's prompt and logic. Path traversal (`..`) and URLs are rejected by `resolvePromptPath()`. |
+| `pack_hash` | `string` | `""` | SHA-256 fingerprint of extension contents used for change detection (`scripts/version.js`). |
+| `showAgentUI` | `boolean` | `true` | When `false`, hides the **Agent UI** tab (`#dynamicPopup` and the `Dashboard \| Agent UI` view switcher) from the popup, locking the view to the standard **Dashboard** (`#standardPopup`). Can also be set under `ui` or `features` (alias: `showAuditUI`). |
+| `themeConfig` | `object` | `undefined` | Optional static theme token defaults (`accentColor`, `backgroundGradient`, `cardOpacity`, `blurPx`, `borderRadiusPx`, `textColor`, `customCss`) merged underneath runtime `ui_update` specs. |
 
-### `providers`
-
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `allowed` | string[] | `["anthropic", "google", "openai"]` | Providers the user may choose. |
-| `default` | string | `"google"` | Provider selected on install. |
-| `lockProvider` | boolean | `false` | Force `default` and disable switching. |
-
-### `models`
+### 2. Provider Settings (`providers`)
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `default` | string | `"gemini-3.8-flash"` | Model used until the user picks another. Make sure it belongs to the default provider. |
-| `lockModel` | boolean | `false` | Force `default` and disable the picker. |
-| `allowCustomModelInput` | boolean | `true` | When false, the user can only pick from `allowed`. |
-| `allowed` | object | curated lists in `src/config.ts` | Map of provider to model ids shown in the picker. Each provider you specify replaces that provider's built-in list. |
+| `allowed` | `string[]` | `["anthropic", "google", "openai"]` | Whitelist of AI providers available to this extension. |
+| `default` | `string` | `"google"` | Initial provider selected on install. |
+| `lockProvider` | `boolean` | `false` | When `true`, locks the active provider to `default` and disables switching in UI. |
 
-The built-in model lists and the price table used for cost estimates are compiled into the bundle (`src/config.ts`, `src/background.ts`). They go stale as providers release models. Users can type any model id unless you disable custom input, and an unknown model simply shows an estimated cost of zero.
+Supported endpoints (`PROVIDER_ENDPOINTS` in `src/config.ts`):
 
-### `schedule`
+- **Anthropic (Claude)**: `https://api.anthropic.com` (default model `claude-sonnet-5-5`)
+- **Google (Gemini)**: `https://generativelanguage.googleapis.com` (default model `gemini-3.8-flash`)
+- **OpenAI (GPT)**: `https://api.openai.com` (default model `gpt-6.1-sol`)
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `defaultAlarmMinutes` | number | `30` | Minutes between scheduled runs. `0` means never: only manual and event runs happen, and `alarm_set` is refused. |
-| `lockSchedule` | boolean | `false` | Force the default and disable the schedule controls. |
-
-The popup offers Never, 5, 15, 30, 60 and 240 minutes.
-
-### `providerTools`
+### 3. Model Settings (`models`)
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `disabledByDefault` | string[] | `[]` | Provider tool names turned off initially: `web_search`, `web_fetch`, `google_search`, `url_context`, `code_execution`. |
-| `lockProviderTools` | boolean | `false` | Force that list and disable the toggles. |
+| `default` | `string` | `"gemini-3.8-flash"` | Default model identifier used by the agent loop. |
+| `lockModel` | `boolean` | `false` | When `true`, locks the active model and disables model selection in the UI. |
+| `allowCustomModelInput` | `boolean` | `true` | When `false`, restricts users strictly to model choices enumerated in `allowed`. |
+| `allowed` | `object` | Curated provider lists | Maps each provider (`google`, `anthropic`, `openai`) to an array of allowable model ID strings. |
 
-### `permissions`
+Curated default model IDs in `src/config.ts` / [`config.json`](../config.json):
+
+- `anthropic`: `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-haiku-5-5`, `claude-fable-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5`
+- `google`: `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`
+- `openai`: `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.6`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.3-codex`, `o3`, `o4-mini`
+
+### 4. Schedule Settings (`schedule`)
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `allowed` | string[] | unset | If set, only tools and events for these permissions are used, even when Chrome has granted more. Permission-free tools are unaffected. |
-| `blocked` | string[] | `[]` | Tools and events for these permissions are never used. |
+| `defaultAlarmMinutes` | `number` | `30` (root Studio config: `0`) | Default periodic execution interval in minutes. Set to `0` for "Never" (manual run / event-triggered only). |
+| `lockSchedule` | `boolean` | `false` | When `true`, locks the background alarm schedule and prevents user edits. |
 
-This is a runtime filter applied by `src/tools/index.ts` and `src/events/dispatcher.ts`. It does not change what Chrome grants, and it does not hide entries in the options page permission manager.
+### 5. Provider Tools (`providerTools`)
 
-### `agentSettings`
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `disabledByDefault` | `string[]` | `[]` | Names of provider-native tools (`web_search`, `web_fetch`, `google_search`, `code_execution`, `url_context`) turned off by default. |
+| `lockProviderTools` | `boolean` | `false` | When `true`, prevents users from toggling provider tools in settings. |
 
-Declares user-facing preferences that are injected into every run. See [Writing prompts](writing-prompts.md#user-settings).
+### 6. Permissions (`permissions`)
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `allowed` | `string[] \| undefined` | `undefined` | Optional whitelist of Chrome API permissions exposed to the agent (`__always__` tools remain active unless blocked). |
+| `blocked` | `string[]` | `[]` | Blacklist of Chrome API permissions explicitly forbidden from tool generation and event dispatch. |
+
+### 7. User Agent Settings (`agentSettings`)
+
+Declarative schema for runtime agent preferences. Settings render automatically as toggles or dropdowns in both the popup and side panel, and their resolved values are injected into the prompt on every run as `Current user-configured agent settings`:
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `title` | string | Heading above the settings card. |
-| `fields` | array | Each field: `id`, `label`, optional `hint` and `description`, `type` (`"boolean"` or `"select"`), `default`, and `options` (`[{ "label", "value" }]`) for selects. |
-| `storageKey` | string | Not read by the runtime. Values are always stored under `agentSettingsValues`. |
+| `storageKey` | `string` | Key in `chrome.storage.local` where user-selected values are saved (names starting with `__pib_` are rejected and fall back to `agentSettingsValues`). |
+| `title` | `string` | Header text displayed above the preferences card in the UI. |
+| `fields` | `AgentSettingField[]` | Array of `{ id, label, hint?, description?, type: "boolean" \| "select", default, options?: [{ label, value }] }`. |
 
-### `ui`
+### 8. Granular UI Visibility Flags (`ui`)
 
-Visibility flags. All default to `true` except `showStudio`.
+Fine-grained controls to display or hide individual surfaces and capabilities. Note that `ui.showStudio` defaults to `false` in `DEFAULT_UI_CONFIG` (and `scripts/templates/config.json`) for standalone extensions, while the root Studio workspace sets it to `true`.
 
-**Cross-surface**
+#### A. Popup Surface
 
-| Flag | Controls |
-| --- | --- |
-| `showCosts` | Estimated cost in run summaries and stats. |
-| `showTokenUsage` | Token counts. |
-| `showToolCallDetails` | Tool call counts and timings. |
-| `showHistory` | Recent action and run history rows. |
-| `showVersionBadge` | The version badge. |
-| `showPolicyBadge` | The "Policy Managed" badge shown when something is locked. |
-| `showStudio` | Studio buttons and links. Default `false`. Only meaningful when the Studio is bundled. |
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `showAgentUI` | `boolean` | `true` | Shows or hides the **Agent UI** tab (`#dynamicPopup` and view switcher). Alias: `showAuditUI`. |
+| `showPopupHeader` | `boolean` | `true` | Top header bar showing extension icon, name, and action buttons. |
+| `showViewSwitcher` | `boolean` | `true` | Segmented tab switcher (`Dashboard` vs `Agent UI`) when a declarative ` ```ui ` block exists. |
+| `showStatusCard` | `boolean` | `true` | Status card displaying provider chip, API key status, model name, and alarm interval dropdown. |
+| `showKeyStatusBadge` | `boolean` | `true` | "Key Ready" / "Setup Key" status indicator. |
+| `showScheduleSummary` | `boolean` | `true` | Schedule interval dropdown inside the popup status card. |
+| `showRecentArtifacts` | `boolean` | `true` | "Recent artifacts" section inside the popup (latest 5). |
+| `showPopupFooter` | `boolean` | `true` | Footer navigation bar (Studio, Artifacts, Side Panel, Logs, Settings). |
+| `allowSettingsAccess` | `boolean` | `true` | Gear icon and Settings links that open the options page. |
+| `allowSidePanel` | `boolean` | `true` | Side Panel button and links. |
 
-**Popup**
+#### B. Global / Cross-Surface
 
-| Flag | Controls |
-| --- | --- |
-| `showAgentUI` | The Agent UI tab and the Dashboard / Agent UI switcher. |
-| `showPopupHeader` | The header bar. |
-| `showViewSwitcher` | The Dashboard / Agent UI switcher. |
-| `showStatusCard` | The provider, key, model and schedule card. |
-| `showKeyStatusBadge` | The key status indicator. |
-| `showScheduleSummary` | The schedule dropdown. |
-| `showRecentArtifacts` | The recent artifacts list. |
-| `showPopupFooter` | The footer navigation. |
-| `allowSettingsAccess` | Links to the options page. |
-| `allowSidePanel` | The side panel button. |
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `showCosts` | `boolean` | `true` | Estimated USD cost calculations in run completion summaries and stats. |
+| `showTokenUsage` | `boolean` | `true` | Input and output token counts in run summaries. |
+| `showToolCallDetails` | `boolean` | `true` | Tool execution counts and duration timings. |
+| `showHistory` | `boolean` | `true` | Recent action and run history rows. |
+| `showVersionBadge` | `boolean` | `true` | Version badge (`vX.Y.Z`) in headers. |
+| `showPolicyBadge` | `boolean` | `true` | "Policy Managed" indicator badge when `isPolicyLocked()` returns `true` (`lockProvider`, `< 3` allowed providers, `lockModel`, `allowCustomModelInput: false`, `lockSchedule`, or `lockProviderTools`). |
+| `showStudio` | `boolean` | `false` | Visual Extension Studio buttons, footer links, and `studio-test-run` service worker RPC. |
 
-**Side panel**
+#### C. Side Panel Surface
 
-| Flag | Controls |
-| --- | --- |
-| `showSidePanelHeader` | The header. |
-| `showSidePanelStatusBar` | The provider, model and key status bar. |
-| `showActivityDrawer` | The activity drawer. |
-| `showRecentRuns` | Recent runs in the drawer. |
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `showSidePanelHeader` | `boolean` | `true` | Top header bar in the side panel. |
+| `showSidePanelStatusBar` | `boolean` | `true` | Status pill bar in the side panel showing provider, model, and key readiness. |
+| `showActivityDrawer` | `boolean` | `true` | Collapsible activity drawer at the bottom of the side panel. |
+| `showRecentRuns` | `boolean` | `true` | Recent run execution entries inside the activity drawer. |
+| `autoRunOnSidePanelOpen` | `boolean` | `false` | When `true`, automatically fires a `ui-opened` run when opening the side panel; otherwise side panel runs only on explicit user clicks. |
 
-**Options page**
+#### D. Options Page — Settings Tab
 
-| Flag | Controls |
-| --- | --- |
-| `showOnboardingBanner` | The first-run welcome card. |
-| `showProviderSelector` | Provider cards. |
-| `showApiKeyInput` | The API key field. |
-| `showModelSelector` | The model picker. |
-| `showProviderTools` | Provider tool toggles. |
-| `showPermissionsManager` | The optional permission manager. |
-| `showSchedule` | The schedule selector. |
-| `allowTestConnection` | The Test Connection button. |
-| `allowManualRun` | Run buttons in the popup, side panel and options page. |
-| `showAuditLog`, `showAuditStats`, `showAuditFilters` | The audit log, its stats banner and its filters. |
-| `allowExportAudit`, `allowClearAudit` | Export and clear buttons. |
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `showOnboardingBanner` | `boolean` | `true` | Welcome onboarding card for first-time configuration. |
+| `showProviderSelector` | `boolean` | `true` | Provider selection cards (Anthropic, Google, OpenAI). |
+| `showApiKeyInput` | `boolean` | `true` | API key input field. |
+| `showModelSelector` | `boolean` | `true` | Curated model dropdown. |
+| `showProviderTools` | `boolean` | `true` | Provider-native tool toggles. |
+| `showPermissionsManager` | `boolean` | `true` | Grouped Chrome capabilities / permissions manager. |
+| `showSchedule` | `boolean` | `true` | Background schedule frequency selector. |
+| `allowTestConnection` | `boolean` | `true` | "Test Key" verification button (enforced in `message-guard.ts`). |
+| `allowManualRun` | `boolean` | `true` | "Run Now" / `ui-interaction` triggers across popup, side panel, and options (enforced in `message-guard.ts`). |
 
-**Artifacts browser**
+#### E. Options Page — Audit & History Tab
 
-| Flag | Controls |
-| --- | --- |
-| `allowArtifacts` | The artifacts browser and its entry points. |
-| `showArtifactStats`, `showArtifactFilters` | Stats banner and filters. |
-| `allowCopyArtifact`, `allowDownloadArtifact`, `allowDeleteArtifacts` | Per-artifact actions. |
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `showAuditLog` | `boolean` | `true` | Detailed audit log section in the options page. |
+| `showAuditStats` | `boolean` | `true` | Aggregated telemetry banner (total runs, success rate, spend). |
+| `showAuditFilters` | `boolean` | `true` | Search and trigger filter bar for audit entries. |
+| `allowExportAudit` | `boolean` | `true` | "Export JSON" audit download button. |
+| `allowClearAudit` | `boolean` | `true` | "Clear Audit Log" button (enforced in `message-guard.ts`). |
 
-These flags hide interface elements. They are not a security boundary: for example `allowManualRun: false` hides the run buttons, but the service worker still accepts a `run-now` message, and the agent can still call `artifact_create` when `allowArtifacts` is false.
+#### F. Artifacts Browser (`dist/artifacts.html`)
 
-### `features`
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `allowArtifacts` | `boolean` | `true` | Master switch for the artifacts browser and artifact listing/viewing RPCs (enforced in `message-guard.ts`). |
+| `showArtifactStats` | `boolean` | `true` | Summary metrics banner (total artifacts count, disk usage). |
+| `showArtifactFilters` | `boolean` | `true` | Kind, date, and keyword search filters. |
+| `allowCopyArtifact` | `boolean` | `true` | One-click copy artifact contents button. |
+| `allowDownloadArtifact` | `boolean` | `true` | File download button for artifacts. |
+| `allowDeleteArtifacts` | `boolean` | `true` | Delete artifact buttons (enforced in `message-guard.ts`). |
 
-A second place to set a subset of the same flags: `showAgentUI`, `showProviderSelector`, `showModelSelector`, `showProviderTools`, `showPermissionsManager`, `showSchedule`, `showAuditLog`, `allowExportAudit`, `allowClearAudit`, `allowSidePanel`, `allowArtifacts`, `allowManualRun`.
+### 9. Feature Flags (`features`)
 
-For these keys, `false` in either `ui` or `features` wins. Prefer `ui` and leave `features` out.
+Mirrors core capability switches for policy governance (`showAgentUI`, `showAuditUI`, `showProviderSelector`, `showModelSelector`, `showProviderTools`, `showPermissionsManager`, `showSchedule`, `showAuditLog`, `allowExportAudit`, `allowClearAudit`, `allowSidePanel`, `allowArtifacts`, `allowManualRun`). Setting any key to `false` in either `ui` or `features` disables it (`ui` and `features` resolve strictly with deny-wins precedence).
 
-## Locking down an extension
+---
 
-To ship an extension that uses one provider and model, on a fixed schedule, with a minimal interface:
+## Manifest Architecture & Merging (`manifest.json`)
 
-```json
-{
-  "providers": { "allowed": ["anthropic"], "default": "anthropic", "lockProvider": true },
-  "models": { "default": "claude-haiku-5-5", "lockModel": true, "allowCustomModelInput": false },
-  "schedule": { "defaultAlarmMinutes": 60, "lockSchedule": true },
-  "providerTools": { "disabledByDefault": ["code_execution", "web_fetch"], "lockProviderTools": true },
-  "permissions": { "blocked": ["cookies", "browsingData"] },
-  "ui": { "showPermissionsManager": false, "showStudio": false, "allowClearAudit": false }
-}
-```
+The root [`manifest.json`](../manifest.json) (and [`scripts/templates/manifest.json`](../scripts/templates/manifest.json)) defines an MV3 extension with:
 
-Locks are enforced when the configuration is resolved, so a value written directly to storage does not bypass them. The user still supplies their own API key: there is no mechanism for shipping a key.
+- **Service Worker**: `dist/background.js` (`type: "module"`)
+- **Action & Surfaces**: `dist/popup.html`, `dist/sidepanel.html`, `dist/options.html` (`open_in_tab: true`), and `sandbox.pages: ["dist/sandbox.html"]`
+- **Baseline Permissions**: `storage`, `alarms`, `notifications`, `tabs`, `tabGroups`, `scripting`, `activeTab`, `idle`, `offscreen`, `sidePanel`
+- **Optional Permissions (20)**: `tts`, `bookmarks`, `contextMenus`, `downloads`, `history`, `sessions`, `webNavigation`, `cookies`, `browsingData`, `system.cpu`, `system.memory`, `system.storage`, `system.display`, `topSites`, `readingList`, `pageCapture`, `management`, `power`, `search`, `clipboardWrite`
+- **Host Permissions**: `<all_urls>` plus mandatory provider endpoints (`https://api.anthropic.com/*`, `https://generativelanguage.googleapis.com/*`, `https://api.openai.com/*`)
+- **Content Security Policy**: strict no-`eval` `extension_pages` CSP and isolated `sandbox` CSP (detailed in [Security Model](security-model.md))
 
-## manifest.json
+### Example Manifest Merging Rules (`scripts/lib/manifest-merge.js`)
 
-The baseline is `scripts/templates/manifest.json`. The parts that matter:
+When running `npm run build <example>`, `npm run pack <example>`, or `npm run use <example>`:
 
-| Field | Baseline | Why |
-| --- | --- | --- |
-| `permissions` | `storage`, `alarms`, `notifications`, `tabs`, `tabGroups`, `scripting`, `activeTab`, `idle`, `offscreen`, `sidePanel` | Granted at install. `storage`, `alarms`, `offscreen` and `sidePanel` are needed by the runtime itself. |
-| `optional_permissions` | A long list | Each can be granted later from the options page, which unlocks the matching tools and events without a reinstall. |
-| `host_permissions` | `<all_urls>` plus the three provider API origins | `<all_urls>` lets page tools read any site. The provider origins are needed for model calls. |
-| `content_security_policy.extension_pages` | `script-src 'self'`, and `connect-src` limited to the three provider origins | No `eval`, and extension pages and the service worker cannot fetch other origins. |
-| `sandbox.pages` and `content_security_policy.sandbox` | `dist/sandbox.html`, with `'unsafe-eval'` allowed and `connect-src 'none'` | Lets `code_mode` evaluate model-written code with no network. |
-| `web_accessible_resources` | `prompt.md`, `config.json` and icons, matched against `<all_urls>` | So the runtime can fetch them. See the note in [Security](security-and-privacy.md#web-accessible-resources). |
-| `side_panel`, `options_ui`, `action` | Point at pages in `dist/` | |
-
-To add a provider endpoint or any other network destination you must change both `host_permissions` and `connect-src`. To use keyboard commands or the omnibox you must add a `commands` or `omnibox` block by hand, and the example build will not carry it across; see [Limitations](limitations.md#keyboard-commands-and-the-omnibox).
-
-Tightening `host_permissions` is the single most effective way to reduce what a prompt can read. The example build always merges `<all_urls>` back in from the template, so narrowing currently means editing the template or the built manifest.
-
-## Fields that exist but are not read
-
-These appear in `config.json` files and in types, but no runtime code uses them. They are listed here so nobody relies on them.
-
-| Field | Status |
-| --- | --- |
-| `prompt` | The service worker, event dispatcher and UI all fetch `prompt.md` by name. Changing this value has no effect. |
-| `agentSettings.storageKey` | Only the Studio reads it. Runtime values live under `agentSettingsValues`. |
-| `themeConfig` (written by the Studio packager) | Not read from `config.json` by the popup or side panel. Theme settings come from the UI specification itself. |
+1. **Required Runtime Permissions**: `storage`, `alarms`, `offscreen`, and `sidePanel` are always merged into `permissions`.
+2. **Scoped Host Permissions**: If an example explicitly declares `host_permissions` (including `[]`), `<all_urls>` is not forced back in — only the example's hosts plus the three mandatory LLM provider API endpoints are included.
+3. **Manifest Capabilities**: Top-level `commands` and `omnibox` blocks declared by an example are preserved in the merged output.
+4. **Deduplication & Hygiene**: `optional_permissions` never duplicates `permissions`, unused tool-less permissions (`fontSettings`, `proxy`, `declarativeNetRequest`, `contentSettings`, `privacy`, `webRequest`, `userScripts`, `nativeMessaging`) are stripped, legacy `prompt_in_a_box` manifest blocks are removed, and `prompt.md` / `config.json` are stripped from any `web_accessible_resources`.

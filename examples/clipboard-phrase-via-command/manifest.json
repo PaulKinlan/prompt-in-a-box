@@ -1,0 +1,27 @@
+{
+  "name": "Clipboard Phrase via Command",
+  "description": "Keyboard-shortcut-driven phrase library that copies canned phrases to your clipboard.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "offscreen",
+    "sidePanel",
+    "notifications",
+    "clipboardWrite"
+  ],
+  "host_permissions": [],
+  "commands": {
+    "insert-signature": {
+      "description": "Copy email signature to clipboard",
+      "suggested_key": {
+        "default": "Ctrl+Shift+Period"
+      }
+    },
+    "insert-thanks": {
+      "description": "Copy polite thanks to clipboard"
+    },
+    "insert-scheduling": {
+      "description": "Copy scheduling blurb to clipboard"
+    }
+  }
+}

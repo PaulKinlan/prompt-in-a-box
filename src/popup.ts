@@ -2,7 +2,15 @@
  * Popup: quick glance + run trigger + recent artifacts + undo toast banner + agent settings.
  */
 
-import { getConfig, setConfig, activeKey, PROVIDER_LABELS, getStaticConfig } from './config';
+import {
+  getConfig,
+  setConfig,
+  readAgentSettingsValues,
+  writeAgentSettingsValues,
+  activeKey,
+  PROVIDER_LABELS,
+  getStaticConfig,
+} from './config';
 import type { AuditEntry } from './audit';
 import type { ArtifactIndexEntry, ArtifactKind } from './artifacts';
 import { UIRenderer, loadPromptUIBlock, mountDashboardTelemetry, type UISchema } from './ui-renderer';
@@ -170,7 +178,7 @@ async function checkUndoToast(): Promise<void> {
       try {
         await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
         banner.style.display = 'none';
-        showStatus('Sort undone successfully', 'ok');
+        showStatus('Action undone successfully', 'ok');
       } catch (err) {
         showStatus(`Undo failed: ${(err as Error).message}`, 'error');
       }
@@ -211,8 +219,7 @@ async function loadAgentSettings(): Promise<void> {
     $('agentSettingsTitle').textContent = cfg.agentSettings.title;
   }
 
-  const stored = await chrome.storage.local.get('agentSettingsValues');
-  const values = (stored.agentSettingsValues as Record<string, unknown>) || {};
+  const values = await readAgentSettingsValues(cfg.agentSettings);
 
   container.innerHTML = '';
   for (const field of fields) {
@@ -237,7 +244,7 @@ async function loadAgentSettings(): Promise<void> {
       chk.checked = Boolean(val);
       chk.addEventListener('change', async () => {
         values[field.id] = chk.checked;
-        await chrome.storage.local.set({ agentSettingsValues: values });
+        await writeAgentSettingsValues(cfg.agentSettings, values);
       });
 
       label.appendChild(chk);
@@ -274,7 +281,7 @@ async function loadAgentSettings(): Promise<void> {
 
       select.addEventListener('change', async () => {
         values[field.id] = select.value;
-        await chrome.storage.local.set({ agentSettingsValues: values });
+        await writeAgentSettingsValues(cfg.agentSettings, values);
       });
 
       topRow.appendChild(label);

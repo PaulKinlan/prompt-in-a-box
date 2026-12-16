@@ -3,6 +3,8 @@ import { printAgentLogToConsole } from './logger';
 import {
   getConfig,
   getStaticConfig,
+  readAgentSettingsValues,
+  writeAgentSettingsValues,
   activeKey,
   PROVIDER_LABELS,
   type Config,
@@ -105,8 +107,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // 3. Notify the background service worker that sidepanel is open to trigger agent execution
-  void chrome.runtime.sendMessage({ type: 'ui-opened', view: 'sidepanel' });
+  // 3. Only auto-trigger a model run on sidepanel open when explicitly opted in (#20)
+  if (
+    cfg.ui?.autoRunOnSidePanelOpen === true &&
+    cfg.ui?.allowManualRun !== false &&
+    Boolean(activeKey(cfg)?.trim())
+  ) {
+    void chrome.runtime.sendMessage({ type: 'ui-opened', view: 'sidepanel' });
+  }
 
   // 4. Wire header actions
   const runBtn = $('runNowBtn') as HTMLButtonElement;
@@ -163,7 +171,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const artBtn = $('openArtifactsBtn');
   if (artBtn) {
     artBtn.addEventListener('click', () => {
-      chrome.tabs.create({ url: chrome.runtime.getURL('artifacts.html') });
+      chrome.tabs.create({ url: chrome.runtime.getURL('dist/artifacts.html') });
     });
   }
 
@@ -193,7 +201,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
           await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
           banner.style.display = 'none';
-          showStatus('Sort undone successfully', 'ok');
+          showStatus('Action undone successfully', 'ok');
           await renderer.loadAndRender();
         } catch (err) {
           showStatus(`Undo failed: ${(err as Error).message}`, 'error');
@@ -227,8 +235,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       $('agentSettingsTitle').textContent = config.agentSettings.title;
     }
 
-    const stored = await chrome.storage.local.get('agentSettingsValues');
-    const values = (stored.agentSettingsValues as Record<string, unknown>) || {};
+    const values = await readAgentSettingsValues(config.agentSettings);
 
     container.innerHTML = '';
     for (const field of fields) {
@@ -253,7 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         chk.checked = Boolean(val);
         chk.addEventListener('change', async () => {
           values[field.id] = chk.checked;
-          await chrome.storage.local.set({ agentSettingsValues: values });
+          await writeAgentSettingsValues(config.agentSettings, values);
         });
 
         label.appendChild(chk);
@@ -290,7 +297,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         select.addEventListener('change', async () => {
           values[field.id] = select.value;
-          await chrome.storage.local.set({ agentSettingsValues: values });
+          await writeAgentSettingsValues(config.agentSettings, values);
         });
 
         topRow.appendChild(label);
@@ -381,7 +388,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               <div class="drawer-item-meta">${time}</div>
             `;
             row.addEventListener('click', () => {
-              chrome.tabs.create({ url: chrome.runtime.getURL(`artifacts.html?id=${encodeURIComponent(a.artifactId)}`) });
+              chrome.tabs.create({ url: chrome.runtime.getURL(`dist/artifacts.html?id=${encodeURIComponent(a.artifactId)}`) });
             });
             artContainer.appendChild(row);
           }
