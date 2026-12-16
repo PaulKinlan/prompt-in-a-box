@@ -1,16 +1,19 @@
-import { UIRenderer } from './ui-renderer';
-import { printAgentLogToConsole } from './logger';
+import { UIRenderer, mergeConfigThemeIntoSpec, type UIThemeConfig } from './ui-renderer';
 import {
   getConfig,
   getStaticConfig,
-  readAgentSettingsValues,
-  writeAgentSettingsValues,
+  getAgentSettingsStorageKey,
+  LEGACY_AGENT_SETTINGS_KEY,
   activeKey,
   PROVIDER_LABELS,
   type Config,
 } from './config';
 import type { AuditEntry, AuditIndexEntry } from './audit';
 import type { ArtifactIndexEntry } from './artifacts';
+import {
+  renderAgentSettingsCard,
+  bindUndoToastBanner,
+} from './ui-shared';
 
 const INDEX_KEY = '__pib_artifact_index';
 
@@ -30,15 +33,22 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const staticCfg = await getStaticConfig();
   const cfg = await getConfig();
+  let hasConfiguredKey = Boolean(activeKey(cfg)?.trim());
+  const runBtn = $('runNowBtn') as HTMLButtonElement | null;
 
   // Features and UI config gating
   if (staticCfg.features?.allowManualRun === false || cfg.ui?.allowManualRun === false) {
-    const runBtn = $('runNowBtn');
     if (runBtn) runBtn.style.display = 'none';
   }
   if (staticCfg.features?.allowArtifacts === false || cfg.ui?.allowArtifacts === false || cfg.ui?.showRecentArtifacts === false) {
     const artBtn = $('openArtifactsBtn');
     if (artBtn) artBtn.style.display = 'none';
+    if ($('spRecentArtifactsHeading')) $('spRecentArtifactsHeading').style.display = 'none';
+    if ($('spRecentArtifacts')) $('spRecentArtifacts').style.display = 'none';
+  }
+  if (cfg.ui?.showRecentRuns === false) {
+    if ($('spRecentRunsHeading')) $('spRecentRunsHeading').style.display = 'none';
+    if ($('spRecentRuns')) $('spRecentRuns').style.display = 'none';
   }
   const openStudioBtnEl = $('openStudioBtn');
   if (openStudioBtnEl) {
@@ -68,19 +78,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     const providerLabel = PROVIDER_LABELS[current.provider] || current.provider;
     $('spProviderModel').textContent = `${providerLabel} · ${current.model}`;
 
-    const hasKey = Boolean(activeKey(current)?.trim());
+    hasConfiguredKey = Boolean(activeKey(current)?.trim());
     const keyBadge = $('spKeyStatus');
     const keyText = $('spKeyText');
-    if (hasKey) {
+    if (hasConfiguredKey) {
       keyBadge.className = 'status-pill status-ready';
       keyText.textContent = 'Key Ready';
     } else {
       keyBadge.className = 'status-pill status-missing';
-      keyText.textContent = 'No Key';
+      keyText.textContent = 'Setup Key →';
+    }
+    if (runBtn) {
+      runBtn.disabled = !hasConfiguredKey;
     }
   }
 
   void updateStatusBar(cfg);
+
+  const keyStatusBtn = $('spKeyStatus');
+  if (keyStatusBtn) {
+    keyStatusBtn.addEventListener('click', () => {
+      chrome.runtime.openOptionsPage();
+    });
+  }
 
   // Undo Toast Banner
   await checkUndoToast();
@@ -88,15 +108,35 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Agent Settings Card
   await loadAgentSettings();
 
+  // Keep Undo Toast, status bar, and agent settings synced with storage changes
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    const agentSettingsKey = getAgentSettingsStorageKey(cfg.agentSettings);
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      if (changes.activeUndoToast || changes.lastSortSnapshot) {
+        void checkUndoToast();
+      }
+      if (changes.provider || changes.model || changes.keys || changes.studioLiveOverride) {
+        void updateStatusBar();
+      }
+      if (changes[agentSettingsKey] || changes[LEGACY_AGENT_SETTINGS_KEY]) {
+        void loadAgentSettings();
+      }
+    });
+  }
+
   // 1. Initial render of saved or welcoming state
   void renderer.loadAndRender();
 
   // 2. Listen for push updates from background SW when the agent outputs a new UI or logs
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type === 'ui-state-updated' && msg.ui) {
-      renderer.render(msg.ui);
+      const merged = mergeConfigThemeIntoSpec(
+        msg.ui,
+        staticCfg?.themeConfig as UIThemeConfig | undefined,
+      );
+      renderer.render(merged);
     } else if (msg?.type === 'agent-log' && msg.event) {
-      printAgentLogToConsole(msg.event);
       if (msg.status?.active) {
         showStatus(msg.status.statusText, 'info');
       } else if (msg.event.channel === 'run-complete') {
@@ -117,7 +157,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 4. Wire header actions
-  const runBtn = $('runNowBtn') as HTMLButtonElement;
   const statusEl = $('spRunStatus');
   let runTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -156,7 +195,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       } catch (err) {
         showStatus((err as Error).message || 'Execution error', 'error');
       } finally {
-        runBtn.disabled = false;
+        runBtn.disabled = !hasConfiguredKey;
       }
     });
   }
@@ -184,138 +223,26 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Undo Toast Controller
   async function checkUndoToast(): Promise<void> {
-    const banner = $('undoToastBanner');
-    if (!banner) return;
-
-    const stored = await chrome.storage.local.get('activeUndoToast');
-    const toastData = stored.activeUndoToast as { id: string; message: string; undoLabel: string; expiresAt: number } | undefined;
-
-    if (toastData && toastData.expiresAt > Date.now()) {
-      banner.style.display = 'flex';
-      if ($('undoToastMsg')) $('undoToastMsg').textContent = toastData.message;
-      if ($('undoToastBtn')) $('undoToastBtn').textContent = toastData.undoLabel || 'Undo';
-
-      $('undoToastBtn').onclick = async () => {
-        $('undoToastBtn').textContent = 'Undoing…';
-        (document.getElementById('undoToastBtn') as HTMLButtonElement).disabled = true;
-        try {
-          await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
-          banner.style.display = 'none';
-          showStatus('Action undone successfully', 'ok');
-          await renderer.loadAndRender();
-        } catch (err) {
-          showStatus(`Undo failed: ${(err as Error).message}`, 'error');
-        }
-      };
-
-      $('dismissToastBtn').onclick = async () => {
-        await chrome.runtime.sendMessage({ type: 'action-toast-dismiss' });
-        banner.style.display = 'none';
-      };
-    } else {
-      banner.style.display = 'none';
-    }
+    await bindUndoToastBanner({
+      bannerEl: $('undoToastBanner'),
+      msgEl: $('undoToastMsg'),
+      undoBtnEl: document.getElementById('undoToastBtn') as HTMLButtonElement | null,
+      dismissBtnEl: document.getElementById('dismissToastBtn') as HTMLButtonElement | null,
+      onStatus: (text, kind) => showStatus(text, kind),
+      onUndone: () => renderer.loadAndRender(),
+    });
   }
 
   // Agent Settings Controller
   async function loadAgentSettings(): Promise<void> {
     const config = await getConfig();
-    const card = $('agentSettingsCard');
-    const container = $('agentSettingsFields');
-    if (!card || !container) return;
-
-    const fields = config.agentSettings?.fields;
-    if (!fields || fields.length === 0) {
-      card.style.display = 'none';
-      return;
-    }
-
-    card.style.display = 'block';
-    if (config.agentSettings?.title && $('agentSettingsTitle')) {
-      $('agentSettingsTitle').textContent = config.agentSettings.title;
-    }
-
-    const values = await readAgentSettingsValues(config.agentSettings);
-
-    container.innerHTML = '';
-    for (const field of fields) {
-      const val = values[field.id] !== undefined ? values[field.id] : field.default;
-
-      const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.flexDirection = 'column';
-      row.style.gap = '4px';
-
-      if (field.type === 'boolean') {
-        const label = document.createElement('label');
-        label.style.display = 'flex';
-        label.style.alignItems = 'center';
-        label.style.gap = '8px';
-        label.style.cursor = 'pointer';
-        label.style.fontSize = '12px';
-        label.style.fontWeight = '500';
-
-        const chk = document.createElement('input');
-        chk.type = 'checkbox';
-        chk.checked = Boolean(val);
-        chk.addEventListener('change', async () => {
-          values[field.id] = chk.checked;
-          await writeAgentSettingsValues(config.agentSettings, values);
-        });
-
-        label.appendChild(chk);
-        const span = document.createElement('span');
-        span.textContent = field.label;
-        label.appendChild(span);
-        row.appendChild(label);
-      } else if (field.type === 'select') {
-        const topRow = document.createElement('div');
-        topRow.style.display = 'flex';
-        topRow.style.justifyContent = 'space-between';
-        topRow.style.alignItems = 'center';
-
-        const label = document.createElement('span');
-        label.textContent = field.label;
-        label.style.fontSize = '11.5px';
-        label.style.fontWeight = '600';
-
-        const select = document.createElement('select');
-        select.style.padding = '2px 6px';
-        select.style.fontSize = '11px';
-        select.style.borderRadius = '5px';
-        select.style.background = 'var(--color-bg-base)';
-        select.style.color = 'var(--color-text-primary)';
-        select.style.border = '1px solid var(--color-border)';
-
-        for (const opt of field.options || []) {
-          const optionEl = document.createElement('option');
-          optionEl.value = opt.value;
-          optionEl.textContent = opt.label;
-          if (opt.value === val) optionEl.selected = true;
-          select.appendChild(optionEl);
-        }
-
-        select.addEventListener('change', async () => {
-          values[field.id] = select.value;
-          await writeAgentSettingsValues(config.agentSettings, values);
-        });
-
-        topRow.appendChild(label);
-        topRow.appendChild(select);
-        row.appendChild(topRow);
-      }
-
-      const descText = field.description || field.hint;
-      if (descText) {
-        const desc = document.createElement('div');
-        desc.textContent = descText;
-        desc.style.fontSize = '10.5px';
-        desc.style.color = 'var(--color-text-muted)';
-        row.appendChild(desc);
-      }
-
-      container.appendChild(row);
-    }
+    await renderAgentSettingsCard({
+      cardEl: $('agentSettingsCard'),
+      fieldsEl: $('agentSettingsFields'),
+      titleEl: $('agentSettingsTitle'),
+      agentSettings: config.agentSettings,
+      compact: true,
+    });
   }
 
   // 5. Activity Drawer
@@ -336,76 +263,100 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function refreshDrawer(): Promise<void> {
     try {
-      const runs = (await chrome.runtime.sendMessage({
-        type: 'get-audit-index',
-      })) as AuditIndexEntry[];
+      if (cfg.ui?.showRecentRuns !== false) {
+        const runs = (await chrome.runtime.sendMessage({
+          type: 'get-audit-index',
+        })) as AuditIndexEntry[];
 
-      const runsContainer = $('spRecentRuns');
-      if (runsContainer) {
-        runsContainer.innerHTML = '';
-        const recentRuns = (runs || []).slice(0, 5);
-        if (recentRuns.length === 0) {
-          runsContainer.innerHTML = '<div style="opacity: 0.6; font-size: 11px;">No runs recorded yet.</div>';
-        } else {
-          for (const r of recentRuns) {
-            const row = document.createElement('div');
-            row.className = 'drawer-item';
-            const time = new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const statusColor = r.status === 'ok' ? 'var(--color-success)' : r.status === 'error' ? 'var(--color-danger)' : 'var(--color-text-muted)';
-            row.innerHTML = `
-              <div class="drawer-item-title" title="${escapeHtml(r.summary || '')}">
-                <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:${statusColor}; margin-right:4px;"></span>
-                ${escapeHtml(r.summary || r.trigger || '')}
-              </div>
-              <div class="drawer-item-meta">${time}</div>
-            `;
-            row.addEventListener('click', () => {
-              chrome.runtime.openOptionsPage();
-            });
-            runsContainer.appendChild(row);
+        const runsContainer = $('spRecentRuns');
+        if (runsContainer) {
+          runsContainer.innerHTML = '';
+          const recentRuns = (runs || []).slice(0, 5);
+          if (recentRuns.length === 0) {
+            runsContainer.innerHTML = '<div style="opacity: 0.6; font-size: 11px;">No runs recorded yet.</div>';
+          } else {
+            for (const r of recentRuns) {
+              const row = document.createElement('button');
+              row.type = 'button';
+              row.className = 'drawer-item';
+              const time = new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const statusColor = r.status === 'ok' ? 'var(--color-success)' : r.status === 'error' ? 'var(--color-danger)' : 'var(--color-text-muted)';
+
+              const titleDiv = document.createElement('div');
+              titleDiv.className = 'drawer-item-title';
+              titleDiv.title = r.summary || '';
+
+              const dot = document.createElement('span');
+              dot.style.display = 'inline-block';
+              dot.style.width = '6px';
+              dot.style.height = '6px';
+              dot.style.borderRadius = '50%';
+              dot.style.background = statusColor;
+              dot.style.marginRight = '6px';
+              titleDiv.appendChild(dot);
+              titleDiv.appendChild(document.createTextNode(r.summary || r.trigger || ''));
+
+              const metaDiv = document.createElement('div');
+              metaDiv.className = 'drawer-item-meta';
+              metaDiv.textContent = time;
+
+              row.appendChild(titleDiv);
+              row.appendChild(metaDiv);
+              row.addEventListener('click', () => {
+                chrome.runtime.openOptionsPage();
+              });
+              runsContainer.appendChild(row);
+            }
           }
         }
       }
 
       // Recent artifacts
-      const stored = await chrome.storage.local.get(INDEX_KEY);
-      const artifacts = ((stored[INDEX_KEY] as ArtifactIndexEntry[]) || []).slice(0, 5);
-      const artContainer = $('spRecentArtifacts');
-      if (artContainer) {
-        artContainer.innerHTML = '';
-        if (artifacts.length === 0) {
-          artContainer.innerHTML = '<div style="opacity: 0.6; font-size: 11px;">No artifacts produced yet.</div>';
-        } else {
-          for (const a of artifacts) {
-            const row = document.createElement('div');
-            row.className = 'drawer-item';
-            const time = new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            row.innerHTML = `
-              <div class="drawer-item-title" title="${escapeHtml(a.title)}">
-                <span style="font-size:9.5px; font-weight:700; text-transform:uppercase; color:var(--color-accent); margin-right:4px;">${a.kind.replace('image-', '')}</span>
-                ${escapeHtml(a.title)}
-              </div>
-              <div class="drawer-item-meta">${time}</div>
-            `;
-            row.addEventListener('click', () => {
-              chrome.tabs.create({ url: chrome.runtime.getURL(`dist/artifacts.html?id=${encodeURIComponent(a.artifactId)}`) });
-            });
-            artContainer.appendChild(row);
+      if (staticCfg.features?.allowArtifacts !== false && cfg.ui?.allowArtifacts !== false && cfg.ui?.showRecentArtifacts !== false) {
+        const stored = await chrome.storage.local.get(INDEX_KEY);
+        const artifacts = ((stored[INDEX_KEY] as ArtifactIndexEntry[]) || []).slice(0, 5);
+        const artContainer = $('spRecentArtifacts');
+        if (artContainer) {
+          artContainer.innerHTML = '';
+          if (artifacts.length === 0) {
+            artContainer.innerHTML = '<div style="opacity: 0.6; font-size: 11px;">No artifacts produced yet.</div>';
+          } else {
+            for (const a of artifacts) {
+              const row = document.createElement('button');
+              row.type = 'button';
+              row.className = 'drawer-item';
+              const time = new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+              const titleDiv = document.createElement('div');
+              titleDiv.className = 'drawer-item-title';
+              titleDiv.title = a.title;
+
+              const badge = document.createElement('span');
+              badge.style.fontSize = '9.5px';
+              badge.style.fontWeight = '700';
+              badge.style.textTransform = 'uppercase';
+              badge.style.color = 'var(--color-accent)';
+              badge.style.marginRight = '6px';
+              badge.textContent = a.kind.replace('image-', '');
+              titleDiv.appendChild(badge);
+              titleDiv.appendChild(document.createTextNode(a.title));
+
+              const metaDiv = document.createElement('div');
+              metaDiv.className = 'drawer-item-meta';
+              metaDiv.textContent = time;
+
+              row.appendChild(titleDiv);
+              row.appendChild(metaDiv);
+              row.addEventListener('click', () => {
+                chrome.tabs.create({ url: chrome.runtime.getURL(`dist/artifacts.html?id=${encodeURIComponent(a.artifactId)}`) });
+              });
+              artContainer.appendChild(row);
+            }
           }
         }
       }
     } catch {
       // Ignore background communication failures
     }
-  }
-
-  function escapeHtml(s: string): string {
-    return String(s).replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[c] as string));
   }
 });

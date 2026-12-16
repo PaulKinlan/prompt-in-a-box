@@ -6,6 +6,8 @@
  * with deterministic inverse operations for both single-action and batch undo.
  */
 
+import { withKeyLock } from './storage/mutex';
+
 export type TabGroupColor = 'grey' | 'blue' | 'red' | 'yellow' | 'green' | 'pink' | 'purple' | 'cyan' | 'orange';
 
 export type UndoPayload =
@@ -115,6 +117,7 @@ export interface ActionHistoryEntry {
 }
 
 const ACTION_HISTORY_KEY = '__pib_action_history';
+const ACTION_HISTORY_LOCK = 'action_history';
 const MAX_HISTORY_ENTRIES = 100;
 
 let currentRunId = 'manual';
@@ -148,13 +151,15 @@ export async function recordAction(params: {
   };
 
   try {
-    const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
-    const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
-    history.unshift(entry);
-    if (history.length > MAX_HISTORY_ENTRIES) {
-      history.length = MAX_HISTORY_ENTRIES;
-    }
-    await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
+    await withKeyLock(ACTION_HISTORY_LOCK, async () => {
+      const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
+      const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
+      history.unshift(entry);
+      if (history.length > MAX_HISTORY_ENTRIES) {
+        history.length = MAX_HISTORY_ENTRIES;
+      }
+      await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
+    });
 
     // Notify any open views
     try {
@@ -188,86 +193,90 @@ export async function listActionHistory(limit = 30): Promise<ActionHistoryEntry[
 export async function undoActionById(
   actionId: string,
 ): Promise<{ ok: boolean; entry?: ActionHistoryEntry; message: string; error?: string }> {
-  try {
-    const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
-    const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
-    const entry = history.find((e) => e.id === actionId);
-
-    if (!entry) {
-      return { ok: false, message: 'Action not found', error: `No action entry with id "${actionId}"` };
-    }
-
-    if (entry.undone) {
-      return { ok: true, entry, message: 'Action was already undone' };
-    }
-
-    await executeInverse(entry.undo);
-
-    entry.undone = true;
-    entry.undoneAt = Date.now();
-    await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
-
+  return await withKeyLock(ACTION_HISTORY_LOCK, async () => {
     try {
-      chrome.runtime.sendMessage({ type: 'action-history-updated', undoneActionId: actionId }).catch(() => {});
-    } catch {
-      // Ignored
-    }
+      const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
+      const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
+      const entry = history.find((e) => e.id === actionId);
 
-    return { ok: true, entry, message: `Successfully reverted: ${entry.label}` };
-  } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    return { ok: false, message: 'Failed to undo action', error: errorMsg };
-  }
+      if (!entry) {
+        return { ok: false, message: 'Action not found', error: `No action entry with id "${actionId}"` };
+      }
+
+      if (entry.undone) {
+        return { ok: true, entry, message: 'Action was already undone' };
+      }
+
+      await executeInverse(entry.undo);
+
+      entry.undone = true;
+      entry.undoneAt = Date.now();
+      await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
+
+      try {
+        chrome.runtime.sendMessage({ type: 'action-history-updated', undoneActionId: actionId }).catch(() => {});
+      } catch {
+        // Ignored
+      }
+
+      return { ok: true, entry, message: `Successfully reverted: ${entry.label}` };
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return { ok: false, message: 'Failed to undo action', error: errorMsg };
+    }
+  });
 }
 
 /**
  * Revert all non-undone actions from the most recent run (or the last non-undone action batch).
  */
 export async function undoLastRun(): Promise<{ ok: boolean; undoneCount: number; message: string; error?: string }> {
-  try {
-    const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
-    const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
-
-    // Find the latest non-undone action
-    const latestNonUndone = history.find((e) => !e.undone);
-    if (!latestNonUndone) {
-      return { ok: true, undoneCount: 0, message: 'No actions to undo' };
-    }
-
-    const targetRunId = latestNonUndone.runId;
-    // Find all non-undone actions with this runId
-    const actionsToUndo = history.filter((e) => e.runId === targetRunId && !e.undone);
-
-    let undoneCount = 0;
-    // Execute inverse operations in reverse chronological order
-    for (const act of actionsToUndo) {
-      try {
-        await executeInverse(act.undo);
-        act.undone = true;
-        act.undoneAt = Date.now();
-        undoneCount++;
-      } catch (err) {
-        console.warn(`Failed to invert action ${act.id}:`, err);
-      }
-    }
-
-    await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
-
+  return await withKeyLock(ACTION_HISTORY_LOCK, async () => {
     try {
-      chrome.runtime.sendMessage({ type: 'action-history-updated', undoneRunId: targetRunId }).catch(() => {});
-    } catch {
-      // Ignored
-    }
+      const data = await chrome.storage.local.get(ACTION_HISTORY_KEY);
+      const history = (data[ACTION_HISTORY_KEY] || []) as ActionHistoryEntry[];
 
-    return {
-      ok: true,
-      undoneCount,
-      message: `Reverted ${undoneCount} action${undoneCount === 1 ? '' : 's'} from run ${targetRunId}`,
-    };
-  } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    return { ok: false, undoneCount: 0, message: 'Failed to undo last run', error: errorMsg };
-  }
+      // Find the latest non-undone action
+      const latestNonUndone = history.find((e) => !e.undone);
+      if (!latestNonUndone) {
+        return { ok: true, undoneCount: 0, message: 'No actions to undo' };
+      }
+
+      const targetRunId = latestNonUndone.runId;
+      // Find all non-undone actions with this runId
+      const actionsToUndo = history.filter((e) => e.runId === targetRunId && !e.undone);
+
+      let undoneCount = 0;
+      // Execute inverse operations in reverse chronological order
+      for (const act of actionsToUndo) {
+        try {
+          await executeInverse(act.undo);
+          act.undone = true;
+          act.undoneAt = Date.now();
+          undoneCount++;
+        } catch (err) {
+          console.warn(`Failed to invert action ${act.id}:`, err);
+        }
+      }
+
+      await chrome.storage.local.set({ [ACTION_HISTORY_KEY]: history });
+
+      try {
+        chrome.runtime.sendMessage({ type: 'action-history-updated', undoneRunId: targetRunId }).catch(() => {});
+      } catch {
+        // Ignored
+      }
+
+      return {
+        ok: true,
+        undoneCount,
+        message: `Reverted ${undoneCount} action${undoneCount === 1 ? '' : 's'} from run ${targetRunId}`,
+      };
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return { ok: false, undoneCount: 0, message: 'Failed to undo last run', error: errorMsg };
+    }
+  });
 }
 
 /**
@@ -314,6 +323,22 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
         }
       }
 
+      // Move any tabs that were pulled across windows back to their original window first
+      for (const t of undo.previousTabs as any[]) {
+        if (typeof t.windowId !== 'number') continue;
+        try {
+          const cur = await chrome.tabs.get(t.tabId);
+          if (cur.windowId !== t.windowId) {
+            await chrome.tabs.move(t.tabId, {
+              windowId: t.windowId,
+              index: typeof t.index === 'number' ? t.index : -1,
+            });
+          }
+        } catch {
+          // tab or original window might be gone
+        }
+      }
+
       const restoredGroups: Array<{ groupId: number; title?: string; color?: TabGroupColor; collapsed?: boolean }> = [];
 
       for (const [prevGroupId, groupInfo] of regroupMap.entries()) {
@@ -349,11 +374,14 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
         }
       }
 
-      // Restore original tab indices if available
+      // Restore original tab indices (and windows) if available
       const orderedTabs = [...undo.previousTabs].filter((t: any) => typeof t.index === 'number').sort((a: any, b: any) => a.index - b.index);
       for (const t of orderedTabs as any[]) {
         try {
-          await chrome.tabs.move(t.tabId, { index: t.index });
+          await chrome.tabs.move(t.tabId, {
+            index: t.index,
+            ...(typeof t.windowId === 'number' ? { windowId: t.windowId } : {}),
+          });
         } catch {
           // tab might be gone
         }

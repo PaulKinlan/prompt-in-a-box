@@ -31,6 +31,65 @@
     "title": "Sorting Hat Preferences",
     "fields": [
       {
+        "id": "waitForIdle",
+        "label": "Wait for browser idle",
+        "hint": "Avoid interrupting active work: only run automatic scheduled sorts when the browser is idle. Manual clicks still sort immediately.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "learnFromEdits",
+        "label": "Learn from manual edits",
+        "hint": "Remember tabs you deliberately pull out of groups, rename, or move so future sorts respect your preferences and never re-group excluded tabs.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "looseTabPlacement",
+        "label": "Loose-tab placement",
+        "hint": "Keep ungrouped tabs in one predictable spot instead of wedged between groups.",
+        "type": "select",
+        "default": "end",
+        "options": [
+          {
+            "label": "Push loose tabs to the right (after groups)",
+            "value": "end"
+          },
+          {
+            "label": "Keep loose tabs on the left (after pinned tabs)",
+            "value": "start"
+          },
+          {
+            "label": "Leave loose tabs where they are",
+            "value": "keep"
+          }
+        ]
+      },
+      {
+        "id": "multiWindowMode",
+        "label": "Multi-window sorting",
+        "hint": "Pull related tabs scattered across normal Chrome windows together into one group, or keep sorting strictly per window.",
+        "type": "select",
+        "default": "consolidate_related",
+        "options": [
+          {
+            "label": "Consolidate related tabs across windows",
+            "value": "consolidate_related"
+          },
+          {
+            "label": "Keep each window separate",
+            "value": "same_window_only"
+          }
+        ]
+      },
+      {
+        "id": "dedupeAcrossWindows",
+        "label": "Clean up duplicate tabs across windows",
+        "hint": "Safely close older, inactive duplicate URLs scattered across windows (never closes active, pinned, audible, or excluded tabs; fully undoable).",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "id": "preferExistingGroups",
         "label": "Fit into existing groups first",
         "hint": "Match newly opened ungrouped tabs into relevant existing tab groups before creating any new group.",
@@ -56,15 +115,8 @@
       },
       {
         "id": "usePageContent",
-        "label": "Use page content (tab_read)",
-        "hint": "Inspect page body text for ambiguous tabs (slower). Off by default for instant single-step sorting.",
-        "type": "boolean",
-        "default": false
-      },
-      {
-        "id": "waitForIdle",
-        "label": "Wait for browser idle",
-        "hint": "Only run automatic scheduled sorting when the browser is idle so active work isn't interrupted.",
+        "label": "Inspect page content for ambiguous tabs",
+        "hint": "Use tab_read on unclear tabs (e.g., generic titles) alongside browsing behavior to improve task grouping.",
         "type": "boolean",
         "default": false
       }

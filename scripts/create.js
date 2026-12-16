@@ -330,9 +330,10 @@ function createExampleReadme(analysis) {
 
   if (analysis.agentSettings?.length > 0) {
     doc += `## User Preferences (\`agentSettings\`)\n`;
-    doc += `Configured in the extension Popup, Side Panel, or Options page:\n`;
+    doc += `Configured in the extension Popup or Side Panel:\n`;
     for (const s of analysis.agentSettings) {
-      doc += `- **\`${s.id}\`** (${s.type}, default: \`${JSON.stringify(s.default)}\`): ${s.hint || s.label}\n`;
+      const defaultVal = s.default ?? s.defaultValue;
+      doc += `- **\`${s.id}\`** (${s.type}, default: \`${JSON.stringify(defaultVal)}\`): ${s.hint || s.label}\n`;
     }
     doc += '\n';
   }
@@ -346,7 +347,7 @@ function createExampleReadme(analysis) {
 
   doc += `### Option B: Build as a Standalone Extension Folder\n`;
   doc += `\`\`\`bash\nnpm run build ${analysis.slug}\n\`\`\`\n`;
-  doc += `Load \`examples/${analysis.slug}\` directly in \`chrome://extensions\` (Developer mode → Load unpacked).\n\n`;
+  doc += `Load \`dist/examples/${analysis.slug}/\` directly in \`chrome://extensions\` (Developer mode → Load unpacked).\n\n`;
 
   doc += `### Option C: Build and Package a Standalone ZIP\n`;
   doc += `\`\`\`bash\nnpm run pack ${analysis.slug}\n\`\`\`\n`;
@@ -417,7 +418,12 @@ async function main() {
     log: (m) => console.log(m),
   });
 
-  const slug = parsedArgs.explicitSlug || slugify(analysis.slug || analysis.name);
+  const rawSlugSource = parsedArgs.explicitSlug ?? analysis.slug ?? analysis.name;
+  const slug = slugify(rawSlugSource);
+  if (!slug || !/^[a-z0-9-]+$/.test(slug)) {
+    console.error(`❌ Error: Invalid example slug "${rawSlugSource}". Must contain only lowercase letters, numbers, and hyphens.`);
+    process.exit(1);
+  }
   analysis.slug = slug;
 
   console.log(`\n📋 Inferred Extension Architecture:`);
@@ -439,7 +445,12 @@ async function main() {
   }
 
   // 4. Create the target example directory
-  const destDir = path.join(ROOT_DIR, 'examples', slug);
+  const examplesRoot = path.resolve(ROOT_DIR, 'examples');
+  const destDir = path.resolve(examplesRoot, slug);
+  if (!destDir.startsWith(examplesRoot + path.sep)) {
+    console.error(`❌ Error: Target directory "${destDir}" escapes examples/.`);
+    process.exit(1);
+  }
   fs.mkdirSync(destDir, { recursive: true });
 
   // 5. Generate deterministic manifest.json and config.json
@@ -494,14 +505,14 @@ async function main() {
   // 9. Post-creation actions
   if (parsedArgs.autoUse) {
     console.log(`\n🔄 Activating examples/${slug} in root workspace...`);
-    const { execSync } = await import('node:child_process');
-    execSync(`node scripts/use.js ${slug}`, { stdio: 'inherit' });
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(process.execPath, ['scripts/use.js', slug], { stdio: 'inherit' });
   }
 
   if (parsedArgs.autoPack) {
     console.log(`\n📦 Building & packaging examples/${slug}...`);
-    const { execSync } = await import('node:child_process');
-    execSync(`node scripts/pack.js ${slug}`, { stdio: 'inherit' });
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(process.execPath, ['scripts/pack.js', slug], { stdio: 'inherit' });
   }
 
   if (!parsedArgs.autoUse && !parsedArgs.autoPack) {

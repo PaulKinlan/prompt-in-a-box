@@ -2,6 +2,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { recordAction } from '../action-history';
 import { markAgentTabMutation, markAgentWindowMutation } from '../events/mutation-guard';
+import { assertSafeHttpUrl } from './url-safety';
 
 export const windowCreate = tool({
   description:
@@ -18,13 +19,14 @@ export const windowCreate = tool({
     state: z.enum(['normal', 'minimized', 'maximized', 'fullscreen']).optional(),
   }),
   execute: async ({ urls, type, focused, incognito, top, left, width, height, state }) => {
-    if (urls && urls.length > 0) {
-      markAgentTabMutation([], { urls });
-    }
-
     try {
+      const safeUrls = urls ? urls.map((u) => assertSafeHttpUrl(u)) : undefined;
+      if (safeUrls && safeUrls.length > 0) {
+        markAgentTabMutation([], { urls: safeUrls });
+      }
+
       const created = await chrome.windows.create({
-        url: urls,
+        url: safeUrls,
         type,
         focused,
         incognito,
@@ -43,7 +45,7 @@ export const windowCreate = tool({
         .map((t) => t.id)
         .filter((id): id is number => id !== undefined);
       const createdTabUrls = [
-        ...(urls ?? []),
+        ...(safeUrls ?? []),
         ...(created?.tabs ?? []).flatMap((t) => [t.url, t.pendingUrl]),
       ].filter((u): u is string => Boolean(u));
 
@@ -58,7 +60,7 @@ export const windowCreate = tool({
         await recordAction({
           toolName: 'window_create',
           label: `Opened new window (${created.id})`,
-          detail: urls ? `${urls.length} tabs: ${urls.slice(0, 2).join(', ')}` : 'New empty window',
+          detail: safeUrls ? `${safeUrls.length} tabs: ${safeUrls.slice(0, 2).join(', ')}` : 'New empty window',
           undo: {
             kind: 'window_create',
             createdWindowId: created.id,

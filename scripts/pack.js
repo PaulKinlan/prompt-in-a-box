@@ -2,21 +2,24 @@
 /**
  * Packs the extension into a Chrome-loadable .zip.
  *
- * Supports zipping specific examples directly inside their own folders:
+ * Supports zipping specific examples:
  *   npm run pack <example-name>
  *   npm run pack -- --example=<example-name>
  *
- * This builds the example directly under examples/<example-name>/dist/
- * and zips the example directory into examples/<example-name>/<example-name>.zip.
+ * This builds the example into dist/examples/<example-name>/
+ * and zips the built output into examples/<example-name>/<example-name>-<version>.zip
+ * (and examples/<example-name>/<example-name>.zip).
  *
  * Default workspace is built under dist/ and zipped into prompt-in-a-box.zip.
+ * Passes `--prod` to build.js by default (use `--dev` to opt out).
  */
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, rmSync, statSync, mkdirSync, cpSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { syncVersionOnPack, computeExtensionContentHash } from './version.js';
 
-const repoRoot = resolve(new URL('..', import.meta.url).pathname);
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 process.chdir(repoRoot);
 
 // Helper to get available examples
@@ -35,10 +38,12 @@ const examples = getExamples();
 
 // Parse command line arguments
 const args = process.argv.slice(2);
+const isDev = args.includes('--dev');
+const withStudio = args.includes('--with-studio');
 let exampleName = null;
 for (const arg of args) {
   if (arg.startsWith('--example=')) {
-    exampleName = arg.split('=')[1];
+    exampleName = arg.slice(arg.indexOf('=') + 1);
   } else if (!arg.startsWith('-') && arg !== 'default') {
     exampleName = arg;
   }
@@ -58,7 +63,10 @@ if (exampleName) {
     console.log(`📦 Building standalone example "${exampleName}"...`);
     try {
       // 1. Run build for this specific example
-      execSync(`node build.js ${exampleName}`, {
+      const buildArgs = ['build.js', exampleName];
+      if (!isDev) buildArgs.push('--prod');
+      if (withStudio) buildArgs.push('--with-studio');
+      execFileSync(process.execPath, buildArgs, {
         stdio: 'inherit',
         env: { ...process.env, PIB_PACK_RUNNING: '1' },
       });
@@ -133,11 +141,11 @@ if (exampleName) {
 
   try {
     // 3. Zip inside the built standalone directory so all files are at the root level of the zip
-    const excludePatterns = ['"*.map"', '"*.zip"'];
-    if (!args.includes('--with-studio')) {
-      excludePatterns.push('"*studio*"');
+    const zipArgs = ['-r', absoluteVersionedZipPath, '.', '-x', '*.map', '*.zip'];
+    if (!withStudio) {
+      zipArgs.push('*studio*');
     }
-    execSync(`zip -r "${absoluteVersionedZipPath}" . -x ${excludePatterns.join(' ')}`, {
+    execFileSync('zip', zipArgs, {
       cwd: absoluteBuiltDir,
       stdio: 'inherit',
     });
@@ -162,7 +170,9 @@ if (exampleName) {
   if (!process.env.PIB_SKIP_BUILD) {
     console.log('📦 Building default workspace extension...');
     try {
-      execSync('node build.js', {
+      const buildArgs = ['build.js'];
+      if (!isDev) buildArgs.push('--prod');
+      execFileSync(process.execPath, buildArgs, {
         stdio: 'inherit',
         env: { ...process.env, PIB_PACK_RUNNING: '1' },
       });
@@ -244,7 +254,7 @@ if (exampleName) {
 
   console.log('\n📦 Zipping default extension into root ZIP...');
   try {
-    execSync(`zip -r ../${versionedZipName} . -x "*.map"`, {
+    execFileSync('zip', ['-r', resolve(versionedZipName), '.', '-x', '*.map'], {
       cwd: resolve(STAGING_DIR),
       stdio: 'inherit',
     });

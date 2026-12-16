@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { opfs } from '../storage/opfs';
+import { assertSafeAgentOpfsPath, isInternalOpfsDir } from './url-safety';
 
 export const opfsList = tool({
   description:
@@ -8,7 +9,12 @@ export const opfsList = tool({
   inputSchema: z.object({ path: z.string().optional() }),
   execute: async ({ path }) => {
     try {
-      return { ok: true as const, entries: await opfs.list(path ?? '') };
+      const safePath = assertSafeAgentOpfsPath(path ?? '', true);
+      let entries = await opfs.list(safePath);
+      if (safePath === '') {
+        entries = entries.filter((entry) => !isInternalOpfsDir(entry.name));
+      }
+      return { ok: true as const, entries };
     } catch (err) {
       return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
     }

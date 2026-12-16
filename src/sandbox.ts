@@ -146,6 +146,7 @@ function normalizeToolArgs(toolName: string, args: unknown): unknown {
 
 // ─── Main Message Dispatcher ───────────────────────────────────────────
 window.addEventListener('message', async (event) => {
+  if (event.source !== window.parent) return;
   const data = event.data;
   if (!data || typeof data !== 'object') return;
 
@@ -179,6 +180,7 @@ window.addEventListener('message', async (event) => {
     >();
 
     const onToolResult = (ev: MessageEvent) => {
+      if (ev.source !== window.parent) return;
       const resData = ev.data;
       if (
         !resData ||

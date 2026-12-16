@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;" />
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;" />
     <title>Prompt in a Box — Settings &amp; Audit</title>
     <link rel="stylesheet" href="ui-renderer.css" />
     <style>
@@ -195,6 +195,10 @@
       }
       .provider-card {
         position: relative;
+        width: 100%;
+        text-align: left;
+        font-family: inherit;
+        color: inherit;
         padding: 14px;
         border: 1px solid var(--color-border);
         border-radius: var(--pib-radius-sm);
@@ -204,6 +208,10 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
+      }
+      .provider-card:disabled {
+        cursor: default;
+        opacity: 0.85;
       }
       .provider-card:hover {
         border-color: var(--color-accent);
@@ -500,6 +508,17 @@
         align-items: center;
         font-size: 12.5px;
       }
+      #auditSection.hide-costs .audit-col-cost { display: none; }
+      #auditSection.hide-tokens .audit-col-tokens { display: none; }
+      #auditSection.hide-costs:not(.hide-tokens) .audit-cols {
+        grid-template-columns: 140px 90px 1fr 70px 85px 30px;
+      }
+      #auditSection.hide-tokens:not(.hide-costs) .audit-cols {
+        grid-template-columns: 140px 90px 1fr 70px 85px 30px;
+      }
+      #auditSection.hide-costs.hide-tokens .audit-cols {
+        grid-template-columns: 140px 90px 1fr 70px 30px;
+      }
       .audit-cols .status-ok { color: var(--color-success); font-weight: 500; }
       .audit-cols .status-error { color: var(--color-danger); font-weight: 500; }
       .audit-cols .status-skipped { color: var(--color-text-muted); }
@@ -572,6 +591,18 @@
       .toast.show { opacity: 1; transform: translateY(0); }
       .toast.ok { border-color: var(--color-success); color: var(--color-success); }
       .toast.error { border-color: var(--color-danger); color: var(--color-danger); }
+
+      /* Keyboard focus indicators */
+      .nav-link:focus-visible,
+      .provider-card:focus-visible,
+      .model-chip:focus-visible,
+      .preset-chip:focus-visible,
+      .btn:focus-visible,
+      .input-action-btn:focus-visible,
+      .audit-row .expand:focus-visible {
+        outline: 2px solid var(--color-accent);
+        outline-offset: 2px;
+      }
     </style>
   </head>
   <body>
@@ -582,7 +613,7 @@
           <img id="extIcon" src="../icon-32.png" alt="icon" />
           <h1>
             <span id="extName">Prompt in a Box</span>
-            <span id="versionBadge" class="version-badge">v0.7.0</span>
+            <span id="versionBadge" class="version-badge"></span>
             <span id="policyBadge" class="policy-badge" style="display: none;">Policy Active (config.json)</span>
           </h1>
         </div>
@@ -664,10 +695,6 @@
         <div id="permissionsLoading" style="opacity: 0.6; font-size: 13px;">Scanning permissions…</div>
         <div id="permissionsSection" style="display: flex; flex-direction: column; gap: 14px;">
           <div id="apiPermissionsContainer" class="provider-tools-grid"></div>
-          <div id="hostPermissionsSection" style="margin-top: 6px; display: none;">
-            <h3 style="margin: 0 0 8px; font-size: 13px; font-weight: 600;">Host / Domain Permissions</h3>
-            <div id="hostPermissionsContainer" class="provider-tools-grid"></div>
-          </div>
         </div>
       </fieldset>
 
@@ -727,15 +754,15 @@
           <div>Trigger</div>
           <div>Summary</div>
           <div>Tools</div>
-          <div>Tokens</div>
-          <div>Cost</div>
+          <div class="audit-col-tokens">Tokens</div>
+          <div class="audit-col-cost">Cost</div>
           <div></div>
         </div>
         <div id="auditList"></div>
       </section>
 
       <!-- Toast Feedback -->
-      <div id="toast" class="toast"></div>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
     </div>
 
     <script type="module" src="options.js"></script>

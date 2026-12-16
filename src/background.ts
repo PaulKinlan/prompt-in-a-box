@@ -21,9 +21,8 @@ import { generateText } from 'ai';
 import { runAgentLoop, DEFAULT_PRICING, estimateCost } from 'agent-do';
 import type { AgentHooks } from 'agent-do';
 
-/** Extended pricing table incorporating latest verified model rates. */
-const RUNTIME_PRICING: Record<string, { input: number; output: number }> = {
-  ...DEFAULT_PRICING,
+/** Supplemental pricing entries for models not yet in agent-do's DEFAULT_PRICING. */
+const SUPPLEMENTAL_PRICING: Record<string, { input: number; output: number }> = {
   'claude-fable-5-1': { input: 10.0, output: 50.0 },
   'claude-opus-5-5': { input: 4.0, output: 20.0 },
   'claude-sonnet-5-5': { input: 2.0, output: 10.0 },
@@ -31,22 +30,21 @@ const RUNTIME_PRICING: Record<string, { input: number; output: number }> = {
   'gemini-4-argon': { input: 2.0, output: 10.0 },
   'gemini-3.8-flash': { input: 0.75, output: 3.75 },
   'gemini-3.7-flash': { input: 0.75, output: 3.75 },
-  'gemini-3.6-flash': { input: 0.75, output: 3.75 },
-  'gemini-3.5-flash': { input: 0.5, output: 2.5 },
-  'gemini-3.5-flash-lite': { input: 0.1, output: 0.5 },
   'gemini-3.1-pro-preview': { input: 2.0, output: 10.0 },
-  'gemini-3.1-flash-lite': { input: 0.25, output: 1.5 },
   'gpt-6-astra': { input: 10.0, output: 50.0 },
   'gpt-6.1-sol': { input: 2.0, output: 10.0 },
   'gpt-6-sol': { input: 2.0, output: 10.0 },
   'gpt-6-luna': { input: 0.1, output: 0.5 },
-  'gpt-5.6-sol': { input: 4.0, output: 20.0 },
-  'gpt-5.6': { input: 4.0, output: 20.0 },
   'gpt-5.5': { input: 5.0, output: 30.0 },
   'gpt-5.5-pro': { input: 30.0, output: 180.0 },
   'gpt-5.4-pro': { input: 30.0, output: 180.0 },
   'gpt-5.4-mini': { input: 0.75, output: 4.5 },
   'gpt-5.4-nano': { input: 0.2, output: 1.25 },
+};
+
+const RUNTIME_PRICING: Record<string, { input: number; output: number }> = {
+  ...SUPPLEMENTAL_PRICING,
+  ...DEFAULT_PRICING,
 };
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
@@ -61,6 +59,8 @@ import {
   activeKey,
   type Config,
   type Provider,
+  type StaticConfig,
+  type StudioLiveOverride,
 } from './config';
 import {
   writeAudit,
@@ -129,9 +129,21 @@ import { removeContextMenuIndex } from './tools/context-menu-list';
 
 const ALARM_NAME = SYSTEM_ALARM_NAME;
 
-let activeRunPromise: Promise<AuditEntry> | null = null;
+interface QueuedRunRequest {
+  trigger: AuditEntry['trigger'];
+  customUserMessage?: string;
+  alarmName?: string;
+  resolve: (entry: AuditEntry) => void;
+  reject: (err: unknown) => void;
+}
+
+const runQueue: QueuedRunRequest[] = [];
+let isProcessingRunQueue = false;
+let activeRunEntryPromise: Promise<AuditEntry> | null = null;
 let pendingEventRetrigger = false;
 let eventDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let eventDebouncePromise: Promise<void> | null = null;
+let eventDebounceResolve: (() => void) | null = null;
 
 async function ensureScheduled(alarmMinutes?: number, forceReset = false): Promise<void> {
   const cfg = await getConfig();
@@ -299,14 +311,24 @@ chrome.notifications?.onClicked?.addListener((notificationId) => {
 const triggerRun = async (): Promise<void> => {
   if (eventDebounceTimer) {
     clearTimeout(eventDebounceTimer);
+    eventDebounceTimer = null;
   }
-  await new Promise<void>((resolve) => {
-    eventDebounceTimer = setTimeout(() => {
-      eventDebounceTimer = null;
-      resolve();
-    }, 350);
-  });
-  await run('event');
+  if (!eventDebouncePromise) {
+    eventDebouncePromise = new Promise<void>((resolve) => {
+      eventDebounceResolve = resolve;
+    });
+  }
+  const waitPromise = eventDebouncePromise;
+  eventDebounceTimer = setTimeout(() => {
+    eventDebounceTimer = null;
+    const resolve = eventDebounceResolve;
+    eventDebouncePromise = null;
+    eventDebounceResolve = null;
+    void run('event')
+      .catch((err) => console.warn('[prompt-in-a-box] event run failed:', err))
+      .finally(() => resolve?.());
+  }, 350);
+  await waitPromise;
 };
 const fastPathEventRunner = async (ev: {
   at: number;
@@ -383,10 +405,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ error: 'Manual agent runs are disabled by extension configuration.' });
           return;
         }
-        const userMsg = `The user has opened the dynamic UI view: '${msg.view}'. Inspect the current state of the browser, bookmarks, tabs, or whatever is relevant, and define the layout, styling, and action triggers by calling the ui_update tool.`;
+        const safeView = sanitizeUntrustedText(String(msg.view ?? ''), 120);
+        const fencedView = wrapUntrustedBrowserData(
+          'ui_opened',
+          sanitizeUntrustedText(JSON.stringify({ view: safeView }), 500),
+        );
+        const userMsg = `The user has opened the dynamic UI view. Inspect the current state of the browser, bookmarks, tabs, or whatever is relevant, and define the layout, styling, and action triggers by calling the ui_update tool.\n\n${fencedView}`;
         sendResponse(await run('manual', userMsg));
       } else if (msgType === 'ui-interaction') {
-        const userMsg = `The user clicked UI component '${msg.componentId}' (action: '${msg.action}', payload: ${JSON.stringify(msg.payload ?? {})}). Execute the requested action immediately in a single step if possible. Do NOT call ui_update unless the prompt explicitly requires replacing the UI layout.`;
+        const safeInteraction = {
+          ...(msg.view !== undefined ? { view: sanitizeUntrustedText(String(msg.view), 120) } : {}),
+          componentId: sanitizeUntrustedText(String(msg.componentId ?? ''), 120),
+          action: sanitizeUntrustedText(String(msg.action ?? ''), 120),
+          payload: msg.payload ?? {},
+        };
+        const fencedInteraction = wrapUntrustedBrowserData(
+          'ui_interaction',
+          sanitizeUntrustedText(JSON.stringify(safeInteraction), 4000),
+        );
+        const userMsg = `The user interacted with a dynamic UI component. Execute the requested action immediately in a single step if possible. Do NOT call ui_update unless the prompt explicitly requires replacing the UI layout.\n\n${fencedInteraction}`;
         sendResponse(await run('manual', userMsg));
       } else if (msgType === 'reschedule-alarm') {
         await ensureScheduled(cfg.alarmMinutes, true);
@@ -475,41 +512,103 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ─── Main loop ─────────────────────────────────────────────────────
 
+async function processRunQueue(): Promise<void> {
+  if (isProcessingRunQueue) return;
+  isProcessingRunQueue = true;
+
+  try {
+    while (runQueue.length > 0) {
+      const next = runQueue.shift()!;
+      const execPromise = executeRun(next.trigger, next.customUserMessage, next.alarmName);
+      activeRunEntryPromise = execPromise;
+
+      try {
+        const entry = await execPromise;
+        next.resolve(entry);
+      } catch (err) {
+        next.reject(err);
+      } finally {
+        activeRunEntryPromise = null;
+      }
+
+      if (runQueue.length === 0 && pendingEventRetrigger) {
+        pendingEventRetrigger = false;
+        try {
+          const count = await peekEventCount();
+          if (count > 0) {
+            runQueue.push({
+              trigger: 'event',
+              resolve: () => {},
+              reject: () => {},
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } finally {
+    isProcessingRunQueue = false;
+    activeRunEntryPromise = null;
+  }
+}
+
 async function run(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
   alarmName?: string,
 ): Promise<AuditEntry> {
-  if (activeRunPromise) {
+  const isNamedAlarm =
+    trigger === 'alarm' && Boolean(alarmName) && alarmName !== SYSTEM_ALARM_NAME;
+
+  if (isProcessingRunQueue && activeRunEntryPromise) {
     if (trigger === 'event') {
       pendingEventRetrigger = true;
+      log(`Coalescing automatic trigger 'event' while another run is in progress.`);
+      return await activeRunEntryPromise;
     }
-    if (trigger !== 'manual' && trigger !== 'onboarding-test') {
-      log(`Skipping automatic trigger '${trigger}' because another run is already in progress.`);
-      return await activeRunPromise;
+    if (trigger === 'alarm' && !isNamedAlarm) {
+      log(`Skipping system alarm trigger because another run is already in progress.`);
+      return await activeRunEntryPromise;
     }
-    try {
-      await activeRunPromise;
-    } catch {
-      // ignore
-    }
+    // Preserve named alarms, manual triggers, onboarding tests, and lifecycle runs in FIFO order
+    log(`Queuing '${trigger}'${isNamedAlarm ? ` (${alarmName})` : ''} behind active run.`);
   }
 
-  const exec = (async (): Promise<AuditEntry> => {
-    const runId = newRunId();
-    setCurrentRunId(runId);
-    const startedAt = Date.now();
-    const cfg = await getConfig();
-    const apiKey = activeKey(cfg);
+  return await new Promise<AuditEntry>((resolve, reject) => {
+    runQueue.push({ trigger, customUserMessage, alarmName, resolve, reject });
+    void processRunQueue();
+  });
+}
 
-    const runToken = {};
-    const abortController = new AbortController();
-    registerActiveRun(runToken, { runId, startedAt, trigger, abortController });
+async function executeRun(
+  trigger: AuditEntry['trigger'],
+  customUserMessage?: string,
+  alarmName?: string,
+): Promise<AuditEntry> {
+  const runId = newRunId();
+  setCurrentRunId(runId);
+  const startedAt = Date.now();
+  const runToken = {};
+  const abortController = new AbortController();
+  registerActiveRun(runToken, { runId, startedAt, trigger, abortController });
+
+  let keepalive: ReturnType<typeof startServiceWorkerKeepalive> | null = null;
+  let streamLogger: ReturnType<typeof createRunStreamLogger> | null = null;
+  let cfgProvider: Provider = 'google';
+  let cfgModel = '';
+  const toolCalls: AuditToolCall[] = [];
+  let tokens = { input: 0, output: 0, estimatedCost: 0 };
+
+  try {
+    const cfg = await getConfig();
+    cfgProvider = cfg.provider;
+    cfgModel = cfg.model;
+    const apiKey = activeKey(cfg);
 
     if (trigger === 'event') {
       const cb = await checkEventRunCircuitBreaker({ maxRuns: 12, windowMs: 5 * 60_000 });
       if (!cb.allowed) {
-        unregisterActiveRun(runToken);
         const retrySec = Math.ceil(cb.retryAfterMs / 1000);
         const msg = `Event run rate-limited (${cb.recentCount} event runs in 5m; retry in ~${retrySec}s). Queued events preserved.`;
         log(msg);
@@ -543,156 +642,156 @@ async function run(
       void chrome.storage.local.set({ [LAST_SCHEDULED_RUN_KEY]: startedAt }).catch(() => {});
     }
 
-  if (!apiKey) {
-    unregisterActiveRun(runToken);
-    const entry: AuditEntry = {
-      runId,
-      startedAt,
-      finishedAt: Date.now(),
-      trigger,
-      status: 'skipped',
-      provider: cfg.provider,
-      model: cfg.model,
-      summary: `skipped: no ${cfg.provider} API key configured (open the options page to set one)`,
-      toolCalls: [],
-      tokens: { input: 0, output: 0, estimatedCost: 0 },
-    };
-    await writeAudit(entry);
-    void emitAgentLog(
-      {
+    if (!apiKey) {
+      const entry: AuditEntry = {
         runId,
-        channel: 'error',
-        title: `Run skipped: No ${cfg.provider} API key configured`,
-        body: 'Please open extension settings to configure an API key.',
-      },
-      'Missing API key',
+        startedAt,
+        finishedAt: Date.now(),
+        trigger,
+        status: 'skipped',
+        provider: cfg.provider,
+        model: cfg.model,
+        summary: `skipped: no ${cfg.provider} API key configured (open the options page to set one)`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+      await writeAudit(entry);
+      void emitAgentLog(
+        {
+          runId,
+          channel: 'error',
+          title: `Run skipped: No ${cfg.provider} API key configured`,
+          body: 'Please open extension settings to configure an API key.',
+        },
+        'Missing API key',
+      );
+      return entry;
+    }
+
+    keepalive = startServiceWorkerKeepalive(abortController);
+    const basePrompt = await loadPrompt();
+    const customTools = await buildToolSet(basePrompt);
+    const providerTools = filterProviderTools(
+      getProviderTools(cfg.provider, apiKey),
+      cfg.disabledProviderTools,
     );
-    return entry;
-  }
+    // Merge: custom tools win on name conflict (never expected, but let's
+    // be deterministic if anthropic ever ships a tool named the same as
+    // one of ours).
+    const tools = { ...providerTools, ...customTools };
+    const codeModePrompt = await buildRuntimeCodeModePrompt(tools);
+    const prompt = codeModePrompt ? `${basePrompt}\n\n${codeModePrompt}` : basePrompt;
+    const pendingByName = new Map<string, Array<{ at: number; args: unknown }>>();
 
-  const keepalive = startServiceWorkerKeepalive(abortController);
-  const basePrompt = await loadPrompt();
-  const customTools = await buildToolSet(basePrompt);
-  const providerTools = filterProviderTools(
-    getProviderTools(cfg.provider, apiKey),
-    cfg.disabledProviderTools,
-  );
-  // Merge: custom tools win on name conflict (never expected, but let's
-  // be deterministic if anthropic ever ships a tool named the same as
-  // one of ours).
-  const tools = { ...providerTools, ...customTools };
-  const codeModePrompt = await buildRuntimeCodeModePrompt(tools);
-  const prompt = codeModePrompt ? `${basePrompt}\n\n${codeModePrompt}` : basePrompt;
-  const toolCalls: AuditToolCall[] = [];
-  const pendingByName = new Map<string, { at: number; args: unknown }>();
-  let tokens = { input: 0, output: 0, estimatedCost: 0 };
+    setActiveRunToolContext({
+      runId,
+      tools,
+      recordToolCall: (call) => toolCalls.push(call),
+      signal: abortController.signal,
+    });
 
-  setActiveRunToolContext({
-    runId,
-    tools,
-    recordToolCall: (call) => toolCalls.push(call),
-  });
+    streamLogger = createRunStreamLogger(runId);
+    const { userMessage, contextSummary } = await composeUserMessage(trigger, customUserMessage);
+    updateActiveRunContext(runToken, contextSummary);
 
-  const streamLogger = createRunStreamLogger(runId);
-  const { userMessage, contextSummary } = await composeUserMessage(trigger, customUserMessage);
-  updateActiveRunContext(runToken, contextSummary);
+    const hooks: AgentHooks = {
+      onStepStart: async (event) => {
+        if (abortController.signal.aborted) {
+          throw new Error('Run stopped by user');
+        }
+        streamLogger?.setStep(event.step);
+        const stepTitle = `Step ${event.step + 1} (${event.tokensSoFar} tokens)`;
+        const stepBody = undefined;
 
-  const hooks: AgentHooks = {
-    onStepStart: async (event) => {
-      if (abortController.signal.aborted) {
-        throw new Error('Run stopped by user');
-      }
-      streamLogger.setStep(event.step);
-      const stepTitle = `Step ${event.step + 1} (${event.tokensSoFar} tokens)`;
-      const stepBody = undefined;
-
-      void emitAgentLog(
-        {
-          runId,
-          channel: 'step-start',
-          step: event.step,
-          title: stepTitle,
-          body: stepBody,
-          data: { ...event, contextSummary },
-        },
-        stepTitle,
-      );
-    },
-    onPreToolUse: async (event) => {
-      if (abortController.signal.aborted) {
-        throw new Error('Run stopped by user');
-      }
-      recordToolMutationFromCall(event.toolName, event.args);
-      streamLogger.flush();
-      pendingByName.set(`${event.step}:${event.toolName}`, {
-        at: Date.now(),
-        args: event.args,
-      });
-      void emitAgentLog(
-        {
-          runId,
-          channel: 'tool-call',
-          step: event.step,
-          title: `Calling tool: ${event.toolName}`,
-          data: event.args,
-        },
-        `Executing ${event.toolName}...`,
-      );
-      return { decision: 'allow' };
-    },
-    onPostToolUse: async (event) => {
-      streamLogger.flush();
-      const key = `${event.step}:${event.toolName}`;
-      const pending = pendingByName.get(key);
-      pendingByName.delete(key);
-      recordToolMutationFromCall(event.toolName, pending?.args ?? event.args, event.result);
-      toolCalls.push({
-        at: pending?.at ?? Date.now(),
-        name: event.toolName,
-        args: pending?.args ?? event.args,
-        durationMs: event.durationMs,
-        result: event.result,
-      });
-      void emitAgentLog(
-        {
-          runId,
-          channel: 'tool-result',
-          step: event.step,
-          title: `Tool completed: ${event.toolName} (${event.durationMs}ms)`,
-          data: event.result,
+        void emitAgentLog(
+          {
+            runId,
+            channel: 'step-start',
+            step: event.step,
+            title: stepTitle,
+            body: stepBody,
+            data: { ...event, contextSummary },
+          },
+          stepTitle,
+        );
+      },
+      onPreToolUse: async (event) => {
+        if (abortController.signal.aborted) {
+          throw new Error('Run stopped by user');
+        }
+        recordToolMutationFromCall(event.toolName, event.args);
+        streamLogger?.flush();
+        const key = `${event.step}:${event.toolName}`;
+        const queue = pendingByName.get(key) ?? [];
+        queue.push({ at: Date.now(), args: event.args });
+        pendingByName.set(key, queue);
+        void emitAgentLog(
+          {
+            runId,
+            channel: 'tool-call',
+            step: event.step,
+            title: `Calling tool: ${event.toolName}`,
+            data: event.args,
+          },
+          `Executing ${event.toolName}...`,
+        );
+        return { decision: 'allow' };
+      },
+      onPostToolUse: async (event) => {
+        streamLogger?.flush();
+        const key = `${event.step}:${event.toolName}`;
+        const queue = pendingByName.get(key);
+        const pending = queue?.shift();
+        if (queue && queue.length === 0) {
+          pendingByName.delete(key);
+        }
+        recordToolMutationFromCall(event.toolName, pending?.args ?? event.args, event.result);
+        toolCalls.push({
+          at: pending?.at ?? Date.now(),
+          name: event.toolName,
+          args: pending?.args ?? event.args,
           durationMs: event.durationMs,
-        },
-        `Completed ${event.toolName}`,
-      );
-    },
-    onUsage: async (record) => {
-      tokens.input += record.inputTokens;
-      tokens.output += record.outputTokens;
-      tokens.estimatedCost += record.estimatedCost;
-      void emitAgentLog({
-        runId,
-        channel: 'usage',
-        title: `Usage: +${record.inputTokens} in / +${record.outputTokens} out ($${record.estimatedCost.toFixed(4)})`,
-        data: record,
-      });
-    },
-    onComplete: async (event) => {
-      streamLogger.flush();
-      const totalTokens = (event.usage?.totalInputTokens ?? 0) + (event.usage?.totalOutputTokens ?? 0);
-      void emitAgentLog(
-        {
+          result: event.result,
+        });
+        void emitAgentLog(
+          {
+            runId,
+            channel: 'tool-result',
+            step: event.step,
+            title: `Tool completed: ${event.toolName} (${event.durationMs}ms)`,
+            data: event.result,
+            durationMs: event.durationMs,
+          },
+          `Completed ${event.toolName}`,
+        );
+      },
+      onUsage: async (record) => {
+        tokens.input += record.inputTokens;
+        tokens.output += record.outputTokens;
+        tokens.estimatedCost += record.estimatedCost;
+        void emitAgentLog({
           runId,
-          channel: 'run-complete',
-          title: `Run complete in ${event.totalSteps} steps (${totalTokens} tokens)`,
-          body: event.result,
-          data: event.usage,
-        },
-        'Complete',
-      );
-    },
-  };
+          channel: 'usage',
+          title: `Usage: +${record.inputTokens} in / +${record.outputTokens} out ($${record.estimatedCost.toFixed(4)})`,
+          data: record,
+        });
+      },
+      onComplete: async (event) => {
+        streamLogger?.flush();
+        const totalTokens = (event.usage?.totalInputTokens ?? 0) + (event.usage?.totalOutputTokens ?? 0);
+        void emitAgentLog(
+          {
+            runId,
+            channel: 'run-complete',
+            title: `Run complete in ${event.totalSteps} steps (${totalTokens} tokens)`,
+            body: event.result,
+            data: event.usage,
+          },
+          'Complete',
+        );
+      },
+    };
 
-  try {
     const startTitle = `Agent run started (${trigger})`;
     const startBody = `Model: ${cfg.model} (${cfg.provider})`;
 
@@ -724,6 +823,7 @@ async function run(
         systemPrompt: prompt,
         tools,
         maxIterations: 12,
+        signal: abortController.signal,
         hooks,
         usage: { enabled: true, pricing: RUNTIME_PRICING },
         debug: {
@@ -770,8 +870,8 @@ async function run(
     log('run complete:', { runId, steps: entry.steps, toolCalls: entry.toolCalls.length, cost: entry.tokens.estimatedCost });
     return entry;
   } catch (err) {
-    streamLogger.flush();
-    const didTimeout = keepalive.timedOut();
+    streamLogger?.flush();
+    const didTimeout = keepalive?.timedOut() ?? false;
     const isAborted =
       !didTimeout &&
       (abortController.signal.aborted ||
@@ -798,8 +898,8 @@ async function run(
       finishedAt: Date.now(),
       trigger,
       status: isAborted ? 'stopped' : 'error',
-      provider: cfg.provider,
-      model: cfg.model,
+      provider: cfgProvider,
+      model: cfgModel,
       summary: errorMsg,
       error: err instanceof Error ? err.stack ?? err.message : String(err),
       toolCalls,
@@ -809,26 +909,10 @@ async function run(
     log('run failed:', err);
     return entry;
   } finally {
-    keepalive.stop();
+    keepalive?.stop();
     unregisterActiveRun(runToken);
     void reconcileStaleRunStatus();
     clearActiveRunToolContext();
-  }
-  })();
-
-  activeRunPromise = exec;
-  try {
-    return await exec;
-  } finally {
-    activeRunPromise = null;
-    if (pendingEventRetrigger) {
-      pendingEventRetrigger = false;
-      void peekEventCount().then((count) => {
-        if (count > 0) {
-          void run('event');
-        }
-      });
-    }
   }
 }
 
@@ -1021,9 +1105,14 @@ async function composeUserMessage(
         return {
           id: t.id,
           windowId: t.windowId,
+          index: t.index,
           groupId: t.groupId ?? -1,
           pinned: t.pinned ?? false,
           active: t.active ?? false,
+          audible: t.audible ?? false,
+          ...(t.incognito ? { incognito: true } : {}),
+          ...(t.openerTabId !== undefined ? { openerTabId: t.openerTabId } : {}),
+          ...(typeof t.lastAccessed === 'number' ? { lastAccessed: Math.round(t.lastAccessed) } : {}),
           domain,
           title: sanitizeUntrustedText(t.title ?? '', 120),
           url: sanitizeUntrustedText(urlStr, 200),
@@ -1092,10 +1181,110 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   const runId = newRunId();
   const startedAt = Date.now();
   const base = await getConfig();
+  const baseStaticCfg = await getStaticConfig();
+  let staticCfg: StaticConfig = baseStaticCfg;
+  if (baseStaticCfg.ui?.showStudio === true) {
+    try {
+      const overrideRes = await chrome.storage.local.get('studioLiveOverride');
+      const liveOverride = overrideRes.studioLiveOverride as StudioLiveOverride | undefined;
+      if (liveOverride?.enabled && liveOverride.config) {
+        staticCfg = {
+          ...baseStaticCfg,
+          ...liveOverride.config,
+          ui: { ...(baseStaticCfg.ui || {}), ...(liveOverride.config.ui || {}) },
+          features: { ...(baseStaticCfg.features || {}), ...(liveOverride.config.features || {}) },
+        };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const allowedProviders =
+    staticCfg.providers?.allowed && staticCfg.providers.allowed.length > 0
+      ? staticCfg.providers.allowed
+      : (['anthropic', 'google', 'openai'] as Provider[]);
+
+  const requestedProvider = patch?.provider;
+  let effectiveProvider: Provider = base.provider;
+  if (requestedProvider !== undefined) {
+    if (staticCfg.providers?.lockProvider && requestedProvider !== base.provider) {
+      return {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger: 'onboarding-test',
+        status: 'error',
+        provider: base.provider,
+        model: base.model,
+        summary: `Provider '${requestedProvider}' is disallowed because provider selection is locked by extension policy.`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+    }
+    if (!allowedProviders.includes(requestedProvider)) {
+      return {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger: 'onboarding-test',
+        status: 'error',
+        provider: base.provider,
+        model: base.model,
+        summary: `Provider '${requestedProvider}' is not in the allowed providers list.`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+    }
+    effectiveProvider = requestedProvider;
+  }
+
+  const allowedModels = staticCfg.models?.allowed?.[effectiveProvider];
+  const requestedModel =
+    typeof patch?.model === 'string' && patch.model.trim() ? patch.model.trim() : undefined;
+  let effectiveModel = base.model;
+  if (requestedModel !== undefined) {
+    if (staticCfg.models?.lockModel && requestedModel !== base.model) {
+      return {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger: 'onboarding-test',
+        status: 'error',
+        provider: effectiveProvider,
+        model: base.model,
+        summary: `Model '${requestedModel}' is disallowed because model selection is locked by extension policy.`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+    }
+    if (
+      staticCfg.models?.allowCustomModelInput === false &&
+      Array.isArray(allowedModels) &&
+      allowedModels.length > 0 &&
+      !allowedModels.includes(requestedModel)
+    ) {
+      return {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger: 'onboarding-test',
+        status: 'error',
+        provider: effectiveProvider,
+        model: base.model,
+        summary: `Model '${requestedModel}' is not in the allowed models list for '${effectiveProvider}'.`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+    }
+    effectiveModel = requestedModel;
+  }
+
   const cfg: Config = {
     ...base,
-    ...patch,
-    keys: { ...base.keys, ...(patch.keys ?? {}) },
+    provider: effectiveProvider,
+    model: effectiveModel,
+    keys: { ...base.keys, ...(patch?.keys ?? {}) },
   };
   const apiKey = activeKey(cfg);
   if (!apiKey) {
@@ -1174,13 +1363,38 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
 
 // ─── Provider wiring ───────────────────────────────────────────────
 
+function combineAbortSignals(a: AbortSignal, b: AbortSignal): AbortSignal {
+  const anyFn = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof anyFn === 'function') {
+    return anyFn([a, b]);
+  }
+  const controller = new AbortController();
+  if (a.aborted) {
+    controller.abort(a.reason);
+    return controller.signal;
+  }
+  if (b.aborted) {
+    controller.abort(b.reason);
+    return controller.signal;
+  }
+  const onAbortA = () => {
+    b.removeEventListener('abort', onAbortB);
+    controller.abort(a.reason);
+  };
+  const onAbortB = () => {
+    a.removeEventListener('abort', onAbortA);
+    controller.abort(b.reason);
+  };
+  a.addEventListener('abort', onAbortA, { once: true });
+  b.addEventListener('abort', onAbortB, { once: true });
+  return controller.signal;
+}
+
 function pickModel(provider: Provider, modelId: string, apiKey: string, abortSignal?: AbortSignal) {
   const customFetch = abortSignal
     ? (input: RequestInfo | URL, init?: RequestInit) => {
         if (init?.signal) {
-          const combined = (AbortSignal as any).any
-            ? (AbortSignal as any).any([init.signal, abortSignal])
-            : init.signal;
+          const combined = combineAbortSignals(init.signal, abortSignal);
           return fetch(input, { ...init, signal: combined });
         }
         return fetch(input, { ...init, signal: abortSignal });
@@ -1208,17 +1422,19 @@ function pickModel(provider: Provider, modelId: string, apiKey: string, abortSig
 }
 
 async function loadPrompt(): Promise<string> {
-  try {
-    const stored = await chrome.storage.local.get('studioLiveOverride');
-    const override = stored.studioLiveOverride as { enabled?: boolean; prompt?: string } | undefined;
-    if (override?.enabled && typeof override.prompt === 'string' && override.prompt.trim().length > 0) {
-      return override.prompt;
+  const baseStaticCfg = await getStaticConfig().catch(() => null);
+  if (baseStaticCfg?.ui?.showStudio === true) {
+    try {
+      const stored = await chrome.storage.local.get('studioLiveOverride');
+      const override = stored.studioLiveOverride as { enabled?: boolean; prompt?: string } | undefined;
+      if (override?.enabled && typeof override.prompt === 'string' && override.prompt.trim().length > 0) {
+        return override.prompt;
+      }
+    } catch {
+      // fallback to configured bundled prompt
     }
-  } catch {
-    // fallback to configured bundled prompt
   }
-  const staticCfg = await getStaticConfig().catch(() => null);
-  const promptPath = resolvePromptPath(staticCfg);
+  const promptPath = resolvePromptPath(baseStaticCfg);
   const url = chrome.runtime.getURL(promptPath);
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to load ${promptPath}: ${res.status}`);

@@ -9,6 +9,8 @@
  * same logs in their DevTools console and display a live visual activity drawer.
  */
 
+import { withKeyLock } from './storage/mutex';
+
 export type AgentLogChannel =
   | 'run-start'
   | 'system-prompt'
@@ -65,6 +67,70 @@ export interface RunLiveStatus {
 const LIVE_LOGS_KEY = '__pib_live_logs';
 const RUN_STATUS_KEY = '__pib_run_status';
 const MAX_LOGS = 120;
+const MAX_LOG_BODY_CHARS = 3000;
+const MAX_LOG_DATA_JSON_CHARS = 3000;
+const LOGGER_STORAGE_LOCK = 'logger_storage';
+
+function clipLogText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const suffix = `… [truncated ${text.length - maxChars} chars]`;
+  const keep = Math.max(0, maxChars - suffix.length);
+  return text.slice(0, keep) + suffix;
+}
+
+function summarizeLogData(channel: AgentLogChannel, data: unknown): unknown {
+  if (data === undefined || data === null) return data;
+
+  if (channel === 'messages') {
+    if (Array.isArray(data)) {
+      const roles = data
+        .slice(0, 20)
+        .map((m) => (m && typeof m === 'object' && 'role' in m ? String((m as { role?: unknown }).role) : 'unknown'));
+      return {
+        omitted: true,
+        messageCount: data.length,
+        roles,
+      };
+    }
+    if (typeof data === 'object' && 'messages' in data && Array.isArray((data as { messages?: unknown }).messages)) {
+      const msgs = (data as { messages: unknown[] }).messages;
+      return {
+        ...(data as Record<string, unknown>),
+        messages: `[omitted ${msgs.length} messages]`,
+      };
+    }
+  }
+
+  let candidate: unknown = data;
+  if (
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    'messages' in data &&
+    Array.isArray((data as { messages?: unknown }).messages)
+  ) {
+    const msgs = (data as { messages: unknown[] }).messages;
+    candidate = {
+      ...(data as Record<string, unknown>),
+      messages: `[omitted ${msgs.length} messages]`,
+    };
+  }
+
+  try {
+    const serialized = JSON.stringify(candidate);
+    if (serialized === undefined) return undefined;
+    if (serialized.length <= MAX_LOG_DATA_JSON_CHARS) {
+      return candidate;
+    }
+    const previewBudget = Math.max(200, MAX_LOG_DATA_JSON_CHARS - 120);
+    return {
+      _truncated: true,
+      originalLength: serialized.length,
+      preview: `${serialized.slice(0, previewBudget)}…`,
+    };
+  } catch {
+    return clipLogText(String(candidate), MAX_LOG_DATA_JSON_CHARS);
+  }
+}
 
 /** Authoritative in-memory run tracking across the Service Worker lifetime */
 const activeRunWeakMap = new WeakMap<object, ActiveRunMeta>();
@@ -125,7 +191,9 @@ export async function abortActiveRun(): Promise<boolean> {
   };
 
   try {
-    await chrome.storage.local.set({ [RUN_STATUS_KEY]: currentLiveStatus });
+    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
+      await chrome.storage.local.set({ [RUN_STATUS_KEY]: { ...currentLiveStatus } });
+    });
   } catch {
     // Ignore
   }
@@ -164,18 +232,25 @@ export async function reconcileStaleRunStatus(): Promise<RunLiveStatus> {
   }
 
   try {
-    const data = await chrome.storage.local.get(RUN_STATUS_KEY);
-    const storedStatus = data[RUN_STATUS_KEY] as RunLiveStatus | undefined;
-    if (storedStatus?.active) {
-      const resetStatus: RunLiveStatus = {
-        active: false,
-        runId: '',
-        statusText: 'Idle',
-        updatedAt: Date.now(),
-      };
-      await chrome.storage.local.set({ [RUN_STATUS_KEY]: resetStatus });
-      return resetStatus;
-    }
+    return await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
+      if (getActiveRunMeta()) {
+        return currentLiveStatus;
+      }
+      const data = await chrome.storage.local.get(RUN_STATUS_KEY);
+      const storedStatus = data[RUN_STATUS_KEY] as RunLiveStatus | undefined;
+      if (storedStatus?.active) {
+        const resetStatus: RunLiveStatus = {
+          active: false,
+          runId: '',
+          statusText: 'Idle',
+          updatedAt: Date.now(),
+        };
+        currentLiveStatus = resetStatus;
+        await chrome.storage.local.set({ [RUN_STATUS_KEY]: resetStatus });
+        return resetStatus;
+      }
+      return currentLiveStatus;
+    });
   } catch {
     // Ignore
   }
@@ -273,38 +348,51 @@ export async function emitAgentLog(
   rawEvent: Omit<AgentLogEvent, 'id' | 'timestamp'>,
   statusText?: string,
 ): Promise<AgentLogEvent> {
-  const event: AgentLogEvent = {
+  const id = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const timestamp = Date.now();
+  const consoleEvent: AgentLogEvent = {
     ...rawEvent,
-    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: Date.now(),
+    id,
+    timestamp,
   };
 
   // 1. Print directly to this service worker's DevTools console
-  printAgentLogToConsole(event);
+  printAgentLogToConsole(consoleEvent);
 
-  // 2. Append to in-memory log buffer
-  inMemoryLogs.push(event);
+  // 2. Clip body and summarize/clip data before storing in memory or chrome.storage.local
+  const storedEvent: AgentLogEvent = {
+    ...consoleEvent,
+    body: typeof consoleEvent.body === 'string'
+      ? clipLogText(consoleEvent.body, MAX_LOG_BODY_CHARS)
+      : consoleEvent.body,
+    data: summarizeLogData(consoleEvent.channel, consoleEvent.data),
+  };
+
+  // Append to in-memory log buffer
+  inMemoryLogs.push(storedEvent);
   if (inMemoryLogs.length > MAX_LOGS) {
     inMemoryLogs.shift();
   }
 
   // 3. Update live status
-  if (statusText || event.channel === 'run-start' || event.channel === 'run-complete' || event.channel === 'error') {
-    const isActive = event.channel !== 'run-complete' && event.channel !== 'error';
+  if (statusText || storedEvent.channel === 'run-start' || storedEvent.channel === 'run-complete' || storedEvent.channel === 'error') {
+    const isActive = storedEvent.channel !== 'run-complete' && storedEvent.channel !== 'error';
     currentLiveStatus = {
       active: isActive,
-      runId: event.runId,
-      step: event.step,
-      statusText: statusText || (isActive ? event.title : 'Idle'),
+      runId: storedEvent.runId,
+      step: storedEvent.step,
+      statusText: statusText || (isActive ? storedEvent.title : 'Idle'),
       updatedAt: Date.now(),
     };
   }
 
-  // 4. Persist to storage for newly opened views
+  // 4. Persist to storage serially so earlier active:true writes cannot clobber final active:false writes
   try {
-    await chrome.storage.local.set({
-      [LIVE_LOGS_KEY]: inMemoryLogs.slice(-60),
-      [RUN_STATUS_KEY]: currentLiveStatus,
+    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
+      await chrome.storage.local.set({
+        [LIVE_LOGS_KEY]: inMemoryLogs.slice(-60),
+        [RUN_STATUS_KEY]: { ...currentLiveStatus },
+      });
     });
   } catch {
     // Ignore storage issues
@@ -315,7 +403,7 @@ export async function emitAgentLog(
     chrome.runtime
       .sendMessage({
         type: 'agent-log',
-        event,
+        event: storedEvent,
         status: currentLiveStatus,
       })
       .catch(() => {});
@@ -323,7 +411,7 @@ export async function emitAgentLog(
     // Ignore if no listeners open
   }
 
-  return event;
+  return storedEvent;
 }
 
 /**
@@ -362,9 +450,11 @@ export async function clearLiveLogs(): Promise<void> {
     updatedAt: Date.now(),
   };
   try {
-    await chrome.storage.local.set({
-      [LIVE_LOGS_KEY]: [],
-      [RUN_STATUS_KEY]: currentLiveStatus,
+    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
+      await chrome.storage.local.set({
+        [LIVE_LOGS_KEY]: [],
+        [RUN_STATUS_KEY]: { ...currentLiveStatus },
+      });
     });
   } catch {
     // Ignore

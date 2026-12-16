@@ -104,7 +104,10 @@ export const IMMEDIATE_SOURCES: EventSource[] = [
     true,
     () => chrome.notifications?.onClicked,
     (emit) => {
-      const h = (id: string) => emit({ notificationId: id });
+      const h = (id: string) => {
+        if (typeof id === 'string' && id.startsWith('artifact-')) return;
+        emit({ notificationId: id });
+      };
       chrome.notifications?.onClicked?.addListener(h);
       return () => {
         try {
@@ -446,9 +449,7 @@ export const QUEUED_SOURCES: EventSource[] = [
         // ignore
       }
       const h = (state: `${chrome.idle.IdleState}`) => {
-        if (state === 'idle') {
-          emit({ state, isIdleWake: true });
-        }
+        emit({ state, isIdleWake: state === 'idle' });
       };
       api.onStateChanged.addListener(h);
       return () => {

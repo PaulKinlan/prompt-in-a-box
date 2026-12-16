@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { markAgentDownloadMutation } from '../events/mutation-guard';
+import { assertSafeDownloadFilename, assertSafeDownloadUrl } from './url-safety';
 
 export const downloadFile = tool({
   description:
@@ -15,16 +16,18 @@ export const downloadFile = tool({
     saveAs: z.boolean().optional().describe('If true, prompt the user for a save location.'),
   }),
   execute: async ({ url, filename, conflictAction, saveAs }) => {
-    markAgentDownloadMutation([], { urls: [url] });
-
     try {
+      const safeUrl = assertSafeDownloadUrl(url);
+      const safeFilename = filename !== undefined ? assertSafeDownloadFilename(filename) : undefined;
+      markAgentDownloadMutation([], { urls: [safeUrl] });
+
       const id = await chrome.downloads.download({
-        url,
-        filename,
+        url: safeUrl,
+        filename: safeFilename,
         conflictAction,
         saveAs,
       });
-      markAgentDownloadMutation([id], { urls: [url] });
+      markAgentDownloadMutation([id], { urls: [safeUrl] });
       return { ok: true, downloadId: id };
     } catch (err) {
       return {

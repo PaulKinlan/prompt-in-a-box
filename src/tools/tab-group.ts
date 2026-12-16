@@ -49,6 +49,10 @@ export const tabGroup = tool({
           tabIds: z.array(z.any()).describe('Tab IDs or objects to place in this group.'),
           windowId: z.number().optional().describe('Window ID for this group.'),
           collapsed: z.boolean().optional(),
+          allowCrossWindow: z
+            .boolean()
+            .optional()
+            .describe('When true, moves non-incognito tabs from other windows into windowId before grouping them.'),
         }),
       )
       .optional()
@@ -78,6 +82,12 @@ export const tabGroup = tool({
         "Whether the group should be collapsed. If omitted when adding to an existing group, the group's current collapsed state is preserved.",
       ),
     includePinned: z.boolean().optional().describe('Whether to allow grouping pinned tabs (default false).'),
+    allowCrossWindow: z
+      .boolean()
+      .optional()
+      .describe(
+        'When true, moves non-incognito tabs from other windows into the destination window before grouping (default false).',
+      ),
   }),
   execute: async ({
     groups,
@@ -93,14 +103,15 @@ export const tabGroup = tool({
     color,
     collapsed,
     includePinned,
+    allowCrossWindow,
   }) => {
     // Record snapshot before modifying tab groups for undo support
     await recordSortSnapshotIfNeeded();
 
     // Fetch all current tabs and tab groups in parallel for instant in-memory lookup
     const [allTabs, allGroups] = await Promise.all([
-      chrome.tabs.query({}).catch(() => []),
-      chrome.tabGroups.query({}).catch(() => []),
+      chrome.tabs.query({}).catch((): chrome.tabs.Tab[] => []),
+      chrome.tabGroups.query({}).catch((): chrome.tabGroups.TabGroup[] => []),
     ]);
 
     const tabMap = new Map<number, chrome.tabs.Tab>();
@@ -124,6 +135,7 @@ export const tabGroup = tool({
       targetColor?: 'grey' | 'blue' | 'red' | 'yellow' | 'green' | 'pink' | 'purple' | 'cyan' | 'orange';
       targetWindowId?: number;
       targetCollapsed?: boolean;
+      targetAllowCrossWindow?: boolean;
     }): Promise<ProcessGroupResult> => {
       const requestedIds: number[] = spec.requestedTabItems
         .map((item) => {
@@ -247,9 +259,34 @@ export const tabGroup = tool({
         wasCollapsed = true;
       }
 
-      let targetTabIds = liveTabs
-        .filter((t) => effectiveWindowId === undefined || t.windowId === effectiveWindowId)
-        .map((t) => t.id!);
+      let targetTabIds: number[];
+      if (spec.targetAllowCrossWindow && effectiveWindowId !== undefined && effectiveWindowId !== chrome.windows.WINDOW_ID_CURRENT) {
+        const destWindowTab = allTabs.find((t) => t.windowId === effectiveWindowId);
+        const destIncognito = destWindowTab?.incognito ?? false;
+        const eligibleTabs = liveTabs.filter((t) => (t.incognito ?? false) === destIncognito);
+        const crossWindowTabIds = eligibleTabs
+          .filter((t) => t.windowId !== effectiveWindowId)
+          .map((t) => t.id!);
+        const movedCrossWindowIds = new Set<number>();
+        if (crossWindowTabIds.length > 0) {
+          markAgentTabMutation(crossWindowTabIds);
+          for (const cid of crossWindowTabIds) {
+            try {
+              await chrome.tabs.move(cid, { windowId: effectiveWindowId, index: -1 });
+              movedCrossWindowIds.add(cid);
+            } catch {
+              // Skip tabs that cannot be moved into the target window
+            }
+          }
+        }
+        targetTabIds = eligibleTabs
+          .filter((t) => t.windowId === effectiveWindowId || movedCrossWindowIds.has(t.id!))
+          .map((t) => t.id!);
+      } else {
+        targetTabIds = liveTabs
+          .filter((t) => effectiveWindowId === undefined || t.windowId === effectiveWindowId)
+          .map((t) => t.id!);
+      }
 
       const priorGroupIds = previousTabs.map((pt) => pt.groupId).filter((gid) => gid > 0);
       if (priorGroupIds.length > 0) {
@@ -375,8 +412,9 @@ export const tabGroup = tool({
         if (resolvedTitle !== undefined) updateProps.title = resolvedTitle;
         if (resolvedColor !== undefined) updateProps.color = resolvedColor;
         updateProps.collapsed = targetCollapsed;
+        let updatedGroup: chrome.tabGroups.TabGroup | undefined;
         try {
-          await chrome.tabGroups.update(finalGroupId, updateProps);
+          updatedGroup = await chrome.tabGroups.update(finalGroupId, updateProps);
         } catch (err) {
           if (targetTabIds.length === 0 && isMissingResourceError(err)) {
             return {
@@ -386,6 +424,29 @@ export const tabGroup = tool({
               error: err instanceof Error ? err.message : String(err),
             };
           }
+        }
+        const existingRecord = groupMap.get(finalGroupId);
+        const syncedGroup: chrome.tabGroups.TabGroup = updatedGroup ?? {
+          ...(existingRecord ?? {
+            id: finalGroupId,
+            windowId: effectiveWindowId,
+            collapsed: targetCollapsed,
+            color: (resolvedColor ?? 'grey') as chrome.tabGroups.TabGroup['color'],
+            title: resolvedTitle,
+            shared: false,
+          }),
+          id: finalGroupId,
+          windowId: existingRecord?.windowId ?? effectiveWindowId,
+          collapsed: targetCollapsed,
+          ...(resolvedColor !== undefined ? { color: resolvedColor } : {}),
+          ...(resolvedTitle !== undefined ? { title: resolvedTitle } : {}),
+        };
+        groupMap.set(finalGroupId, syncedGroup);
+        const allGroupsIdx = allGroups.findIndex((g) => g.id === finalGroupId);
+        if (allGroupsIdx >= 0) {
+          allGroups[allGroupsIdx] = syncedGroup;
+        } else {
+          allGroups.push(syncedGroup);
         }
         if (targetCollapsed) {
           desiredCollapsedByGroupId.set(finalGroupId, true);
@@ -449,6 +510,7 @@ export const tabGroup = tool({
           targetColor: g.color,
           targetWindowId: g.windowId,
           targetCollapsed: g.collapsed,
+          targetAllowCrossWindow: g.allowCrossWindow ?? allowCrossWindow ?? false,
         });
         if (res && res.ok) {
           const { ok: _ok, ...groupSummary } = res;
@@ -515,6 +577,7 @@ export const tabGroup = tool({
       targetColor: color,
       targetWindowId: windowId,
       targetCollapsed: collapsed,
+      targetAllowCrossWindow: allowCrossWindow ?? false,
     });
 
     if (!singleRes) {

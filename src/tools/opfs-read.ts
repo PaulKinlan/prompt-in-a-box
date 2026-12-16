@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { opfs } from '../storage/opfs';
+import { assertSafeAgentOpfsPath } from './url-safety';
 
 export const opfsRead = tool({
   description:
@@ -8,7 +9,8 @@ export const opfsRead = tool({
   inputSchema: z.object({ path: z.string().min(1) }),
   execute: async ({ path }) => {
     try {
-      return { ok: true as const, content: await opfs.readText(path) };
+      const safePath = assertSafeAgentOpfsPath(path);
+      return { ok: true as const, content: await opfs.readText(safePath) };
     } catch (err) {
       return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
     }

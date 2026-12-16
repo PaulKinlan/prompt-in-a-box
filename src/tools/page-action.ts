@@ -1,8 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { pageAccessGate } from '../page-reader';
-
-const CAP_REF_ATTR = 'data-cap-ref';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 /**
  * Self-contained DOM action runner injected into target tab's ISOLATED world.
@@ -11,6 +10,8 @@ function pageActionInjected(
   op: 'snapshot' | 'click' | 'type' | 'select' | 'scroll' | 'wait' | 'tables',
   params: Record<string, unknown> = {}
 ) {
+  const CAP_REF_ATTR = 'data-cap-ref';
+
   function q(sel: string): Element[] {
     try {
       return Array.prototype.slice.call(document.querySelectorAll(sel));
@@ -333,7 +334,32 @@ export const findElements = tool({
         func: pageActionInjected,
         args: ['snapshot', { selector, max }],
       });
-      return { tabId: gate.tab.id, url: gate.url, ...res?.result, untrusted: true };
+      const rawResult = res?.result as
+        | {
+            elements?: Array<{ ref: number; role: string; name: string; tag: string; href?: string; type?: string }>;
+            total?: number;
+            truncated?: boolean;
+            error?: string;
+          }
+        | undefined;
+      const sanitizedResult = rawResult
+        ? {
+            ...rawResult,
+            ...(Array.isArray(rawResult.elements)
+              ? {
+                  elements: rawResult.elements.map((el) => ({
+                    ref: el.ref,
+                    role: sanitizeUntrustedText(el.role),
+                    name: sanitizeUntrustedText(el.name),
+                    tag: sanitizeUntrustedText(el.tag),
+                    ...(el.href !== undefined ? { href: sanitizeUntrustedText(el.href) } : {}),
+                    ...(el.type !== undefined ? { type: sanitizeUntrustedText(el.type) } : {}),
+                  })),
+                }
+              : {}),
+          }
+        : undefined;
+      return { tabId: gate.tab.id, url: sanitizeUntrustedText(gate.url), ...sanitizedResult, untrusted: true };
     } catch (e) {
       return { error: `Failed to find elements: ${(e as Error).message}`, tabId: gate.tab.id };
     }
@@ -514,7 +540,29 @@ export const extractTables = tool({
         func: pageActionInjected,
         args: ['tables', {}],
       });
-      return { tabId: gate.tab.id, url: gate.url, ...res?.result, untrusted: true };
+      const rawResult = res?.result as
+        | {
+            tables?: Array<{ caption: string; headers: string[]; rowCount: number; rows: string[][] }>;
+            total?: number;
+            error?: string;
+          }
+        | undefined;
+      const sanitizedResult = rawResult
+        ? {
+            ...rawResult,
+            ...(Array.isArray(rawResult.tables)
+              ? {
+                  tables: rawResult.tables.map((tbl) => ({
+                    caption: sanitizeUntrustedText(tbl.caption),
+                    headers: tbl.headers.map((h) => sanitizeUntrustedText(h)),
+                    rowCount: tbl.rowCount,
+                    rows: tbl.rows.map((row) => row.map((cell) => sanitizeUntrustedText(cell))),
+                  })),
+                }
+              : {}),
+          }
+        : undefined;
+      return { tabId: gate.tab.id, url: sanitizeUntrustedText(gate.url), ...sanitizedResult, untrusted: true };
     } catch (e) {
       return { error: `Failed to extract tables: ${(e as Error).message}`, tabId: gate.tab.id };
     }

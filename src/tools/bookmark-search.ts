@@ -1,5 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 export const bookmarkSearch = tool({
   description:
@@ -9,6 +10,10 @@ export const bookmarkSearch = tool({
   }),
   execute: async ({ query }) => {
     const results = await chrome.bookmarks.search(query);
-    return results.slice(0, 50).map((b) => ({ id: b.id, title: b.title, url: b.url ?? null }));
+    return results.slice(0, 50).map((b) => ({
+      id: b.id,
+      title: sanitizeUntrustedText(b.title ?? ''),
+      url: b.url ? sanitizeUntrustedText(b.url) : null,
+    }));
   },
 });

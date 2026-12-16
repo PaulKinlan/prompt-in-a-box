@@ -1,5 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 export const historySearch = tool({
   description:
@@ -18,8 +19,8 @@ export const historySearch = tool({
       maxResults: maxResults ?? 50,
     });
     return items.map((h) => ({
-      url: h.url,
-      title: h.title ?? '',
+      url: h.url !== undefined ? sanitizeUntrustedText(h.url) : undefined,
+      title: sanitizeUntrustedText(h.title ?? ''),
       lastVisitTime: h.lastVisitTime ?? null,
       visitCount: h.visitCount ?? 0,
     }));

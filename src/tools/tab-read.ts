@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { pageAccessGate, extractReadableMarkdown, countWords } from '../page-reader';
+import { pageAccessGate, extractReadableMarkdown, countWords, resolveUrl } from '../page-reader';
+import { sanitizeUntrustedText, wrapUntrustedBrowserData } from '../security/untrusted';
 
 /**
  * Tab content extraction tool: reads rendered page content, metadata, headings,
@@ -33,19 +34,25 @@ export const tabRead = tool({
   }),
   execute: async ({ tabId, id, maxChars, maxLength, format }) => {
     const resolvedTabId = tabId ?? id;
+    const selectedFormat = format ?? 'markdown';
+    const emptyBodyFields =
+      selectedFormat === 'markdown'
+        ? { markdown: '' }
+        : selectedFormat === 'text'
+        ? { content: '' }
+        : { markdown: '', content: '' };
+
     const gate = await pageAccessGate(resolvedTabId, 'read tab content');
     if (!gate.ok) {
       return {
         id: gate.tab?.id,
         tabId: gate.tab?.id,
-        title: gate.tab?.title || '',
-        url: gate.url || '',
+        title: sanitizeUntrustedText(gate.tab?.title || ''),
+        url: sanitizeUntrustedText(gate.url || ''),
         description: '',
         metaDescription: '',
         headings: [],
-        headingTexts: [],
-        markdown: '',
-        content: '',
+        ...emptyBodyFields,
         excerpt: '',
         error: gate.error,
         blocked: true,
@@ -60,21 +67,18 @@ export const tabRead = tool({
       return {
         id: targetTabId,
         tabId: targetTabId,
-        title: gate.tab.title || '',
-        url: gate.url || '',
+        title: sanitizeUntrustedText(gate.tab.title || ''),
+        url: sanitizeUntrustedText(gate.url || ''),
         description: '',
         metaDescription: '',
         headings: [],
-        headingTexts: [],
-        markdown: '',
-        content: '',
+        ...emptyBodyFields,
         excerpt: '',
         discarded: true,
       };
     }
 
     const SCRIPT_TIMEOUT_MS = 4000;
-    const selectedFormat = format ?? 'markdown';
 
     try {
       const injectionPromise = chrome.scripting.executeScript({
@@ -87,6 +91,22 @@ export const tabRead = tool({
             doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
             doc.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
             doc.querySelector('meta[name="twitter:description"]')?.getAttribute('content') ||
+            '';
+
+          // Extract <head> metadata before cloning mainEl so it is never lost
+          const canonical =
+            doc.querySelector('link[rel="canonical"]')?.getAttribute('href')?.trim() || '';
+          const byline =
+            doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="twitter:creator"]')?.getAttribute('content')?.trim() ||
+            '';
+          const published =
+            doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="publication_date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="publish-date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('time[datetime]')?.getAttribute('datetime')?.trim() ||
             '';
 
           // Extract up to 25 visible headings
@@ -102,11 +122,17 @@ export const tabRead = tool({
 
           // FAST PATH: For summary inspection (cap <= 2000), avoid heavy DOM clone & 300KB HTML serialization
           if (cap <= 2000) {
-            const rawText = (((mainEl as HTMLElement).innerText || doc.body?.innerText || '') as string).replace(/\s+/g, ' ').trim().slice(0, cap * 2);
+            const rawText = (((mainEl as HTMLElement).innerText || doc.body?.innerText || '') as string)
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, cap * 2);
             return {
               title: doc.title || '',
               url: location.href,
               metaDescription: metaDesc,
+              canonical,
+              byline,
+              published,
               headings,
               innerText: rawText,
               html: '',
@@ -122,6 +148,9 @@ export const tabRead = tool({
             title: doc.title || '',
             url: location.href,
             metaDescription: metaDesc,
+            canonical,
+            byline,
+            published,
             headings,
             innerText: (doc.body?.innerText || '').slice(0, 100_000),
             html: clone.outerHTML.slice(0, 300_000),
@@ -130,89 +159,140 @@ export const tabRead = tool({
         },
       });
 
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Script injection timed out after ${SCRIPT_TIMEOUT_MS}ms`)), SCRIPT_TIMEOUT_MS),
-      );
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`Script injection timed out after ${SCRIPT_TIMEOUT_MS}ms`)),
+          SCRIPT_TIMEOUT_MS,
+        );
+      });
 
-      const [injectionResult] = await Promise.race([injectionPromise, timeoutPromise]);
+      let injectionResult: Awaited<typeof injectionPromise>[number] | undefined;
+      try {
+        [injectionResult] = await Promise.race([injectionPromise, timeoutPromise]);
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+      }
 
       const raw = injectionResult?.result;
       if (!raw) {
         return {
           id: targetTabId,
           tabId: targetTabId,
-          title: gate.tab.title || '',
-          url: gate.url || '',
+          title: sanitizeUntrustedText(gate.tab.title || ''),
+          url: sanitizeUntrustedText(gate.url || ''),
           description: '',
           metaDescription: '',
           headings: [],
-          headingTexts: [],
-          markdown: '',
-          content: '',
+          ...emptyBodyFields,
           excerpt: '',
           error: 'Failed to extract content from tab: script returned empty result',
         };
       }
 
+      const pageUrl = raw.url || gate.url;
+      const safeHeadings = (raw.headings || []).map((h) => ({
+        level: h.level,
+        text: sanitizeUntrustedText(h.text),
+      }));
+
       if (raw.fast) {
-        const cleanExcerpt = (raw.innerText || raw.metaDescription || '').slice(0, 600);
-        return {
+        const resolvedCanonical = raw.canonical ? resolveUrl(raw.canonical, pageUrl) : pageUrl;
+        const safeUrl = sanitizeUntrustedText(pageUrl);
+        const safeCanonical = sanitizeUntrustedText(resolvedCanonical);
+        const safeTitle = sanitizeUntrustedText(raw.title || gate.tab.title || 'Untitled');
+        const safeDesc = sanitizeUntrustedText(raw.metaDescription || '');
+        const safeByline = raw.byline ? sanitizeUntrustedText(raw.byline) : null;
+        const safePublished = raw.published ? sanitizeUntrustedText(raw.published) : null;
+        const safeExcerpt = sanitizeUntrustedText((raw.innerText || raw.metaDescription || '').slice(0, 600));
+        const rawBody = (raw.innerText || '').slice(0, charCap);
+        const fencedBody = rawBody ? wrapUntrustedBrowserData('tab_read', rawBody) : '';
+
+        const output: Record<string, unknown> = {
           id: targetTabId,
           tabId: targetTabId,
-          url: raw.url || gate.url,
-          title: raw.title || gate.tab.title || 'Untitled',
-          description: raw.metaDescription || cleanExcerpt.slice(0, 200),
-          metaDescription: raw.metaDescription || null,
+          url: safeUrl,
+          canonicalUrl: safeCanonical,
+          title: safeTitle,
+          description: safeDesc || safeExcerpt.slice(0, 200),
+          metaDescription: safeDesc || null,
           meta: {
-            description: raw.metaDescription || '',
+            description: safeDesc,
+            canonical: safeCanonical,
+            byline: safeByline,
+            published: safePublished,
           },
-          headings: raw.headings,
-          headingTexts: (raw.headings || []).map((h: any) => h.text),
+          headings: safeHeadings,
           wordCount: countWords(raw.innerText),
-          excerpt: cleanExcerpt,
-          markdown: raw.innerText.slice(0, charCap),
-          content: raw.innerText.slice(0, charCap),
+          excerpt: safeExcerpt,
           links: [],
           untrusted: true,
         };
+
+        if (selectedFormat === 'markdown' || selectedFormat === 'both') {
+          output.markdown = fencedBody;
+        }
+        if (selectedFormat === 'text' || selectedFormat === 'both') {
+          output.content = fencedBody;
+        }
+
+        return output;
       }
 
       const readable = extractReadableMarkdown(raw.html, {
-        url: raw.url || gate.url,
+        url: pageUrl,
         title: raw.title || gate.tab.title,
         maxBytes: charCap * 2,
       });
 
-      const cleanExcerpt = (raw.innerText || readable.markdown || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 600);
-      const cleanDesc = raw.metaDescription || '';
+      const resolvedCanonical = raw.canonical
+        ? resolveUrl(raw.canonical, pageUrl)
+        : readable.canonicalUrl || pageUrl;
+      const resolvedByline = raw.byline || readable.byline || null;
+      const resolvedPublished = raw.published || readable.published || null;
+
+      const safeUrl = sanitizeUntrustedText(pageUrl);
+      const safeCanonical = sanitizeUntrustedText(resolvedCanonical);
+      const safeTitle = sanitizeUntrustedText(readable.title || raw.title || gate.tab.title || 'Untitled');
+      const safeDesc = sanitizeUntrustedText(raw.metaDescription || '');
+      const safeByline = resolvedByline ? sanitizeUntrustedText(resolvedByline) : null;
+      const safePublished = resolvedPublished ? sanitizeUntrustedText(resolvedPublished) : null;
+      const safeExcerpt = sanitizeUntrustedText(
+        (raw.innerText || readable.markdown || '').replace(/\s+/g, ' ').trim().slice(0, 600),
+      );
+      const safeLinks = readable.links.slice(0, 30).map((l) => ({
+        text: sanitizeUntrustedText(l.text),
+        href: sanitizeUntrustedText(l.href),
+      }));
 
       const output: Record<string, unknown> = {
         id: targetTabId,
         tabId: targetTabId,
-        url: raw.url || gate.url,
-        title: readable.title || raw.title || gate.tab.title || 'Untitled',
-        description: cleanDesc,
-        metaDescription: cleanDesc || null,
+        url: safeUrl,
+        canonicalUrl: safeCanonical,
+        title: safeTitle,
+        description: safeDesc,
+        metaDescription: safeDesc || null,
         meta: {
-          description: cleanDesc,
-          byline: readable.byline,
-          published: readable.published,
+          description: safeDesc,
+          canonical: safeCanonical,
+          byline: safeByline,
+          published: safePublished,
         },
-        headings: raw.headings,
-        headingTexts: (raw.headings || []).map((h) => h.text),
+        headings: safeHeadings,
         wordCount: readable.wordCount,
-        excerpt: cleanExcerpt,
-        markdown: readable.markdown.slice(0, charCap),
-        content: (raw.innerText || readable.markdown || '').slice(0, charCap),
-        links: readable.links.slice(0, 30),
+        excerpt: safeExcerpt,
+        links: safeLinks,
         untrusted: true,
       };
 
-      if (selectedFormat === 'text') {
-        output.markdown = '';
+      if (selectedFormat === 'markdown' || selectedFormat === 'both') {
+        const mdSlice = readable.markdown.slice(0, charCap);
+        output.markdown = mdSlice ? wrapUntrustedBrowserData('tab_read', mdSlice) : '';
+      }
+      if (selectedFormat === 'text' || selectedFormat === 'both') {
+        const textSlice = (raw.innerText || readable.markdown || '').slice(0, charCap);
+        output.content = textSlice ? wrapUntrustedBrowserData('tab_read', textSlice) : '';
       }
 
       return output;
@@ -220,14 +300,12 @@ export const tabRead = tool({
       return {
         id: targetTabId,
         tabId: targetTabId,
-        title: gate.tab.title || '',
-        url: gate.url || '',
+        title: sanitizeUntrustedText(gate.tab.title || ''),
+        url: sanitizeUntrustedText(gate.url || ''),
         description: '',
         metaDescription: '',
         headings: [],
-        headingTexts: [],
-        markdown: '',
-        content: '',
+        ...emptyBodyFields,
         excerpt: '',
         error: `Failed to read tab content: ${(err as Error).message}`,
         blocked: String(err).includes('ExtensionsSettings policy'),
@@ -259,7 +337,7 @@ export const capturePage = tool({
       return {
         error: gate.error,
         tabId: gate.tab?.id,
-        url: gate.url,
+        url: gate.url ? sanitizeUntrustedText(gate.url) : gate.url,
       };
     }
 
@@ -269,8 +347,8 @@ export const capturePage = tool({
     if (gate.tab.discarded) {
       return {
         tabId: targetTabId,
-        url: gate.url,
-        title: gate.tab.title || '',
+        url: sanitizeUntrustedText(gate.url),
+        title: sanitizeUntrustedText(gate.tab.title || ''),
         byline: undefined,
         published: undefined,
         wordCount: 0,
@@ -288,6 +366,21 @@ export const capturePage = tool({
         world: 'ISOLATED',
         func: () => {
           const doc = document;
+          const canonical =
+            doc.querySelector('link[rel="canonical"]')?.getAttribute('href')?.trim() || '';
+          const byline =
+            doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="twitter:creator"]')?.getAttribute('content')?.trim() ||
+            '';
+          const published =
+            doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="publication_date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="publish-date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('meta[name="date"]')?.getAttribute('content')?.trim() ||
+            doc.querySelector('time[datetime]')?.getAttribute('datetime')?.trim() ||
+            '';
+
           const mainEl = doc.querySelector('main, article, [role="main"]') || doc.body || doc.documentElement;
           const clone = mainEl.cloneNode(true) as HTMLElement;
           clone.querySelectorAll('script, style, noscript, svg, canvas, iframe').forEach((n) => n.remove());
@@ -295,44 +388,68 @@ export const capturePage = tool({
           return {
             title: doc.title,
             url: location.href,
+            canonical,
+            byline,
+            published,
             html: clone.outerHTML.slice(0, 400_000),
           };
         },
       });
 
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Script injection timed out after ${SCRIPT_TIMEOUT_MS}ms`)), SCRIPT_TIMEOUT_MS),
-      );
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`Script injection timed out after ${SCRIPT_TIMEOUT_MS}ms`)),
+          SCRIPT_TIMEOUT_MS,
+        );
+      });
 
-      const [injectionResult] = await Promise.race([injectionPromise, timeoutPromise]);
+      let injectionResult: Awaited<typeof injectionPromise>[number] | undefined;
+      try {
+        [injectionResult] = await Promise.race([injectionPromise, timeoutPromise]);
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+      }
 
       const raw = injectionResult?.result;
       if (!raw) {
         return { error: 'Failed to capture page: script returned empty result', tabId: targetTabId };
       }
 
+      const pageUrl = raw.url || gate.url;
       const readable = extractReadableMarkdown(raw.html, {
-        url: raw.url || gate.url,
+        url: pageUrl,
         title: raw.title || gate.tab.title,
         maxBytes: charCap * 2,
       });
 
+      const resolvedCanonical = raw.canonical
+        ? resolveUrl(raw.canonical, pageUrl)
+        : readable.source_url || pageUrl;
+      const resolvedByline = raw.byline || readable.byline || null;
+      const resolvedPublished = raw.published || readable.published || null;
+      const mdSlice = readable.markdown.slice(0, charCap);
+
       return {
         tabId: targetTabId,
-        url: readable.source_url,
-        title: readable.title,
-        byline: readable.byline,
-        published: readable.published,
+        url: sanitizeUntrustedText(resolvedCanonical),
+        canonicalUrl: sanitizeUntrustedText(resolvedCanonical),
+        title: sanitizeUntrustedText(readable.title),
+        byline: resolvedByline ? sanitizeUntrustedText(resolvedByline) : null,
+        published: resolvedPublished ? sanitizeUntrustedText(resolvedPublished) : null,
         wordCount: readable.wordCount,
-        markdown: readable.markdown.slice(0, charCap),
-        links: readable.links.slice(0, 50),
+        markdown: mdSlice ? wrapUntrustedBrowserData('capture_page', mdSlice) : '',
+        links: readable.links.slice(0, 50).map((l) => ({
+          text: sanitizeUntrustedText(l.text),
+          href: sanitizeUntrustedText(l.href),
+        })),
         untrusted: true,
       };
     } catch (err) {
       return {
         error: `Failed to capture page: ${(err as Error).message}`,
         tabId: targetTabId,
-        url: gate.url,
+        url: sanitizeUntrustedText(gate.url),
       };
     }
   },

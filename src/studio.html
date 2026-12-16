@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:;"
+      content="default-src 'self'; script-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:;"
     />
     <title>Prompt in a Box — Extension Studio</title>
     <link rel="stylesheet" href="ui-renderer.css" />
@@ -116,6 +116,27 @@
       .btn-primary:hover:not(:disabled) {
         background: var(--color-accent-hover);
         border-color: var(--color-accent-hover);
+      }
+      .btn-secondary {
+        background: var(--color-card-muted);
+        color: var(--color-text-primary);
+        border-color: var(--color-border-strong);
+      }
+      .btn-secondary:hover:not(:disabled) {
+        background: var(--color-bg-base);
+        border-color: var(--color-accent);
+        color: var(--color-accent);
+      }
+      .btn:focus-visible,
+      .chip-btn:focus-visible,
+      .editor-tab:focus-visible,
+      .subview-tab:focus-visible,
+      .dropzone:focus-visible,
+      .log-btn:focus-visible,
+      #permSyncStatus:focus-visible {
+        outline: 2px solid var(--color-accent);
+        outline-offset: 2px;
+        box-shadow: var(--pib-focus-ring);
       }
       .btn-active-override {
         background: var(--color-success-bg);
@@ -805,7 +826,7 @@
       <aside class="studio-pane">
         <div class="pane-header">
           <span>Blueprint</span>
-          <span id="projectSavedIndicator" style="font-size: 10px; color: var(--color-success); display: none;">Saved</span>
+          <span id="projectSavedIndicator" role="status" aria-live="polite" style="font-size: 10px; color: var(--color-success); display: none;">Saved</span>
         </div>
 
         <div class="pane-scrollable">
@@ -851,7 +872,7 @@
             <textarea id="aiPromptInput" placeholder="Describe the extension you want to build (e.g. 'A smart bookmark hygiene assistant that detects duplicates and archives stale links')..."></textarea>
 
             <!-- Dropzone for Inspiration -->
-            <div id="dropzone" class="dropzone">
+            <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Drop or select inspiration images, mockups, or specs">
               <input type="file" id="fileInput" multiple accept="image/*,.svg,.pdf,.md,.txt,.json" style="display: none;" />
               <div class="dropzone-label">
                 <span>Drop images, mockups, or specs</span>
@@ -863,10 +884,15 @@
               <div>
                 <label for="aiModelSelect">Model</label>
                 <select id="aiModelSelect">
-                  <option value="gemini-3.8-flash">Gemini 3.8 Flash (Fastest)</option>
-                  <option value="gemini-4-argon">Gemini 4 Argon (Pro)</option>
-                  <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
-                  <option value="gpt-6.1-sol">GPT-6.1 Sol</option>
+                  <optgroup label="Google (Gemini)">
+                    <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                  </optgroup>
+                  <optgroup label="Anthropic (Claude)">
+                    <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
+                  </optgroup>
+                  <optgroup label="OpenAI (GPT)">
+                    <option value="gpt-6.1-sol">gpt-6.1-sol</option>
+                  </optgroup>
                 </select>
               </div>
               <div style="display: flex; align-items: flex-end; gap: 6px;">
@@ -884,7 +910,7 @@
               <span>Generate icon with blueprint</span>
             </label>
 
-            <div id="aiProgressText" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
+            <div id="aiProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
           </div>
 
           <!-- Icon Designer Card (LLM-Powered + Configurable) -->
@@ -995,7 +1021,7 @@
               </button>
             </div>
 
-            <div id="iconAiProgressText" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
+            <div id="iconAiProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
           </div>
 
           <!-- Chrome Permissions Card -->
@@ -1109,11 +1135,11 @@
 
       <!-- ─── Center Column: Tabbed Editor & Snippets ────────────────── -->
       <section class="studio-pane">
-        <div class="tab-bar">
-          <div id="tabPrompt" class="editor-tab active" data-tab="prompt">prompt.md</div>
-          <div id="tabManifest" class="editor-tab" data-tab="manifest">manifest.json</div>
-          <div id="tabConfig" class="editor-tab" data-tab="config">config.json</div>
-          <div id="tabTools" class="editor-tab" data-tab="tools">Tools</div>
+        <div class="tab-bar" role="tablist" aria-label="Editor files">
+          <div id="tabPrompt" class="editor-tab active" data-tab="prompt" role="tab" tabindex="0" aria-selected="true">prompt.md</div>
+          <div id="tabManifest" class="editor-tab" data-tab="manifest" role="tab" tabindex="0" aria-selected="false">manifest.json</div>
+          <div id="tabConfig" class="editor-tab" data-tab="config" role="tab" tabindex="0" aria-selected="false">config.json</div>
+          <div id="tabTools" class="editor-tab" data-tab="tools" role="tab" tabindex="0" aria-selected="false">Tools</div>
         </div>
 
         <!-- Snippet Bar (shown for prompt.md) -->
@@ -1142,9 +1168,9 @@
 
         <div class="editor-statusbar">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <span id="uiValidationStatus">UI: No block</span>
+            <span id="uiValidationStatus" role="status" aria-live="polite">UI: No block</span>
             <span id="codeModeStatus">code_mode: Unchecked</span>
-            <span id="permSyncStatus" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Click to sync permissions inferred from prompt.md">Permissions: ✓ Synced</span>
+            <span id="permSyncStatus" role="button" tabindex="0" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Click to sync permissions inferred from prompt.md">Permissions: ✓ Synced</span>
           </div>
           <div>
             <span id="charCount">0 chars</span>
@@ -1154,10 +1180,10 @@
 
       <!-- ─── Right Column: Interactive UI Preview & Test Console ───── -->
       <aside class="studio-pane">
-        <div class="right-view-switcher">
-          <div id="tabPreview" class="subview-tab active">Preview</div>
-          <div id="tabRunner" class="subview-tab">Test Runner</div>
-          <div id="tabChat" class="subview-tab">Chat</div>
+        <div class="right-view-switcher" role="tablist" aria-label="Studio preview and tools">
+          <div id="tabPreview" class="subview-tab active" role="tab" tabindex="0" aria-selected="true">Preview</div>
+          <div id="tabRunner" class="subview-tab" role="tab" tabindex="0" aria-selected="false">Test Runner</div>
+          <div id="tabChat" class="subview-tab" role="tab" tabindex="0" aria-selected="false">Chat</div>
         </div>
 
         <!-- Subview A: Live Interactive UI Preview -->
@@ -1339,14 +1365,14 @@
                 Send
               </button>
             </div>
-            <div id="chatProgressText" style="display: none; font-size: 10.5px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
+            <div id="chatProgressText" role="status" aria-live="polite" style="display: none; font-size: 10.5px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
           </div>
         </div>
       </aside>
     </main>
 
     <!-- Toast Feedback -->
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script type="module" src="studio.js"></script>
   </body>

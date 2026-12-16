@@ -1,5 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 export const tabList = tool({
   description:
@@ -39,9 +40,9 @@ export const tabList = tool({
       return {
         id: t.id,
         tabId: t.id,
-        title: t.title ?? '',
-        url: urlStr,
-        domain,
+        title: sanitizeUntrustedText(t.title ?? ''),
+        url: sanitizeUntrustedText(urlStr),
+        domain: sanitizeUntrustedText(domain),
         protocol,
         canScript,
         active: t.active ?? false,

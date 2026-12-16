@@ -16,8 +16,12 @@
 import { sendToOffscreen } from './offscreen-client';
 import { emitAgentLog } from './logger';
 import { recordToolMutationFromCall } from './events/mutation-guard';
+import { withKeyLock } from './storage/mutex';
+import { getCurrentRunId, setCurrentRunId } from './action-history';
 import type { ToolSet } from 'ai';
 import type { AuditToolCall } from './audit';
+
+const BLOCKED_SANDBOX_TOOLS = new Set(['code_mode', 'run_code', 'code_scripts']);
 
 export interface CodeSession {
   execId: string;
@@ -27,22 +31,22 @@ export interface CodeSession {
   toolCallsCount: number;
   tools: ToolSet;
   recordToolCall?: (call: AuditToolCall) => void;
-  readCache?: Map<number, Promise<unknown>>;
+  readCache?: Map<string, Promise<unknown>>;
+  signal?: AbortSignal;
 }
 
 const activeSessions = new Map<string, CodeSession>();
 
-let activeRunContext: {
+export interface ActiveRunToolContext {
   runId: string;
   tools: ToolSet;
   recordToolCall?: (call: AuditToolCall) => void;
-} | null = null;
+  signal?: AbortSignal;
+}
 
-export function setActiveRunToolContext(ctx: {
-  runId: string;
-  tools: ToolSet;
-  recordToolCall?: (call: AuditToolCall) => void;
-}): void {
+let activeRunContext: ActiveRunToolContext | null = null;
+
+export function setActiveRunToolContext(ctx: ActiveRunToolContext): void {
   activeRunContext = ctx;
 }
 
@@ -106,7 +110,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   opfs_list: 'opfs_list',
   uiupdate: 'ui_update',
   ui_update: 'ui_update',
-  idleyquery: 'idle_query',
+  idlequery: 'idle_query',
   idle_query: 'idle_query',
   findelements: 'find_elements',
   find_elements: 'find_elements',
@@ -147,6 +151,10 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
     return { ok: false, error: 'Unauthorized or expired code_mode session' };
   }
 
+  if (session.signal?.aborted) {
+    return { ok: false, error: 'code_mode execution aborted' };
+  }
+
   if (session.toolCallsCount >= session.maxToolCalls) {
     return {
       ok: false,
@@ -155,14 +163,15 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
   }
 
   const rawToolName = String(msg?.toolName ?? '');
-  if (rawToolName === 'code_mode' || rawToolName === 'run_code') {
-    return { ok: false, error: 'Recursive code_mode calls are disallowed' };
+  const rawSnake = camelToSnake(rawToolName);
+  if (BLOCKED_SANDBOX_TOOLS.has(rawToolName) || BLOCKED_SANDBOX_TOOLS.has(rawSnake)) {
+    return { ok: false, error: 'Recursive code_mode or code_scripts calls are disallowed' };
   }
 
   const resolvedName = resolveToolName(rawToolName, session.tools);
   if (!resolvedName) {
     const valid = Object.keys(session.tools)
-      .filter((k) => k !== 'code_mode' && k !== 'run_code')
+      .filter((k) => !BLOCKED_SANDBOX_TOOLS.has(k))
       .join(', ');
     return {
       ok: false,
@@ -170,32 +179,41 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
     };
   }
 
+  if (BLOCKED_SANDBOX_TOOLS.has(resolvedName)) {
+    return { ok: false, error: 'Recursive code_mode or code_scripts calls are disallowed' };
+  }
+
   const toolObj = session.tools[resolvedName];
   if (!toolObj || typeof toolObj.execute !== 'function') {
     return { ok: false, error: `Tool '${resolvedName}' cannot be executed` };
   }
 
-  const args = msg?.args ?? {};
+  const rawArgs = msg?.args ?? {};
+  const normalizedArgs =
+    rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+      ? { ...(rawArgs as Record<string, unknown>) }
+      : rawArgs;
 
   // Normalize parameters and guard tab_read
   if (resolvedName === 'tab_read') {
-    if (args && typeof args === 'object' && !Array.isArray(args)) {
-      if (args.id !== undefined && args.tabId === undefined) {
-        args.tabId = args.id;
+    if (normalizedArgs && typeof normalizedArgs === 'object' && !Array.isArray(normalizedArgs)) {
+      const argObj = normalizedArgs as Record<string, unknown>;
+      if (argObj.id !== undefined && argObj.tabId === undefined) {
+        argObj.tabId = argObj.id;
       }
-      if (args.tabId !== undefined && args.id === undefined) {
-        args.id = args.tabId;
+      if (argObj.tabId !== undefined && argObj.id === undefined) {
+        argObj.id = argObj.tabId;
       }
-      if (args.maxLength !== undefined && args.maxChars === undefined) {
-        args.maxChars = args.maxLength;
+      if (argObj.maxLength !== undefined && argObj.maxChars === undefined) {
+        argObj.maxChars = argObj.maxLength;
       }
       // If tabId was explicitly passed as undefined or null, fail fast with a clear error
       // instead of silently falling back to the active tab!
       if (
-        ('tabId' in args && (args.tabId === undefined || args.tabId === null)) ||
-        ('id' in args && (args.id === undefined || args.id === null))
+        ('tabId' in argObj && (argObj.tabId === undefined || argObj.tabId === null)) ||
+        ('id' in argObj && (argObj.id === undefined || argObj.id === null))
       ) {
-        if (args.tabId === undefined || args.tabId === null) {
+        if (argObj.tabId === undefined || argObj.tabId === null) {
           return {
             ok: false,
             error:
@@ -204,14 +222,59 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
         }
       }
     }
+  }
 
-    // Deduplicate / cache tab_read calls within the same code_mode session
-    const targetTabId = typeof args?.tabId === 'number' && Number.isFinite(args.tabId) ? args.tabId : undefined;
+  // Validate tool arguments against the tool's Zod inputSchema if present
+  let args: unknown = normalizedArgs;
+  const inputSchema = (
+    toolObj as {
+      inputSchema?: {
+        safeParse?: (input: unknown) => {
+          success: boolean;
+          data?: unknown;
+          error?: {
+            message?: string;
+            issues?: Array<{ path?: Array<string | number>; message: string }>;
+          };
+        };
+      };
+    }
+  ).inputSchema;
+  if (inputSchema && typeof inputSchema.safeParse === 'function') {
+    const parsed = inputSchema.safeParse(normalizedArgs);
+    if (!parsed.success) {
+      const details = parsed.error?.issues?.length
+        ? parsed.error.issues
+            .map((issue) => `${(issue.path ?? []).join('.') || 'input'}: ${issue.message}`)
+            .join('; ')
+        : parsed.error?.message || 'Invalid tool arguments';
+      return {
+        ok: false,
+        error: `Invalid arguments for tool '${resolvedName}': ${details}`,
+      };
+    }
+    args = parsed.data;
+  }
+
+  // Deduplicate / cache tab_read calls within the same code_mode session,
+  // keyed by tabId + maxChars/maxLength + format
+  let tabReadCacheKey: string | null = null;
+  if (resolvedName === 'tab_read') {
+    const tabArg = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    const targetTabId =
+      typeof tabArg.tabId === 'number' && Number.isFinite(tabArg.tabId)
+        ? tabArg.tabId
+        : typeof tabArg.id === 'number' && Number.isFinite(tabArg.id)
+          ? tabArg.id
+          : undefined;
     if (targetTabId !== undefined) {
+      const cap = tabArg.maxChars ?? tabArg.maxLength ?? 30_000;
+      const fmt = tabArg.format ?? 'markdown';
+      tabReadCacheKey = `${targetTabId}:${String(cap)}:${String(fmt)}`;
       if (!session.readCache) {
         session.readCache = new Map();
       }
-      const existing = session.readCache.get(targetTabId);
+      const existing = session.readCache.get(tabReadCacheKey);
       if (existing) {
         try {
           const cachedResult = await existing;
@@ -220,7 +283,7 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
               runId: session.runId,
               channel: 'tool-result',
               title: `[code_mode] Using cached tab_read for tabId ${targetTabId}`,
-              data: { tabId: targetTabId, cached: true },
+              data: { tabId: targetTabId, maxChars: cap, format: fmt, cached: true },
             },
             `[code_mode] Cached tab_read (${targetTabId})`,
           );
@@ -254,9 +317,27 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
     });
   })();
 
-  if (resolvedName === 'tab_read' && typeof (args as any)?.tabId === 'number') {
+  if (tabReadCacheKey) {
     if (!session.readCache) session.readCache = new Map();
-    session.readCache.set((args as any).tabId, execPromise);
+    const cacheKey = tabReadCacheKey;
+    const trackedPromise = execPromise
+      .then((res) => {
+        if (res && typeof res === 'object' && (res as Record<string, unknown>).timedOut === true) {
+          if (session.readCache?.get(cacheKey) === trackedPromise) {
+            session.readCache.delete(cacheKey);
+          }
+        }
+        return res;
+      })
+      .catch((err) => {
+        if (session.readCache?.get(cacheKey) === trackedPromise) {
+          session.readCache.delete(cacheKey);
+        }
+        throw err;
+      });
+    session.readCache.set(cacheKey, trackedPromise);
+    // Prevent unhandled rejection warning if another caller doesn't observe trackedPromise directly
+    trackedPromise.catch(() => {});
   }
 
   try {
@@ -320,6 +401,7 @@ export async function handleCodeModeLog(msg: any): Promise<{ ok: boolean }> {
 // ─── Saved Scripts Storage ─────────────────────────────────────────────
 
 const SAVED_SCRIPTS_KEY = '__pib_saved_scripts';
+const SAVED_SCRIPTS_LOCK = 'saved_scripts';
 
 export interface SavedScriptEntry {
   name: string;
@@ -343,29 +425,31 @@ export async function saveScript(
       ? Array.from(new Set(onEvents.map((ev) => String(ev).trim()).filter(Boolean)))
       : undefined;
 
-  try {
-    const stored = await chrome.storage.local.get(SAVED_SCRIPTS_KEY);
-    const scripts = (stored[SAVED_SCRIPTS_KEY] || {}) as Record<string, SavedScriptEntry>;
-    const existing = scripts[cleanName];
-    const resolvedEvents =
-      normalizedEvents !== undefined
-        ? normalizedEvents.length > 0
-          ? normalizedEvents
-          : undefined
-        : existing?.onEvents;
+  return await withKeyLock(SAVED_SCRIPTS_LOCK, async () => {
+    try {
+      const stored = await chrome.storage.local.get(SAVED_SCRIPTS_KEY);
+      const scripts = (stored[SAVED_SCRIPTS_KEY] || {}) as Record<string, SavedScriptEntry>;
+      const existing = scripts[cleanName];
+      const resolvedEvents =
+        normalizedEvents !== undefined
+          ? normalizedEvents.length > 0
+            ? normalizedEvents
+            : undefined
+          : existing?.onEvents;
 
-    scripts[cleanName] = {
-      name: cleanName,
-      description: description !== undefined ? description.trim() || undefined : existing?.description,
-      code,
-      ...(resolvedEvents ? { onEvents: resolvedEvents } : {}),
-      updatedAt: Date.now(),
-    };
-    await chrome.storage.local.set({ [SAVED_SCRIPTS_KEY]: scripts });
-    return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err.message };
-  }
+      scripts[cleanName] = {
+        name: cleanName,
+        description: description !== undefined ? description.trim() || undefined : existing?.description,
+        code,
+        ...(resolvedEvents ? { onEvents: resolvedEvents } : {}),
+        updatedAt: Date.now(),
+      };
+      await chrome.storage.local.set({ [SAVED_SCRIPTS_KEY]: scripts });
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 }
 
 export async function loadScript(name: string): Promise<SavedScriptEntry | null> {
@@ -391,15 +475,17 @@ export async function listSavedScripts(): Promise<SavedScriptEntry[]> {
 
 export async function deleteScript(name: string): Promise<{ ok: boolean }> {
   const cleanName = name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-  try {
-    const stored = await chrome.storage.local.get(SAVED_SCRIPTS_KEY);
-    const scripts = (stored[SAVED_SCRIPTS_KEY] || {}) as Record<string, SavedScriptEntry>;
-    delete scripts[cleanName];
-    await chrome.storage.local.set({ [SAVED_SCRIPTS_KEY]: scripts });
-    return { ok: true };
-  } catch {
-    return { ok: false };
-  }
+  return await withKeyLock(SAVED_SCRIPTS_LOCK, async () => {
+    try {
+      const stored = await chrome.storage.local.get(SAVED_SCRIPTS_KEY);
+      const scripts = (stored[SAVED_SCRIPTS_KEY] || {}) as Record<string, SavedScriptEntry>;
+      delete scripts[cleanName];
+      await chrome.storage.local.set({ [SAVED_SCRIPTS_KEY]: scripts });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
 }
 
 // ─── Main Executor ─────────────────────────────────────────────────────
@@ -413,9 +499,15 @@ export interface ExecuteCodeModeOptions {
   onEvents?: string[];
   timeoutMs?: number;
   maxToolCalls?: number;
+  signal?: AbortSignal;
+  /** Optional isolated execution context (used by fast-path event scripts to avoid clobbering activeRunContext). */
+  runContext?: ActiveRunToolContext;
 }
 
-export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<{
+export async function executeCodeMode(
+  options: ExecuteCodeModeOptions,
+  signal?: AbortSignal,
+): Promise<{
   ok: boolean;
   result?: unknown;
   error?: string;
@@ -423,6 +515,19 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
   toolCallsExecuted: number;
   durationMs: number;
 }> {
+  const effectiveContext = options.runContext ?? activeRunContext;
+  const effectiveSignal = signal ?? options.signal ?? effectiveContext?.signal;
+
+  if (effectiveSignal?.aborted) {
+    return {
+      ok: false,
+      error: 'code_mode execution aborted',
+      logs: [],
+      toolCallsExecuted: 0,
+      durationMs: 0,
+    };
+  }
+
   let scriptCode = options.code;
 
   // 1. Resolve code from saved scripts if scriptName is provided
@@ -460,13 +565,20 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
     await saveScript(options.scriptName, scriptCode, options.description, options.onEvents);
   }
 
-  const runId = activeRunContext?.runId || `run_${Date.now()}`;
-  const tools = activeRunContext?.tools || {};
+  const runId = effectiveContext?.runId || `run_${Date.now()}`;
+  const rawTools = effectiveContext?.tools || {};
+  const filteredTools: ToolSet = {};
+  for (const [toolName, toolDef] of Object.entries(rawTools)) {
+    if (!BLOCKED_SANDBOX_TOOLS.has(toolName)) {
+      filteredTools[toolName] = toolDef;
+    }
+  }
+
   const maxToolCalls = Math.min(Math.max(options.maxToolCalls || 100, 1), 250);
   const timeoutMs = Math.min(Math.max(options.timeoutMs || 60_000, 1000), 180_000);
 
-  const execId = `exec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const nonce = `nonce_${Math.random().toString(36).slice(2, 10)}`;
+  const execId = `exec_${crypto.randomUUID()}`;
+  const nonce = `nonce_${crypto.randomUUID()}`;
 
   const session: CodeSession = {
     execId,
@@ -474,16 +586,15 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
     runId,
     maxToolCalls,
     toolCallsCount: 0,
-    tools,
-    recordToolCall: activeRunContext?.recordToolCall,
+    tools: filteredTools,
+    recordToolCall: effectiveContext?.recordToolCall,
+    signal: effectiveSignal,
   };
 
   activeSessions.set(execId, session);
 
-  // List tools permitted inside sandbox (omit recursive code_mode tools)
-  const allowedToolNames = Object.keys(tools).filter(
-    (name) => name !== 'code_mode' && name !== 'run_code',
-  );
+  // List tools permitted inside sandbox (recursive code_mode/code_scripts already filtered out)
+  const allowedToolNames = Object.keys(filteredTools);
 
   void emitAgentLog(
     {
@@ -495,15 +606,20 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
     'Executing sandboxed code...',
   );
 
+  const startedAt = Date.now();
+  let onAbort: (() => void) | null = null;
+
   try {
-    const outcome = await sendToOffscreen<{
+    type SandboxOutcome = {
       ok: boolean;
       result?: unknown;
       error?: string;
       stack?: string;
       logs: string[];
       durationMs: number;
-    }>({
+    };
+
+    const runPromise = sendToOffscreen<SandboxOutcome>({
       target: 'offscreen',
       kind: 'execute-sandbox-code',
       execId,
@@ -513,6 +629,37 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
       toolNames: allowedToolNames,
       timeoutMs,
     });
+
+    let outcome: SandboxOutcome;
+    if (effectiveSignal) {
+      const abortPromise = new Promise<SandboxOutcome>((resolve) => {
+        const triggerAbort = () => {
+          activeSessions.delete(execId);
+          void sendToOffscreen({
+            target: 'offscreen',
+            kind: 'cancel-sandbox-code',
+            execId,
+          }).catch(() => {});
+          resolve({
+            ok: false,
+            error: 'code_mode execution aborted',
+            logs: [],
+            durationMs: Date.now() - startedAt,
+          });
+        };
+        if (effectiveSignal.aborted) {
+          triggerAbort();
+          return;
+        }
+        onAbort = triggerAbort;
+        effectiveSignal.addEventListener('abort', triggerAbort, { once: true });
+      });
+      // Prevent unhandled rejection if runPromise rejects after abortPromise settles
+      runPromise.catch(() => {});
+      outcome = await Promise.race([runPromise, abortPromise]);
+    } else {
+      outcome = await runPromise;
+    }
 
     void emitAgentLog(
       {
@@ -551,6 +698,9 @@ export async function executeCodeMode(options: ExecuteCodeModeOptions): Promise<
       durationMs: 0,
     };
   } finally {
+    if (effectiveSignal && onAbort) {
+      effectiveSignal.removeEventListener('abort', onAbort);
+    }
     activeSessions.delete(execId);
   }
 }
@@ -597,19 +747,27 @@ export async function tryRunSavedEventScripts(
     return { handled: false };
   }
 
-  const fastPathContext = {
-    runId: `fastpath_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+  const fastPathContext: ActiveRunToolContext = {
+    runId: `fastpath_${crypto.randomUUID()}`,
     tools,
   };
-  activeRunContext = fastPathContext;
+
+  const prevRunId = getCurrentRunId();
+  setCurrentRunId(fastPathContext.runId);
 
   try {
     for (const entry of matching) {
+      // Stop if an LLM run became active between matching scripts
+      if (activeRunContext !== null) {
+        return { handled: false };
+      }
+
       const outcome = await executeCodeMode({
         scriptName: entry.name,
         input: { event, now: Date.now() },
         timeoutMs: 8000,
         maxToolCalls: 30,
+        runContext: fastPathContext,
       });
 
       if (outcome.ok) {
@@ -631,8 +789,8 @@ export async function tryRunSavedEventScripts(
 
     return { handled: false };
   } finally {
-    if (activeRunContext === fastPathContext) {
-      activeRunContext = null;
+    if (getCurrentRunId() === fastPathContext.runId) {
+      setCurrentRunId(prevRunId);
     }
   }
 }
@@ -658,7 +816,7 @@ export async function buildRuntimeCodeModePrompt(availableTools: ToolSet): Promi
     tab_list:
       'await tools.tab_list({ query?: string, windowId?: number, currentWindow?: boolean, ungroupedOnly?: boolean, includePinned?: boolean }) → returns Array<{ id: number, tabId: number, title: string, url: string, domain: string, protocol: string, canScript: boolean, active: boolean, pinned: boolean, discarded: boolean, audible: boolean, groupId: number, index: number, windowId: number }>',
     tab_read:
-      'await tools.tab_read({ tabId: number, maxLength?: number, maxChars?: number, format?: "markdown"|"text"|"both" }) → returns { id: number, tabId: number, title: string, url: string, description: string, metaDescription: string|null, meta: { description: string }, headings: Array<{ level: string, text: string }>, headingTexts: string[], excerpt: string, markdown: string, content: string, blocked?: boolean, discarded?: boolean, timedOut?: boolean, error?: string }',
+      'await tools.tab_read({ tabId: number, maxLength?: number, maxChars?: number, format?: "markdown"|"text"|"both" }) → returns { id: number, tabId: number, title: string, url: string, description: string, metaDescription: string|null, meta: { description: string, canonical?: string, byline?: string, published?: string }, headings: Array<{ level: string, text: string }>, excerpt: string, markdown?: string, content?: string, blocked?: boolean, discarded?: boolean, timedOut?: boolean, error?: string }',
     tab_group_list:
       'await tools.tab_group_list({ windowId?: number }) → returns Array<{ id: number, groupId: number, title: string, color: string, collapsed: boolean, windowId: number }>',
     tab_group:

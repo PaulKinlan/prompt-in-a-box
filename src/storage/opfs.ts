@@ -18,7 +18,13 @@ export class OPFS {
   }
 
   static splitPath(path: string): string[] {
-    return path.split('/').filter(Boolean);
+    const segments = path.split('/').filter(Boolean);
+    for (const segment of segments) {
+      if (segment === '.' || segment === '..') {
+        throw new Error(`Invalid OPFS path segment "${segment}" in path: "${path}"`);
+      }
+    }
+    return segments;
   }
 
   private async resolveParent(

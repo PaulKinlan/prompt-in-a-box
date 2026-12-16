@@ -204,18 +204,20 @@ async function refreshSavedScriptEvents(): Promise<void> {
 async function refreshPromptTriggers(): Promise<void> {
   try {
     let promptText = '';
-    try {
-      const stored = await chrome.storage.local.get('studioLiveOverride');
-      const override = stored.studioLiveOverride as { enabled?: boolean; prompt?: string } | undefined;
-      if (override?.enabled && typeof override.prompt === 'string' && override.prompt.trim().length > 0) {
-        promptText = override.prompt;
+    const staticCfg = await getStaticConfig().catch(() => null);
+    if (staticCfg?.ui?.showStudio === true) {
+      try {
+        const stored = await chrome.storage.local.get('studioLiveOverride');
+        const override = stored.studioLiveOverride as { enabled?: boolean; prompt?: string } | undefined;
+        if (override?.enabled && typeof override.prompt === 'string' && override.prompt.trim().length > 0) {
+          promptText = override.prompt;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
     if (!promptText) {
-      const staticCfg = await getStaticConfig().catch(() => null);
       const promptPath = resolvePromptPath(staticCfg);
       const url = chrome.runtime.getURL(promptPath);
       const res = await fetch(url);
@@ -240,27 +242,34 @@ function refreshSyncPerms(): void {
 }
 
 async function refreshAllPerms(): Promise<void> {
-  const cachedOpt = await readCachedOptionalPermissions().catch(() => []);
-  for (const perm of cachedOpt) {
-    grantedPerms.add(perm);
-  }
+  const manifestPerms = (chrome.runtime.getManifest().permissions ?? [])
+    .filter((p) => typeof p === 'string')
+    .map(String);
 
-  await new Promise<void>((resolve) => {
+  const authoritative = await new Promise<string[] | null>((resolve) => {
     try {
       if (!chrome.permissions?.getAll) {
-        resolve();
+        resolve(null);
         return;
       }
       chrome.permissions.getAll((p) => {
-        for (const perm of p?.permissions ?? []) {
-          if (typeof perm === 'string') grantedPerms.add(perm);
-        }
-        resolve();
+        resolve((p?.permissions ?? []).filter((perm) => typeof perm === 'string').map(String));
       });
     } catch {
-      resolve();
+      resolve(null);
     }
   });
+
+  if (authoritative !== null) {
+    grantedPerms.clear();
+    for (const perm of manifestPerms) grantedPerms.add(perm);
+    for (const perm of authoritative) grantedPerms.add(perm);
+  } else {
+    const cachedOpt = await readCachedOptionalPermissions().catch(() => []);
+    for (const perm of cachedOpt) {
+      grantedPerms.add(perm);
+    }
+  }
 
   void syncCachedOptionalPermissions().catch(() => {});
 }
@@ -295,13 +304,22 @@ try {
     for (const perm of p.permissions ?? []) {
       if (typeof perm === 'string') grantedPerms.delete(perm);
     }
-    refreshSyncPerms();
-    void syncCachedOptionalPermissions().catch(() => {});
+    // Re-assert manifest-required permissions without clearing other granted optional permissions
+    for (const reqPerm of chrome.runtime.getManifest().permissions ?? []) {
+      if (typeof reqPerm === 'string') grantedPerms.add(reqPerm);
+    }
     syncListeners(false);
+    void (async () => {
+      await refreshAllPerms();
+      syncListeners(false);
+    })().catch(() => {});
   });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName === 'local' && (changes.studioLiveOverride || changes[SAVED_SCRIPTS_KEY])) {
-      initReady = refreshPromptTriggers();
+      initCompleted = false;
+      initReady = refreshPromptTriggers().finally(() => {
+        initCompleted = true;
+      });
     }
   });
 } catch {

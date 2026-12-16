@@ -25,7 +25,18 @@ export interface ContextMenuEntry {
   checked?: boolean;
 }
 
-export async function readContextMenuIndex(): Promise<ContextMenuEntry[]> {
+let indexLock: Promise<void> = Promise.resolve();
+
+function withIndexLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = indexLock.then(fn, fn);
+  indexLock = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function readContextMenuIndexUnlocked(): Promise<ContextMenuEntry[]> {
   try {
     const raw = await opfs.readText(INDEX_PATH);
     const parsed = JSON.parse(raw);
@@ -35,26 +46,34 @@ export async function readContextMenuIndex(): Promise<ContextMenuEntry[]> {
   }
 }
 
+export async function readContextMenuIndex(): Promise<ContextMenuEntry[]> {
+  return await withIndexLock(() => readContextMenuIndexUnlocked());
+}
+
 export async function upsertContextMenuIndex(entry: ContextMenuEntry): Promise<void> {
-  const current = await readContextMenuIndex();
-  const existingIdx = current.findIndex((item) => item.id === entry.id);
-  if (existingIdx >= 0) {
-    current[existingIdx] = { ...current[existingIdx], ...entry };
-  } else {
-    current.push(entry);
-  }
-  await opfs.writeText(INDEX_PATH, JSON.stringify(current, null, 2));
+  return await withIndexLock(async () => {
+    const current = await readContextMenuIndexUnlocked();
+    const existingIdx = current.findIndex((item) => item.id === entry.id);
+    if (existingIdx >= 0) {
+      current[existingIdx] = { ...current[existingIdx], ...entry };
+    } else {
+      current.push(entry);
+    }
+    await opfs.writeText(INDEX_PATH, JSON.stringify(current, null, 2));
+  });
 }
 
 export async function removeContextMenuIndex(opts: { id?: string; all?: boolean }): Promise<void> {
-  if (opts.all) {
-    await opfs.writeText(INDEX_PATH, JSON.stringify([], null, 2));
-    return;
-  }
-  if (!opts.id) return;
-  const current = await readContextMenuIndex();
-  const next = current.filter((item) => item.id !== opts.id);
-  await opfs.writeText(INDEX_PATH, JSON.stringify(next, null, 2));
+  return await withIndexLock(async () => {
+    if (opts.all) {
+      await opfs.writeText(INDEX_PATH, JSON.stringify([], null, 2));
+      return;
+    }
+    if (!opts.id) return;
+    const current = await readContextMenuIndexUnlocked();
+    const next = current.filter((item) => item.id !== opts.id);
+    await opfs.writeText(INDEX_PATH, JSON.stringify(next, null, 2));
+  });
 }
 
 export const contextMenuList = tool({

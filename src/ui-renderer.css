@@ -93,10 +93,10 @@
 
 .ui-container {
   font-family: var(--pib-font);
-  background: var(--color-bg-base);
-  color: var(--color-text-primary);
+  background: var(--ui-bg-gradient, var(--color-bg-base));
+  color: var(--ui-text, var(--color-text-primary));
   padding: 16px;
-  border-radius: var(--pib-radius);
+  border-radius: var(--ui-radius, var(--pib-radius));
   max-width: 100%;
   min-height: 180px;
   box-sizing: border-box;
@@ -106,7 +106,7 @@
   font-size: 18px;
   font-weight: 700;
   margin: 0 0 14px;
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   letter-spacing: -0.015em;
   display: flex;
   align-items: center;
@@ -123,7 +123,7 @@
   font-size: 13.5px;
   font-weight: 600;
   margin: 8px 0 2px;
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   letter-spacing: -0.01em;
 }
 
@@ -1179,8 +1179,11 @@
   gap: 12px;
   padding: 8px 10px;
   background: var(--color-card-base);
+  background: color-mix(in srgb, var(--color-card-base) calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid var(--color-border);
-  border-radius: var(--pib-radius-sm);
+  border-radius: var(--ui-radius, var(--pib-radius-sm));
 }
 
 .ui-switch-text-col {
@@ -1192,7 +1195,8 @@
 .ui-switch-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
+  cursor: pointer;
 }
 
 .ui-switch-subtitle {
@@ -1244,6 +1248,12 @@
 
 .ui-switch-control input:checked + .ui-switch-slider::before {
   transform: translateX(16px);
+}
+
+.ui-switch-control input:focus-visible + .ui-switch-slider {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--color-accent-ring);
 }
 
 /* Slider / Range */
@@ -1491,8 +1501,11 @@
   display: flex;
   flex-direction: column;
   background: var(--color-card-base);
+  background: color-mix(in srgb, var(--color-card-base) calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid var(--color-border);
-  border-radius: var(--pib-radius-sm);
+  border-radius: var(--ui-radius, var(--pib-radius-sm));
   padding: 11px 12px;
   gap: 6px;
   box-shadow: var(--pib-shadow-sm);
@@ -1559,8 +1572,11 @@
   display: flex;
   flex-direction: column;
   background: var(--color-card-base);
+  background: color-mix(in srgb, var(--color-card-base) calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid var(--color-border);
-  border-radius: var(--pib-radius);
+  border-radius: var(--ui-radius, var(--pib-radius));
   overflow: hidden;
   box-shadow: var(--pib-shadow-sm);
 }
@@ -1648,6 +1664,8 @@
 .ui-carousel-dot {
   width: 6px;
   height: 6px;
+  padding: 0;
+  border: none;
   border-radius: 50%;
   background: var(--color-border);
   cursor: pointer;
@@ -1888,7 +1906,7 @@
   --btn-success-border: #bbf7d0;
 
   background: var(--ui-bg-gradient, var(--color-bg-base));
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   border: 1px solid var(--color-border);
   box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.08);
 }
@@ -1954,7 +1972,7 @@
   --btn-success-border: rgba(74, 222, 128, 0.35);
 
   background: var(--ui-bg-gradient, #0b0d13);
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   border: 1px solid var(--color-border);
   box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.65);
   border-radius: var(--ui-radius, 10px);
@@ -1962,12 +1980,12 @@
 
 .theme-dark .ui-title,
 .theme-neon-dark .ui-title {
-  color: #f8fafc;
+  color: var(--ui-text, #f8fafc);
 }
 
 .theme-dark .ui-header-element,
 .theme-neon-dark .ui-header-element {
-  color: #f8fafc;
+  color: var(--ui-text, #f8fafc);
 }
 
 .theme-dark .ui-text-element,
@@ -2005,9 +2023,12 @@
 .theme-neon-dark .ui-carousel-container,
 .theme-neon-dark .ui-task-item {
   background: #131722;
+  background: color-mix(in srgb, #131722 calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid #262f40;
   border-radius: var(--ui-radius, 8px);
-  color: #f8fafc;
+  color: var(--ui-text, #f8fafc);
   box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.5);
 }
 
@@ -2129,7 +2150,7 @@
   --btn-success-border: #cde7d3;
 
   background: var(--ui-bg-gradient, var(--color-bg-base));
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   border: 1px solid var(--color-border);
   border-radius: var(--ui-radius, 10px);
   box-shadow: 0 4px 16px -4px rgba(68, 64, 60, 0.08);
@@ -2137,7 +2158,7 @@
 
 .theme-warm-paper .ui-title,
 .theme-warm-editorial .ui-title {
-  color: #1c1917;
+  color: var(--ui-text, #1c1917);
   font-family: Georgia, Cambria, 'Times New Roman', Times, serif;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -2145,7 +2166,7 @@
 
 .theme-warm-paper .ui-header-element,
 .theme-warm-editorial .ui-header-element {
-  color: #292524;
+  color: var(--ui-text, #292524);
   font-family: Georgia, Cambria, 'Times New Roman', Times, serif;
 }
 
@@ -2185,10 +2206,13 @@
 .theme-warm-editorial .ui-carousel-container,
 .theme-warm-editorial .ui-task-item {
   background: #ffffff;
+  background: color-mix(in srgb, #ffffff calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid #e6dfd3;
   border-radius: var(--ui-radius, 8px);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  color: #1c1917;
+  color: var(--ui-text, #1c1917);
 }
 
 .theme-warm-paper .ui-metric-label,
@@ -2229,7 +2253,7 @@
   gap: 6px;
   border-radius: var(--ui-radius, 6px);
   background: var(--ui-bg-gradient, var(--color-bg-base));
-  color: var(--color-text-primary);
+  color: var(--ui-text, var(--color-text-primary));
   border: 1px solid var(--color-border);
 }
 
@@ -2304,6 +2328,9 @@
   padding: 12px 14px;
   border-radius: var(--ui-radius, 8px);
   background: var(--color-card-base, #ffffff);
+  background: color-mix(in srgb, var(--color-card-base, #ffffff) calc(var(--ui-card-opacity, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--ui-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--ui-blur, 0px));
   border: 1px solid var(--color-border, #cbd5e1);
   box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
   margin-top: 4px;
@@ -2337,18 +2364,18 @@
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
-  color: #dc2626;
-  background: rgba(220, 38, 38, 0.08);
-  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: var(--color-danger);
+  background: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .ui-progress-stop-btn:hover {
-  background: #dc2626;
-  color: #ffffff;
-  border-color: #dc2626;
+  background: var(--color-danger);
+  color: var(--color-bg-base);
+  border-color: var(--color-danger);
 }
 
 .ui-progress-stop-btn:active {
@@ -2418,7 +2445,7 @@
   line-height: 1.4;
 }
 
-.ui-progress-track {
+.ui-run-progress-card .ui-progress-track {
   width: 100%;
   height: 6px;
   border-radius: 999px;
@@ -2427,22 +2454,22 @@
   position: relative;
 }
 
-.ui-progress-fill {
+.ui-run-progress-card .ui-progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--color-accent, #2563eb), #38bdf8);
   border-radius: 999px;
   transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.status-running .ui-progress-fill {
+.ui-run-progress-card.status-running .ui-progress-fill {
   animation: progress-shimmer 1.8s ease-in-out infinite;
 }
 
-.status-complete .ui-progress-fill {
+.ui-run-progress-card.status-complete .ui-progress-fill {
   background: var(--color-success, #16a34a);
 }
 
-.status-error .ui-progress-fill {
+.ui-run-progress-card.status-error .ui-progress-fill {
   background: var(--color-danger, #dc2626);
 }
 
@@ -2629,5 +2656,25 @@
 .ui-progress-subtitle {
   font-size: 11px;
   color: var(--color-text-muted);
+}
+
+/* Global accessible keyboard focus outlines for interactive renderer widgets */
+.ui-btn:focus-visible,
+.ui-menu-btn:focus-visible,
+.ui-action-undo-btn:focus-visible,
+.ui-segment-btn:focus-visible,
+.ui-chat-chip:focus-visible,
+.ui-carousel-nav-btn:focus-visible,
+.ui-carousel-dot:focus-visible,
+.ui-file-dropzone:focus-visible,
+.ui-console-header:focus-visible,
+.ui-console-btn:focus-visible,
+.ui-progress-stop-btn:focus-visible,
+.ui-dialog-close:focus-visible,
+.toast-dismiss-btn:focus-visible,
+.ui-password-toggle:focus-visible,
+.ui-summary-header:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 

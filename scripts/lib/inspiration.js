@@ -118,7 +118,7 @@ export function parseInspirationArgs(args) {
       arg.startsWith('--image=') ||
       arg.startsWith('--file=')
     ) {
-      inspirationTargets.push(arg.split('=')[1]);
+      inspirationTargets.push(arg.slice(arg.indexOf('=') + 1));
       continue;
     }
     if (
@@ -163,7 +163,7 @@ export async function loadInspirationItem(target, log = console.log) {
   if (/^https?:\/\//i.test(target)) {
     try {
       log(`  🌐 Fetching inspiration from URL: ${target}...`);
-      const res = await fetch(target);
+      const res = await fetch(target, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const contentType = res.headers.get('content-type') || '';
 
@@ -345,7 +345,7 @@ export const inspirationAnalysisSchema = z.object({
     .describe('Deep synthesis of the core user goal, problem solved, and primary interaction loop.'),
   visualAndUi: z.object({
     hasUi: z.boolean().describe('Whether the extension should offer an interactive popup/sidepanel UI.'),
-    theme: z.enum(['default', 'glassmorphic', 'compact']).default('glassmorphic'),
+    theme: z.enum(['default', 'glassmorphic', 'compact', 'warm-paper', 'dark']).default('glassmorphic'),
     suggestedTitle: z.string().describe('Title displayed at top of the popup/sidepanel.'),
     keyMetrics: z
       .array(
@@ -411,9 +411,9 @@ export const inspirationAnalysisSchema = z.object({
         id: z.string(),
         label: z.string(),
         hint: z.string(),
-        type: z.enum(['boolean', 'select', 'text', 'number']),
-        defaultValue: z.union([z.string(), z.boolean(), z.number()]).describe('Default value'),
-        default: z.union([z.string(), z.boolean(), z.number()]).optional(),
+        type: z.enum(['boolean', 'select']),
+        defaultValue: z.union([z.string(), z.boolean()]).describe('Default value'),
+        default: z.union([z.string(), z.boolean()]).optional(),
         options: z
           .array(
             z.object({
@@ -475,6 +475,11 @@ User Guidance: "${userPrompt || '(No text prompt provided — infer entire inten
       }
     } else if (item.kind === 'svg' && item.text) {
       textPrompt += `\n--- Inspiration SVG Markup: ${item.source} ---\n${item.text}\n`;
+    } else if (item.kind === 'image' && Array.isArray(item.contextFiles) && item.contextFiles.length > 0) {
+      textPrompt += `\n--- Inspiration Context Files (from directory with ${item.source}) ---\n`;
+      for (const f of item.contextFiles) {
+        textPrompt += `\n[File: ${f.name}]\n${f.text}\n`;
+      }
     }
   }
 

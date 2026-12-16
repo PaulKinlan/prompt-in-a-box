@@ -1,5 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
+import { createArtifact } from '../artifacts';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 /**
  * sessions: get recently closed tabs and windows.
@@ -16,7 +18,13 @@ export const sessionsRecent = tool({
         count: sessions.length,
         sessions: sessions.map((s) => ({
           lastModified: s.lastModified,
-          tab: s.tab ? { id: s.tab.sessionId, title: s.tab.title, url: s.tab.url } : null,
+          tab: s.tab
+            ? {
+                id: s.tab.sessionId,
+                title: s.tab.title !== undefined ? sanitizeUntrustedText(s.tab.title) : undefined,
+                url: s.tab.url !== undefined ? sanitizeUntrustedText(s.tab.url) : undefined,
+              }
+            : null,
           window: s.window ? { id: s.window.sessionId, tabCount: s.window.tabs?.length } : null,
         })),
       };
@@ -41,8 +49,14 @@ export const sessionsRestore = tool({
         ok: true,
         restored: {
           tabId: restored.tab?.id,
-          title: restored.tab?.title,
-          url: restored.tab?.url,
+          title: restored.tab?.title !== undefined ? sanitizeUntrustedText(restored.tab.title) : undefined,
+          url: restored.tab?.url !== undefined ? sanitizeUntrustedText(restored.tab.url) : undefined,
+          ...(restored.window
+            ? {
+                windowId: restored.window.id,
+                tabCount: restored.window.tabs?.length ?? 0,
+              }
+            : {}),
         },
       };
     } catch (e) {
@@ -60,7 +74,13 @@ export const topSitesGet = tool({
   execute: async () => {
     try {
       const sites = await chrome.topSites.get();
-      return { sites: sites.slice(0, 20) };
+      return {
+        sites: sites.slice(0, 20).map((s) => ({
+          ...s,
+          title: sanitizeUntrustedText(s.title ?? ''),
+          url: sanitizeUntrustedText(s.url ?? ''),
+        })),
+      };
     } catch (e) {
       return { error: `Failed to get top sites: ${(e as Error).message}` };
     }
@@ -191,25 +211,43 @@ export const browsingDataRemove = tool({
  * pageCapture: save tab as MHTML archive.
  */
 export const pageCaptureMhtml = tool({
-  description: 'Capture a page as an MHTML archive blob.',
+  description: 'Capture a page as an MHTML archive and store it as an artifact.',
   inputSchema: z.object({
     tabId: z.number().optional().describe('Tab ID to capture (defaults to active tab).'),
   }),
   execute: async ({ tabId }) => {
     try {
-      let targetId = tabId;
-      if (!targetId) {
+      let targetTab: chrome.tabs.Tab | undefined;
+      if (tabId !== undefined) {
+        targetTab = await chrome.tabs.get(tabId).catch(() => undefined);
+      } else {
         const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-        targetId = active?.id;
+        targetTab = active;
       }
+      const targetId = tabId ?? targetTab?.id;
       if (!targetId) return { error: 'No active tab found' };
 
       const blob = await chrome.pageCapture.saveAsMHTML({ tabId: targetId });
+      if (!blob) return { error: 'MHTML capture returned empty blob' };
+
+      const mhtmlText = await blob.text();
+      const safeTitle = sanitizeUntrustedText(targetTab?.title || `MHTML capture (tab ${targetId})`, 160);
+      const safeSourceUrl = targetTab?.url ? sanitizeUntrustedText(targetTab.url, 500) : undefined;
+      const artifact = await createArtifact({
+        kind: 'text',
+        title: `MHTML: ${safeTitle}`.slice(0, 200),
+        content: mhtmlText,
+        tags: ['mhtml', 'page-capture'],
+        sourceUrl: safeSourceUrl,
+      });
+
       return {
         ok: true,
         tabId: targetId,
-        sizeBytes: blob?.size ?? 0,
-        type: blob?.type,
+        sizeBytes: blob.size,
+        type: blob.type || 'multipart/related',
+        artifactId: artifact.artifactId,
+        path: artifact.path,
       };
     } catch (e) {
       return { error: `Failed to capture MHTML: ${(e as Error).message}` };

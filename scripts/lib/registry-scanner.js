@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 
 const KNOWN_ALIASES = {
   run_code: 'code_mode',
@@ -17,8 +18,141 @@ const KNOWN_ALIASES = {
   undo_action: 'action_undo',
 };
 
+function unwrapExpression(node) {
+  let curr = node;
+  while (
+    curr &&
+    (ts.isParenthesizedExpression(curr) ||
+      ts.isAsExpression(curr) ||
+      ts.isSatisfiesExpression(curr) ||
+      ts.isNonNullExpression(curr))
+  ) {
+    curr = curr.expression;
+  }
+  return curr;
+}
+
+function extractStringLiteral(node, sourceFile) {
+  const e = unwrapExpression(node);
+  if (!e) return null;
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) {
+    return e.text;
+  }
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = extractStringLiteral(e.left, sourceFile);
+    const right = extractStringLiteral(e.right, sourceFile);
+    if (left !== null && right !== null) {
+      return left + right;
+    }
+  }
+  if (ts.isTemplateExpression(e)) {
+    let text = e.head.text;
+    for (const span of e.templateSpans) {
+      const inner = extractStringLiteral(span.expression, sourceFile);
+      text += inner !== null ? inner : `\${${span.expression.getText(sourceFile)}}`;
+      text += span.literal.text;
+    }
+    return text;
+  }
+  return null;
+}
+
+function getPropertyNameText(name, sourceFile) {
+  if (
+    ts.isIdentifier(name) ||
+    ts.isStringLiteral(name) ||
+    ts.isNumericLiteral(name) ||
+    ts.isNoSubstitutionTemplateLiteral(name)
+  ) {
+    return name.text;
+  }
+  if (ts.isComputedPropertyName(name)) {
+    return extractStringLiteral(name.expression, sourceFile);
+  }
+  return null;
+}
+
+function findZodObjectLiteral(node, varInitializers) {
+  const e = unwrapExpression(node);
+  if (!e) return null;
+  if (ts.isIdentifier(e) && varInitializers?.has(e.text)) {
+    return findZodObjectLiteral(varInitializers.get(e.text), varInitializers);
+  }
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+    if (e.expression.name.text === 'object' && e.arguments.length >= 1) {
+      const arg0 = unwrapExpression(e.arguments[0]);
+      if (arg0 && ts.isObjectLiteralExpression(arg0)) {
+        return arg0;
+      }
+    }
+    return findZodObjectLiteral(e.expression.expression, varInitializers);
+  }
+  return null;
+}
+
+function extractToolsFromFile(sourceFile) {
+  const varInitializers = new Map();
+  const toolDefs = new Map();
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      varInitializers.set(decl.name.text, decl.initializer);
+    }
+  }
+
+  for (const [symbolName, rawInit] of varInitializers.entries()) {
+    const init = unwrapExpression(rawInit);
+    if (!init || !ts.isCallExpression(init)) continue;
+    const callee = unwrapExpression(init.expression);
+    if (!callee || !ts.isIdentifier(callee) || callee.text !== 'tool') continue;
+    if (init.arguments.length === 0) continue;
+
+    const configObj = unwrapExpression(init.arguments[0]);
+    if (!configObj || !ts.isObjectLiteralExpression(configObj)) continue;
+
+    let description = 'Granted extension tool.';
+    let parameters = 'No parameters';
+
+    for (const prop of configObj.properties) {
+      if (!ts.isPropertyAssignment(prop)) continue;
+      const propName = getPropertyNameText(prop.name, sourceFile);
+      if (propName === 'description') {
+        const desc = extractStringLiteral(prop.initializer, sourceFile);
+        if (desc !== null) {
+          description = desc.trim().replace(/\s+/g, ' ');
+        }
+      } else if (propName === 'inputSchema') {
+        const objLit = findZodObjectLiteral(prop.initializer, varInitializers);
+        if (objLit) {
+          if (objLit.properties.length > 0) {
+            const inner = sourceFile.text.slice(objLit.getStart(sourceFile) + 1, objLit.getEnd() - 1);
+            parameters = inner
+              .trim()
+              .split('\n')
+              .map((line) => line.trim())
+              .filter((line) => line.length > 0)
+              .join('\n    ');
+          } else {
+            parameters = 'No parameters';
+          }
+        } else {
+          parameters = prop.initializer.getText(sourceFile).trim();
+        }
+      }
+    }
+
+    toolDefs.set(symbolName, { description, parameters });
+  }
+
+  return toolDefs;
+}
+
 /**
- * Scans src/tools/index.ts and individual tool files to extract every real tool.
+ * Scans src/tools/index.ts and individual tool files using the TypeScript
+ * Compiler API to extract every real tool, its permission, description, and
+ * inputSchema parameters.
  */
 export function scanTools(rootDir = process.cwd()) {
   const toolsDir = path.join(rootDir, 'src/tools');
@@ -29,63 +163,87 @@ export function scanTools(rootDir = process.cwd()) {
   }
 
   const indexContent = fs.readFileSync(indexFile, 'utf8');
+  const indexSf = ts.createSourceFile(indexFile, indexContent, ts.ScriptTarget.Latest, true);
 
-  // 1. Parse import statements to map symbol names to source filenames
-  // e.g. import { findElements, clickElement } from './page-action';
-  const importMap = new Map(); // symbol -> filename (relative to src/tools)
-  const importRegex = /import\s*\{([\s\S]*?)\}\s*from\s*['"]\.\/([^'"]+)['"]/g;
-  let impMatch;
-  while ((impMatch = importRegex.exec(indexContent)) !== null) {
-    const rawSymbols = impMatch[1];
-    const fileBase = impMatch[2];
-    const symbols = rawSymbols
-      .split(',')
-      .map((s) => s.trim().replace(/^type\s+/, ''))
-      .filter(Boolean);
-    for (const sym of symbols) {
-      importMap.set(sym, `${fileBase}.ts`);
-    }
-  }
-
+  // 1. Parse import statements to map local symbol names to source filenames + exported symbol names
+  const importMap = new Map(); // localSymbol -> { fileName, exportedName }
   // 2. Parse TOOLS_BY_PERMISSION mapping
-  // permission: { tool_name: symbolName, ... }
   const toolsToPermission = new Map(); // toolName -> { permission, symbolName }
-  const blockRegex = /(['"]?[\w.-]+['"]?|__always__):\s*\{([\s\S]*?)\}/g;
-  let blockMatch;
-  while ((blockMatch = blockRegex.exec(indexContent)) !== null) {
-    let perm = blockMatch[1].replace(/['"]/g, '');
-    const blockBody = blockMatch[2];
-    const entryRegex = /(\w+):\s*(\w+)/g;
-    let entryMatch;
-    while ((entryMatch = entryRegex.exec(blockBody)) !== null) {
-      const toolName = entryMatch[1];
-      const symbolName = entryMatch[2];
-      toolsToPermission.set(toolName, {
-        permission: perm === '__always__' ? 'None (Always available)' : perm,
-        symbolName,
-      });
-    }
-  }
 
-  // 3. Cache read tool files to extract descriptions and schemas
-  const fileCache = new Map();
-  function getFileContent(fileName) {
-    if (!fileCache.has(fileName)) {
-      const fullPath = path.join(toolsDir, fileName);
-      if (fs.existsSync(fullPath)) {
-        fileCache.set(fileName, fs.readFileSync(fullPath, 'utf8'));
-      } else {
-        fileCache.set(fileName, '');
+  for (const stmt of indexSf.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const spec = stmt.moduleSpecifier.text;
+      if (!spec.startsWith('./')) continue;
+      const relPath = spec.slice(2);
+      const fileName = relPath.endsWith('.ts') ? relPath : `${relPath}.ts`;
+      const namedBindings = stmt.importClause?.namedBindings;
+      if (namedBindings && ts.isNamedImports(namedBindings)) {
+        for (const el of namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const localName = el.name.text;
+          const exportedName = el.propertyName ? el.propertyName.text : localName;
+          importMap.set(localName, { fileName, exportedName });
+        }
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || decl.name.text !== 'TOOLS_BY_PERMISSION' || !decl.initializer) {
+          continue;
+        }
+        const mapObj = unwrapExpression(decl.initializer);
+        if (!mapObj || !ts.isObjectLiteralExpression(mapObj)) continue;
+
+        for (const permProp of mapObj.properties) {
+          if (!ts.isPropertyAssignment(permProp)) continue;
+          const perm = getPropertyNameText(permProp.name, indexSf);
+          const bucketObj = unwrapExpression(permProp.initializer);
+          if (!perm || !bucketObj || !ts.isObjectLiteralExpression(bucketObj)) continue;
+
+          for (const toolProp of bucketObj.properties) {
+            let toolName = null;
+            let symbolName = null;
+            if (ts.isPropertyAssignment(toolProp)) {
+              toolName = getPropertyNameText(toolProp.name, indexSf);
+              const val = unwrapExpression(toolProp.initializer);
+              if (val && ts.isIdentifier(val)) {
+                symbolName = val.text;
+              }
+            } else if (ts.isShorthandPropertyAssignment(toolProp)) {
+              toolName = toolProp.name.text;
+              symbolName = toolProp.name.text;
+            }
+            if (toolName && symbolName) {
+              toolsToPermission.set(toolName, {
+                permission: perm === '__always__' ? 'None (Always available)' : perm,
+                symbolName,
+              });
+            }
+          }
+        }
       }
     }
-    return fileCache.get(fileName);
+  }
+
+  // 3. Cache parsed tool definitions per file
+  const parsedFileCache = new Map();
+  function getToolDefsForFile(fileName) {
+    if (!parsedFileCache.has(fileName)) {
+      const fullPath = path.join(toolsDir, fileName);
+      if (fs.existsSync(fullPath)) {
+        const content = fs.readFileSync(fullPath, 'utf8');
+        const sf = ts.createSourceFile(fullPath, content, ts.ScriptTarget.Latest, true);
+        parsedFileCache.set(fileName, extractToolsFromFile(sf));
+      } else {
+        parsedFileCache.set(fileName, new Map());
+      }
+    }
+    return parsedFileCache.get(fileName);
   }
 
   const results = [];
   const seenCanonical = new Set();
 
   for (const [toolName, info] of toolsToPermission.entries()) {
-    // If it's an alias, note it on the canonical tool instead of duplicating
     const isAlias = Boolean(KNOWN_ALIASES[toolName]);
     const canonicalName = KNOWN_ALIASES[toolName] || toolName;
 
@@ -93,37 +251,16 @@ export function scanTools(rootDir = process.cwd()) {
       continue;
     }
 
-    const fileName = importMap.get(info.symbolName);
+    const importEntry = importMap.get(info.symbolName);
     let description = 'Granted extension tool.';
     let parametersStr = 'No parameters';
 
-    if (fileName) {
-      const content = getFileContent(fileName);
-      if (content) {
-        // Find the definition: export const <symbolName> = tool({ ... })
-        const symRegex = new RegExp(
-          `(?:export\\s+const\\s+${info.symbolName}\\s*=\\s*tool\\s*\\(\\{[\\s\\S]*?\\}\\);?)`,
-          'm',
-        );
-        const match = content.match(symRegex);
-        const toolSnippet = match ? match[0] : content;
-
-        // Extract description
-        const descMatch = toolSnippet.match(/description:\s*['"`]([\s\S]*?)['"`]/);
-        if (descMatch) {
-          description = descMatch[1].trim().replace(/\s+/g, ' ');
-        }
-
-        // Extract inputSchema
-        const schemaMatch = toolSnippet.match(/inputSchema:\s*(?:z|external_exports2)\.object\(\{([\s\S]*?)\}\)/);
-        if (schemaMatch) {
-          parametersStr = schemaMatch[1]
-            .trim()
-            .split('\n')
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0)
-            .join('\n    ');
-        }
+    if (importEntry) {
+      const defs = getToolDefsForFile(importEntry.fileName);
+      const def = defs.get(importEntry.exportedName);
+      if (def) {
+        description = def.description;
+        parametersStr = def.parameters;
       }
     }
 
@@ -144,7 +281,8 @@ export function scanTools(rootDir = process.cwd()) {
 }
 
 /**
- * Scans src/events/registry.ts to extract all supported event triggers.
+ * Scans src/events/registry.ts using the TypeScript Compiler API to extract
+ * all supported event triggers.
  */
 export function scanEvents(rootDir = process.cwd()) {
   const registryFile = path.join(rootDir, 'src/events/registry.ts');
@@ -153,25 +291,41 @@ export function scanEvents(rootDir = process.cwd()) {
   }
 
   const content = fs.readFileSync(registryFile, 'utf8');
-  const eventRegex = /source\(\s*['"]([^'"]+)['"]\s*,\s*(null|['"][^'"]+['"])\s*,\s*(true|false)/g;
+  const sf = ts.createSourceFile(registryFile, content, ts.ScriptTarget.Latest, true);
 
   const immediate = [];
   const queued = [];
 
-  let match;
-  while ((match = eventRegex.exec(content)) !== null) {
-    const id = match[1];
-    const permRaw = match[2];
-    const triggersRun = match[3] === 'true';
-    const permission = permRaw === 'null' ? 'None (Always on)' : permRaw.replace(/['"]/g, '');
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'source' &&
+      node.arguments.length >= 3
+    ) {
+      const id = extractStringLiteral(node.arguments[0], sf);
+      const permArg = unwrapExpression(node.arguments[1]);
+      const triggersArg = unwrapExpression(node.arguments[2]);
 
-    const entry = { id, permission, triggersRun };
-    if (triggersRun) {
-      immediate.push(entry);
-    } else {
-      queued.push(entry);
+      if (id !== null && permArg && triggersArg) {
+        const permission =
+          permArg.kind === ts.SyntaxKind.NullKeyword
+            ? 'None (Always on)'
+            : extractStringLiteral(permArg, sf) || 'None (Always on)';
+        const triggersRun = triggersArg.kind === ts.SyntaxKind.TrueKeyword;
+
+        const entry = { id, permission, triggersRun };
+        if (triggersRun) {
+          immediate.push(entry);
+        } else {
+          queued.push(entry);
+        }
+      }
     }
+    ts.forEachChild(node, visit);
   }
+
+  visit(sf);
 
   return { immediate, queued };
 }

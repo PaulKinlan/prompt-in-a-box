@@ -13,11 +13,23 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
-const repoRoot = resolve(new URL('..', import.meta.url).pathname);
-process.chdir(repoRoot);
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const examplesRoot = resolve(repoRoot, 'examples');
+
+function resolveValidatedExampleDir(exampleName) {
+  if (!exampleName || typeof exampleName !== 'string' || !/^[a-z0-9-]+$/i.test(exampleName)) {
+    throw new Error(`Invalid example slug "${exampleName}".`);
+  }
+  const exampleDir = resolve(examplesRoot, exampleName);
+  if (!exampleDir.startsWith(examplesRoot + sep)) {
+    throw new Error(`Example slug "${exampleName}" resolves outside examples/.`);
+  }
+  return exampleDir;
+}
 
 // ─── Content Hashing ───────────────────────────────────────────────────
 
@@ -26,18 +38,19 @@ process.chdir(repoRoot);
  * Ignores the 'version' and 'pack_hash' fields so that bumping the version number
  * does not alter the content hash.
  */
-export function computeExtensionContentHash(targetDir = '.') {
+export function computeExtensionContentHash(targetDir = repoRoot) {
+  const dir = targetDir === '.' ? repoRoot : resolve(targetDir);
   const hash = createHash('sha256');
 
   // 1. prompt.md
-  const promptPath = join(targetDir, 'prompt.md');
+  const promptPath = join(dir, 'prompt.md');
   if (existsSync(promptPath)) {
     hash.update('--- prompt.md ---\n');
     hash.update(readFileSync(promptPath));
   }
 
   // 2. config.json (normalized without version and pack_hash)
-  const configPath = join(targetDir, 'config.json');
+  const configPath = join(dir, 'config.json');
   if (existsSync(configPath)) {
     try {
       const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -52,7 +65,7 @@ export function computeExtensionContentHash(targetDir = '.') {
   }
 
   // 3. manifest.json (normalized without version and pack_hash)
-  const manifestPath = join(targetDir, 'manifest.json');
+  const manifestPath = join(dir, 'manifest.json');
   if (existsSync(manifestPath)) {
     try {
       const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -73,7 +86,7 @@ export function computeExtensionContentHash(targetDir = '.') {
   // 4. Icons
   const iconFiles = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png', 'icon-512.png'];
   for (const ic of iconFiles) {
-    const icPath = join(targetDir, ic);
+    const icPath = join(dir, ic);
     if (existsSync(icPath)) {
       hash.update(`--- ${ic} ---\n`);
       hash.update(readFileSync(icPath));
@@ -81,7 +94,7 @@ export function computeExtensionContentHash(targetDir = '.') {
   }
 
   // 5. Built files in dist/ (excluding sourcemaps)
-  const distDir = join(targetDir, 'dist');
+  const distDir = join(dir, 'dist');
   if (existsSync(distDir)) {
     const files = readdirSync(distDir)
       .filter((f) => !f.endsWith('.map') && !f.startsWith('.'))
@@ -157,13 +170,14 @@ function updateJsonField(filePath, updater) {
 
 export function updateMainProductVersion(newVersion, newHash) {
   // 1. package.json
-  updateJsonField('package.json', (pkg) => {
+  updateJsonField(join(repoRoot, 'package.json'), (pkg) => {
     pkg.version = newVersion;
   });
 
   // 2. package-lock.json
-  if (existsSync('package-lock.json')) {
-    updateJsonField('package-lock.json', (lock) => {
+  const lockPath = join(repoRoot, 'package-lock.json');
+  if (existsSync(lockPath)) {
+    updateJsonField(lockPath, (lock) => {
       lock.version = newVersion;
       if (lock.packages && lock.packages['']) {
         lock.packages[''].version = newVersion;
@@ -172,7 +186,7 @@ export function updateMainProductVersion(newVersion, newHash) {
   }
 
   // 3. manifest.json
-  updateJsonField('manifest.json', (m) => {
+  updateJsonField(join(repoRoot, 'manifest.json'), (m) => {
     m.version = newVersion;
     if (m.prompt_in_a_box) {
       delete m.prompt_in_a_box;
@@ -180,8 +194,9 @@ export function updateMainProductVersion(newVersion, newHash) {
   });
 
   // 4. config.json
-  if (existsSync('config.json')) {
-    updateJsonField('config.json', (cfg) => {
+  const rootConfigPath = join(repoRoot, 'config.json');
+  if (existsSync(rootConfigPath)) {
+    updateJsonField(rootConfigPath, (cfg) => {
       cfg.version = newVersion;
       if (newHash) {
         cfg.pack_hash = newHash;
@@ -193,28 +208,31 @@ export function updateMainProductVersion(newVersion, newHash) {
   }
 
   // 5. scripts/templates
-  if (existsSync('scripts/templates/manifest.json')) {
-    updateJsonField('scripts/templates/manifest.json', (m) => {
+  const tplManifest = join(repoRoot, 'scripts/templates/manifest.json');
+  if (existsSync(tplManifest)) {
+    updateJsonField(tplManifest, (m) => {
       m.version = newVersion;
       if (m.prompt_in_a_box) {
         delete m.prompt_in_a_box;
       }
     });
   }
-  if (existsSync('scripts/templates/config.json')) {
-    updateJsonField('scripts/templates/config.json', (cfg) => {
+  const tplConfig = join(repoRoot, 'scripts/templates/config.json');
+  if (existsSync(tplConfig)) {
+    updateJsonField(tplConfig, (cfg) => {
       cfg.version = newVersion;
     });
   }
-  if (existsSync('scripts/templates/studio-config.json')) {
-    updateJsonField('scripts/templates/studio-config.json', (cfg) => {
+  const tplStudioConfig = join(repoRoot, 'scripts/templates/studio-config.json');
+  if (existsSync(tplStudioConfig)) {
+    updateJsonField(tplStudioConfig, (cfg) => {
       cfg.version = newVersion;
     });
   }
 }
 
 export function updateExampleVersion(exampleName, newVersion, newHash) {
-  const exampleDir = join('examples', exampleName);
+  const exampleDir = resolveValidatedExampleDir(exampleName);
   if (!existsSync(exampleDir)) return;
 
   const manifestPath = join(exampleDir, 'manifest.json');
@@ -242,7 +260,7 @@ export function updateExampleVersion(exampleName, newVersion, newHash) {
 // ─── Sync on Pack Handler ──────────────────────────────────────────────
 
 export function syncVersionOnPack(exampleName, options = {}) {
-  const targetDir = exampleName ? join('examples', exampleName) : '.';
+  const targetDir = exampleName ? resolveValidatedExampleDir(exampleName) : repoRoot;
   const manifestPath = join(targetDir, 'manifest.json');
   const configPath = join(targetDir, 'config.json');
 
@@ -330,18 +348,20 @@ function printStatus() {
 
   // Root
   try {
-    const rootManifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
+    const rootManifest = JSON.parse(readFileSync(join(repoRoot, 'manifest.json'), 'utf8'));
     let rootConfig = {};
-    if (existsSync('config.json')) {
+    const rootConfigPath = join(repoRoot, 'config.json');
+    if (existsSync(rootConfigPath)) {
       try {
-        rootConfig = JSON.parse(readFileSync('config.json', 'utf8'));
+        rootConfig = JSON.parse(readFileSync(rootConfigPath, 'utf8'));
       } catch {}
     }
-    const rootHash = computeExtensionContentHash('.');
+    const rootHash = computeExtensionContentHash(repoRoot);
     const savedHash = rootConfig.pack_hash || rootManifest.prompt_in_a_box?.pack_hash || 'not set';
     const match = savedHash === rootHash ? '✅ current' : '⚠️ modified';
+    const rootVersion = rootManifest.version || rootConfig.version;
     console.log(`Main Product (prompt-in-a-box):`);
-    console.log(`  Version:      v${rootManifest.version}`);
+    console.log(`  Version:      ${rootVersion ? `v${rootVersion}` : '(unversioned)'}`);
     console.log(`  Content Hash: ${rootHash.slice(0, 10)}... (${match})`);
   } catch (err) {
     console.log(`Main Product error: ${err.message}`);
@@ -350,14 +370,14 @@ function printStatus() {
   console.log('─'.repeat(60));
 
   // Examples
-  if (existsSync('examples')) {
-    const examples = readdirSync('examples', { withFileTypes: true })
+  if (existsSync(examplesRoot)) {
+    const examples = readdirSync(examplesRoot, { withFileTypes: true })
       .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
       .map((d) => d.name)
       .sort();
 
     for (const ex of examples) {
-      const exDir = join('examples', ex);
+      const exDir = join(examplesRoot, ex);
       const mPath = join(exDir, 'manifest.json');
       const cPath = join(exDir, 'config.json');
       if (existsSync(mPath)) {
@@ -372,8 +392,9 @@ function printStatus() {
           const exHash = computeExtensionContentHash(exDir);
           const saved = exC.pack_hash || exM.prompt_in_a_box?.pack_hash || 'not set';
           const match = saved === exHash ? '✅ current' : '⚠️ modified';
+          const exVersion = exM.version || exC.version;
           console.log(`Example: ${ex}`);
-          console.log(`  Version:      v${exM.version}`);
+          console.log(`  Version:      ${exVersion ? `v${exVersion}` : '(inherits template version)'}`);
           console.log(`  Content Hash: ${exHash.slice(0, 10)}... (${match})`);
         } catch {
           // ignore
@@ -385,8 +406,10 @@ function printStatus() {
 }
 
 // If invoked as a CLI script
-const currentScriptUrl = import.meta.url;
-if (process.argv[1] && currentScriptUrl.endsWith(process.argv[1].replace(/.*\//, ''))) {
+const isMainModule =
+  Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
   const args = process.argv.slice(2);
 
   if (args.includes('--status') || args.includes('-s')) {
@@ -399,7 +422,7 @@ if (process.argv[1] && currentScriptUrl.endsWith(process.argv[1].replace(/.*\//,
 
   for (const arg of args) {
     if (arg.startsWith('--example=')) {
-      targetExample = arg.split('=')[1];
+      targetExample = arg.slice(arg.indexOf('=') + 1);
     } else if (['patch', 'minor', 'major'].includes(arg.toLowerCase()) || /^\d+\.\d+\.\d+$/.test(arg)) {
       releaseType = arg.toLowerCase();
     } else if (!arg.startsWith('-')) {
@@ -408,22 +431,34 @@ if (process.argv[1] && currentScriptUrl.endsWith(process.argv[1].replace(/.*\//,
   }
 
   if (targetExample) {
-    const exampleDir = join('examples', targetExample);
+    let exampleDir;
+    try {
+      exampleDir = resolveValidatedExampleDir(targetExample);
+    } catch (err) {
+      console.error(`❌ ${err.message}`);
+      process.exit(1);
+    }
     if (!existsSync(exampleDir)) {
       console.error(`❌ Example "${targetExample}" not found.`);
       process.exit(1);
     }
     const manifestPath = join(exampleDir, 'manifest.json');
+    if (!existsSync(manifestPath)) {
+      console.error(`❌ Example "${targetExample}" does not have a manifest.json to bump.`);
+      process.exit(1);
+    }
     const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
     const oldV = m.version || '0.0.1';
     const newV = bumpSemver(oldV, releaseType);
-    updateExampleVersion(targetExample, newV);
+    const currentHash = computeExtensionContentHash(exampleDir);
+    updateExampleVersion(targetExample, newV, currentHash);
     console.log(`✨ Bumped ${targetExample} version: v${oldV} → v${newV}`);
   } else {
-    const rootManifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
+    const rootManifest = JSON.parse(readFileSync(join(repoRoot, 'manifest.json'), 'utf8'));
     const oldV = rootManifest.version || '0.0.1';
     const newV = bumpSemver(oldV, releaseType);
-    updateMainProductVersion(newV);
+    const currentHash = computeExtensionContentHash(repoRoot);
+    updateMainProductVersion(newV, currentHash);
     console.log(`✨ Bumped Main Product version across workspace: v${oldV} → v${newV}`);
   }
 }

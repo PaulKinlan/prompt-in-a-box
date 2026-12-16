@@ -18,6 +18,26 @@ import { syncVersionOnPack } from './scripts/version.js';
 import { mergeExampleManifest } from './scripts/lib/manifest-merge.js';
 
 /**
+ * Extracts backtick-quoted Chrome permissions declared under a
+ * `## Required permissions` section in a prompt.md file.
+ */
+export function extractPermissionsFromPrompt(prompt) {
+  if (!prompt) return [];
+  const permMatch = prompt.match(/##\s+Required permissions\s*\n+([^#\n]+)/i);
+  if (!permMatch) return [];
+  const rawPerms = permMatch[1].match(/`([^`]+)`/g);
+  if (!rawPerms) return [];
+  const perms = [];
+  for (const raw of rawPerms) {
+    const p = raw.replace(/`/g, '').trim();
+    if (p && !perms.includes(p)) {
+      perms.push(p);
+    }
+  }
+  return perms;
+}
+
+/**
  * Scans all examples/ subdirectories and generates a catalog of starter templates
  * saved to src/generated-examples.json for Studio consumption.
  */
@@ -110,16 +130,9 @@ export function generateExamplesCatalog() {
 
     // If prompt mentions permissions and manifest wasn't explicit, check prompt
     if (!existsSync(manifestPath) && prompt) {
-      const permMatch = prompt.match(/##\s+Required permissions\s*\n+([^#\n]+)/i);
-      if (permMatch) {
-        const rawPerms = permMatch[1].match(/`([^`]+)`/g);
-        if (rawPerms) {
-          for (const raw of rawPerms) {
-            const p = raw.replace(/`/g, '').trim();
-            if (p && !permissions.includes(p)) {
-              permissions.push(p);
-            }
-          }
+      for (const p of extractPermissionsFromPrompt(prompt)) {
+        if (!permissions.includes(p)) {
+          permissions.push(p);
         }
       }
     }
@@ -168,44 +181,6 @@ export function generateExamplesCatalog() {
   return catalog;
 }
 
-/**
- * Prepares a built example directory by writing any pack_hash into config.json
- * and ensuring prompt_in_a_box is stripped from manifest.json.
- */
-export function packExample(exampleName, targetDir = join('dist', 'examples', exampleName)) {
-  const exampleManifest = join(targetDir, 'manifest.json');
-  const exampleConfig = join(targetDir, 'config.json');
-
-  let packHash = null;
-
-  if (existsSync(exampleManifest)) {
-    try {
-      const manifest = JSON.parse(readFileSync(exampleManifest, 'utf8'));
-      if (manifest.prompt_in_a_box) {
-        if (manifest.prompt_in_a_box.pack_hash) {
-          packHash = manifest.prompt_in_a_box.pack_hash;
-        }
-        delete manifest.prompt_in_a_box;
-        writeFileSync(exampleManifest, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-        console.log(`🧹 Stripped prompt_in_a_box from ${exampleManifest}`);
-      }
-    } catch (err) {
-      console.warn(`Warning: Could not process manifest in packExample:`, err.message);
-    }
-  }
-
-  if (existsSync(exampleConfig) && packHash) {
-    try {
-      const config = JSON.parse(readFileSync(exampleConfig, 'utf8'));
-      config.pack_hash = packHash;
-      writeFileSync(exampleConfig, JSON.stringify(config, null, 2) + '\n', 'utf8');
-      console.log(`📝 Updated pack_hash in ${exampleConfig}`);
-    } catch (err) {
-      console.warn(`Warning: Could not update config in packExample:`, err.message);
-    }
-  }
-}
-
 export { mergeExampleManifest };
 
 const MCP_STUB = resolve('src/stubs/mcp-sdk.ts');
@@ -239,6 +214,7 @@ async function runCli() {
   const watch = args.includes('--watch');
   const prod = args.includes('--prod');
   const noBump = args.includes('--no-bump') || Boolean(process.env.PIB_NO_BUMP);
+  const bump = args.includes('--bump') && !noBump;
 
   let exampleName = null;
   for (const arg of args) {
@@ -287,9 +263,26 @@ async function runCli() {
       try {
         const templateManifest = JSON.parse(readFileSync(defaultManifestPath, 'utf8'));
         const sourceManifestPath = join(exampleDir, 'manifest.json');
-        const sourceManifest = existsSync(sourceManifestPath)
+        let sourceManifest = existsSync(sourceManifestPath)
           ? JSON.parse(readFileSync(sourceManifestPath, 'utf8'))
           : null;
+
+        if (!sourceManifest) {
+          const promptContent = readFileSync(sourcePromptPath, 'utf8');
+          const extractedPermissions = extractPermissionsFromPrompt(promptContent);
+          if (extractedPermissions.length > 0) {
+            const titleCaseName = exampleName
+              .split('-')
+              .filter(Boolean)
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' ');
+            sourceManifest = {
+              name: titleCaseName,
+              description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
+              permissions: extractedPermissions,
+            };
+          }
+        }
 
         const mergedManifest = mergeExampleManifest(templateManifest, sourceManifest, exampleName);
         const builtManifestPath = join(exampleBuildRoot, 'manifest.json');
@@ -326,8 +319,6 @@ async function runCli() {
         cpSync(iconFile, destIcon);
       }
     }
-
-    packExample(exampleName, exampleBuildRoot);
   } else {
     console.log('🔨 Building default workspace extension → dist/...');
   }
@@ -406,7 +397,7 @@ async function runCli() {
     console.log(`📂 Standalone unpacked extension ready at: ${resolve(exampleBuildRoot)}`);
   }
 
-  if (!watch && !process.env.PIB_PACK_RUNNING && !noBump && !exampleName) {
+  if (!watch && !process.env.PIB_PACK_RUNNING && bump && !exampleName) {
     syncVersionOnPack(null);
   }
 }

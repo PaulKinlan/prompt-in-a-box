@@ -7,3 +7,4 @@ dist/
 .env
 .env.local
 .pib-backup/
+.temp-pack/

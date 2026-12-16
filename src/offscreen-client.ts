@@ -10,6 +10,8 @@
 
 const OFFSCREEN_PATH = 'dist/offscreen.html';
 
+let creatingPromise: Promise<void> | null = null;
+
 async function hasOffscreen(): Promise<boolean> {
   // Modern Chrome exposes chrome.runtime.getContexts to check this,
   // though the type defs aren't always up-to-date. Fall back to the
@@ -26,25 +28,65 @@ async function hasOffscreen(): Promise<boolean> {
   return false;
 }
 
+export interface OffscreenMessage {
+  target: 'offscreen';
+  kind: 'clipboard-write-text' | 'parse-html' | 'execute-sandbox-code' | 'cancel-sandbox-code';
+  [key: string]: unknown;
+}
+
+function reasonForKind(kind: OffscreenMessage['kind']): chrome.offscreen.Reason {
+  switch (kind) {
+    case 'execute-sandbox-code':
+    case 'cancel-sandbox-code':
+      return chrome.offscreen.Reason.IFRAME_SCRIPTING;
+    case 'parse-html':
+      return chrome.offscreen.Reason.DOM_PARSER;
+    case 'clipboard-write-text':
+    default:
+      return chrome.offscreen.Reason.CLIPBOARD;
+  }
+}
+
 export async function ensureOffscreen(
   reason: chrome.offscreen.Reason = chrome.offscreen.Reason.CLIPBOARD,
 ): Promise<void> {
   if (await hasOffscreen()) return;
-  await chrome.offscreen.createDocument({
-    url: OFFSCREEN_PATH,
-    reasons: [reason],
-    justification: 'DOM-dependent operations the service worker cannot perform itself (clipboard, HTML parsing).',
-  });
-}
+  if (creatingPromise) {
+    await creatingPromise;
+    return;
+  }
 
-export interface OffscreenMessage {
-  target: 'offscreen';
-  kind: 'clipboard-write-text' | 'parse-html' | 'execute-sandbox-code';
-  [key: string]: unknown;
+  creatingPromise = (async () => {
+    try {
+      if (await hasOffscreen()) return;
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_PATH,
+        reasons: [reason],
+        justification:
+          'DOM-dependent operations the service worker cannot perform itself (clipboard, HTML parsing, sandboxed iframe execution).',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/single offscreen|already exists/i.test(msg) || (await hasOffscreen())) {
+        return;
+      }
+      throw err;
+    } finally {
+      creatingPromise = null;
+    }
+  })();
+
+  await creatingPromise;
 }
 
 export async function sendToOffscreen<T = unknown>(message: OffscreenMessage): Promise<T> {
-  await ensureOffscreen();
+  if (message.kind === 'cancel-sandbox-code') {
+    if (!(await hasOffscreen())) {
+      return { ok: true, cancelled: false } as T;
+    }
+  } else {
+    await ensureOffscreen(reasonForKind(message.kind));
+  }
   const reply = (await chrome.runtime.sendMessage(message)) as T | { error?: string };
   if (reply && typeof reply === 'object' && 'error' in reply && typeof reply.error === 'string') {
     throw new Error(reply.error);

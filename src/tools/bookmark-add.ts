@@ -2,6 +2,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { recordAction } from '../action-history';
 import { isMissingResourceError, markAgentBookmarkMutation } from '../events/mutation-guard';
+import { assertSafeHttpUrl } from './url-safety';
 
 export const bookmarkAdd = tool({
   description:
@@ -13,17 +14,18 @@ export const bookmarkAdd = tool({
     index: z.number().int().nonnegative().optional(),
   }),
   execute: async ({ title, url, parentId, index }) => {
-    markAgentBookmarkMutation(parentId ? [parentId] : [], { urls: [url] });
-
     try {
-      const node = await chrome.bookmarks.create({ title, url, parentId, index });
-      const urlsToMark = [url, node.url].filter((u): u is string => Boolean(u));
+      const safeUrl = assertSafeHttpUrl(url);
+      markAgentBookmarkMutation(parentId ? [parentId] : [], { urls: [safeUrl] });
+
+      const node = await chrome.bookmarks.create({ title, url: safeUrl, parentId, index });
+      const urlsToMark = [safeUrl, node.url].filter((u): u is string => Boolean(u));
       markAgentBookmarkMutation([node.id], { urls: urlsToMark });
 
       await recordAction({
         toolName: 'bookmark_add',
         label: `Created bookmark: "${title}"`,
-        detail: `URL: ${url}, ID: ${node.id}`,
+        detail: `URL: ${safeUrl}, ID: ${node.id}`,
         undo: {
           kind: 'bookmark_add',
           createdBookmarkId: node.id,

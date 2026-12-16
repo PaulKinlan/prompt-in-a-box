@@ -29,6 +29,11 @@ import {
 } from './capabilities';
 import type { AuditEntry, AuditIndexEntry } from './audit';
 import { printAgentLogToConsole } from './logger';
+import {
+  escapeHtml,
+  buildDiagnosticLogBundle,
+  downloadDiagnosticLogBundle,
+} from './ui-shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -36,6 +41,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
 let currentConfig: Config;
 let staticCfg: StaticConfig;
 let currentProvider: Provider = 'google';
+let draftKeys: Record<Provider, string> = { anthropic: '', google: '', openai: '' };
 let allAuditIndex: AuditIndexEntry[] = [];
 
 async function loadUI(): Promise<void> {
@@ -47,6 +53,7 @@ async function loadUI(): Promise<void> {
   staticCfg = await getStaticConfig();
   currentConfig = await getConfig();
   currentProvider = currentConfig.provider;
+  draftKeys = { ...currentConfig.keys };
 
   // Policy indicator badge
   if (isPolicyLocked(staticCfg) && currentConfig.ui?.showPolicyBadge !== false) {
@@ -105,7 +112,10 @@ function applyFeatureGating(): void {
     if (ui.showSchedule === false) setDisplay('scheduleFieldset', 'none');
     if (ui.showAuditLog === false) setDisplay('auditSection', 'none');
     if (ui.showAuditStats === false) setDisplay('stats', 'none');
-    if (ui.showAuditFilters === false) setDisplay('auditSearch', 'none');
+    if (ui.showAuditFilters === false) {
+      setDisplay('auditSearch', 'none');
+      setDisplay('auditStatusFilter', 'none');
+    }
     if (ui.allowClearAudit === false) setDisplay('clearAudit', 'none');
     if (ui.allowExportAudit === false) setDisplay('exportAudit', 'none');
     if (ui.showHistory === false) setDisplay('auditList', 'none');
@@ -115,11 +125,16 @@ function applyFeatureGating(): void {
     if (ui.allowManualRun === false) setDisplay('runNow', 'none');
     if (ui.allowSidePanel === false) setDisplay('navSidePanel', 'none');
     if (ui.allowArtifacts === false) setDisplay('navArtifacts', 'none');
+    const auditSection = $('auditSection');
     if (ui.showCosts === false) {
       const statCost = $('stat-cost');
       if (statCost && statCost.parentElement) {
         statCost.parentElement.style.display = 'none';
       }
+      if (auditSection) auditSection.classList.add('hide-costs');
+    }
+    if (ui.showTokenUsage === false) {
+      if (auditSection) auditSection.classList.add('hide-tokens');
     }
   }
 }
@@ -309,9 +324,11 @@ function renderProviderGrid(): void {
   const isLocked = Boolean(staticCfg.providers?.lockProvider);
 
   for (const key of allowedProviders) {
-    const card = document.createElement('div');
+    const card = document.createElement('button');
+    card.type = 'button';
     card.className = 'provider-card' + (key === currentProvider ? ' selected' : '');
     card.dataset.provider = key;
+    card.setAttribute('aria-pressed', String(key === currentProvider));
 
     const hasKey = Boolean(currentConfig.keys[key]?.trim());
     const keyBadgeHtml = hasKey
@@ -334,7 +351,7 @@ function renderProviderGrid(): void {
         renderProviderTools();
       });
     } else {
-      card.style.cursor = 'default';
+      card.disabled = true;
     }
 
     grid.appendChild(card);
@@ -343,8 +360,13 @@ function renderProviderGrid(): void {
 
 function renderActiveProvider(): void {
   const apiKeyInput = $('apiKey') as HTMLInputElement;
+  const toggleKeyBtn = $('toggleApiKey');
   if (apiKeyInput) {
-    apiKeyInput.value = currentConfig.keys[currentProvider] ?? '';
+    apiKeyInput.type = 'password';
+    apiKeyInput.value = draftKeys[currentProvider] ?? '';
+  }
+  if (toggleKeyBtn) {
+    toggleKeyBtn.textContent = 'Show';
   }
 
   const allowedModels = staticCfg.models?.allowed?.[currentProvider] ?? PROVIDER_MODELS[currentProvider] ?? [PROVIDER_DEFAULTS[currentProvider].model];
@@ -355,10 +377,15 @@ function renderActiveProvider(): void {
   const selectEl = $('modelSelect') as HTMLSelectElement;
   const chipsContainer = $('modelChips');
 
+  const staticDefaultModel = staticCfg.models?.default;
+  const canUseStaticDefault = Boolean(
+    staticDefaultModel &&
+      (currentProvider === staticCfg.providers?.default || allowedModels.includes(staticDefaultModel)),
+  );
   const currentModel =
     currentProvider === currentConfig.provider
       ? currentConfig.model
-      : (staticCfg.models?.default || PROVIDER_DEFAULTS[currentProvider].model);
+      : (canUseStaticDefault ? staticDefaultModel! : PROVIDER_DEFAULTS[currentProvider].model);
 
   if (strictSelect) {
     if (textInput) textInput.style.display = 'none';
@@ -397,14 +424,20 @@ function renderActiveProvider(): void {
     if (chipsContainer) {
       chipsContainer.innerHTML = '';
       for (const m of allowedModels.slice(0, 5)) {
-        const chip = document.createElement('span');
+        const chip = document.createElement('button');
+        chip.type = 'button';
         chip.className = 'model-chip' + (m === currentModel ? ' active' : '');
+        chip.setAttribute('aria-pressed', String(m === currentModel));
         chip.textContent = m;
         chip.addEventListener('click', () => {
           textInput.value = m;
           const allChips = chipsContainer.querySelectorAll('.model-chip');
-          allChips.forEach((c) => c.classList.remove('active'));
+          allChips.forEach((c) => {
+            c.classList.remove('active');
+            c.setAttribute('aria-pressed', 'false');
+          });
           chip.classList.add('active');
+          chip.setAttribute('aria-pressed', 'true');
         });
         chipsContainer.appendChild(chip);
       }
@@ -442,9 +475,14 @@ function renderSchedule(): void {
 }
 
 function wireEventHandlers(): void {
-  // Show / Hide API Key
+  // Show / Hide API Key & stash unsaved key edits across provider switches
   const toggleKeyBtn = $('toggleApiKey');
   const apiKeyInput = $('apiKey') as HTMLInputElement;
+  if (apiKeyInput) {
+    apiKeyInput.addEventListener('input', () => {
+      draftKeys[currentProvider] = apiKeyInput.value;
+    });
+  }
   if (toggleKeyBtn && apiKeyInput) {
     toggleKeyBtn.addEventListener('click', () => {
       const isPassword = apiKeyInput.type === 'password';
@@ -515,6 +553,7 @@ function wireEventHandlers(): void {
         const hasActiveKey = Boolean(patch.provider && patch.keys?.[patch.provider]?.trim());
         await setConfig(hasActiveKey ? { ...patch, onboarded: true } : patch);
         currentConfig = await getConfig();
+        draftKeys = { ...currentConfig.keys };
         renderProviderGrid();
         renderActiveProvider();
         renderSchedule();
@@ -585,9 +624,29 @@ function wireEventHandlers(): void {
       try {
         const result = (await chrome.runtime.sendMessage({
           type: 'run-now',
-        })) as AuditEntry;
-        toast(`Run complete · ${result.toolCalls.length} tool call${result.toolCalls.length === 1 ? '' : 's'}`);
+        })) as (AuditEntry & { error?: string }) | { error?: string } | undefined;
+
+        if (!result) {
+          toast('Run error: no response from background service worker', 'error');
+        } else if (!('status' in result && result.status) && result.error) {
+          toast(`Run error: ${result.error}`, 'error');
+        } else if ('status' in result && result.status === 'ok') {
+          const toolCount = result.toolCalls?.length ?? 0;
+          toast(`Run complete · ${toolCount} tool call${toolCount === 1 ? '' : 's'}`, 'ok');
+        } else if ('status' in result && result.status === 'stopped') {
+          toast('Run stopped by user', 'ok');
+        } else if ('status' in result && result.status === 'skipped') {
+          toast(result.summary || 'Run skipped', 'error');
+        } else {
+          const summary =
+            ('summary' in result && result.summary) ||
+            ('error' in result && result.error) ||
+            'Run failed';
+          toast(`Run failed: ${summary}`, 'error');
+        }
         await refreshAudit();
+      } catch (err) {
+        toast(`Run error: ${err instanceof Error ? err.message : String(err)}`, 'error');
       } finally {
         runBtn.disabled = false;
         runBtn.textContent = 'Run Agent Now';
@@ -614,29 +673,10 @@ function wireEventHandlers(): void {
     exportConsoleLogsBtn.addEventListener('click', async () => {
       exportConsoleLogsBtn.textContent = 'Exporting…';
       try {
-        const liveRes = (await chrome.runtime.sendMessage({ type: 'get-live-logs' })) || {};
-        const historyRes = (await chrome.runtime.sendMessage({ type: 'get-action-history', limit: 50 })) || {};
-        const manifest = chrome.runtime.getManifest();
-
-        const bundle = {
-          exportedAt: new Date().toISOString(),
-          manifest,
-          liveStatus: liveRes.status,
-          logs: liveRes.logs || [],
-          actionHistory: historyRes.history || [],
+        const bundle = await buildDiagnosticLogBundle({
           auditIndex: allAuditIndex,
-        };
-
-        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const extName = (manifest.name || 'agent').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        a.href = url;
-        a.download = `${extName}-console-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        });
+        downloadDiagnosticLogBundle(bundle, 'console-logs');
         toast('Console logs exported successfully');
       } catch (err) {
         toast(`Export failed: ${(err as Error).message}`, 'error');
@@ -685,7 +725,9 @@ function collectConfig(): Partial<Config> {
     : (($('model') as HTMLInputElement)?.value.trim() || PROVIDER_DEFAULTS[currentProvider].model);
 
   const keys: Record<Provider, string> = {
-    ...currentConfig.keys,
+    anthropic: (draftKeys.anthropic ?? currentConfig.keys.anthropic ?? '').trim(),
+    google: (draftKeys.google ?? currentConfig.keys.google ?? '').trim(),
+    openai: (draftKeys.openai ?? currentConfig.keys.openai ?? '').trim(),
     [currentProvider]: apiKeyValue,
   };
   return {
@@ -763,14 +805,15 @@ function renderAuditRow(row: AuditIndexEntry): HTMLElement {
   const when = new Date(row.startedAt).toLocaleString();
   const trigger = row.trigger || row.status;
   const tokens = row.totalTokens ? row.totalTokens.toLocaleString() : '—';
+  const safeStatus = /^[a-z0-9-]+$/i.test(String(row.status)) ? row.status : 'skipped';
 
   cols.innerHTML = `
     <div>${escapeHtml(when)}</div>
     <div>${escapeHtml(trigger)}</div>
-    <div class="status-${row.status}" title="${escapeHtml(row.summary)}">${escapeHtml(row.summary)}</div>
+    <div class="status-${safeStatus}" title="${escapeHtml(row.summary)}">${escapeHtml(row.summary)}</div>
     <div>${row.toolCallCount}</div>
-    <div>${tokens}</div>
-    <div>$${row.estimatedCost.toFixed(4)}</div>
+    <div class="audit-col-tokens">${tokens}</div>
+    <div class="audit-col-cost">$${row.estimatedCost.toFixed(4)}</div>
   `;
 
   const btn = document.createElement('button');
@@ -821,35 +864,41 @@ async function loadDetail(runId: string): Promise<HTMLElement> {
     detail.appendChild(pre);
   }
 
-  const toolsH = document.createElement('h4');
-  toolsH.textContent = `Tool calls (${entry.toolCalls.length})`;
-  detail.appendChild(toolsH);
+  const showToolCallDetails = currentConfig.ui?.showToolCallDetails !== false;
+  const showTokenUsage = currentConfig.ui?.showTokenUsage !== false;
+  const showCosts = currentConfig.ui?.showCosts !== false;
 
-  if (entry.toolCalls.length === 0) {
-    const p = document.createElement('div');
-    p.style.opacity = '0.6';
-    p.textContent = 'No tool calls on this run.';
-    detail.appendChild(p);
-  } else {
-    for (const call of entry.toolCalls) {
-      const card = document.createElement('div');
-      card.className = 'tool-call';
-      const name = document.createElement('div');
-      name.className = 'tool-name';
-      name.textContent = call.name + (call.blocked ? ' (blocked)' : '');
-      const meta = document.createElement('div');
-      meta.className = 'tool-meta';
-      meta.textContent = new Date(call.at).toLocaleTimeString() +
-        (call.durationMs !== undefined ? ` · ${call.durationMs} ms` : '');
-      const args = document.createElement('pre');
-      args.textContent = 'args: ' + stringify(call.args);
-      const result = document.createElement('pre');
-      result.textContent = 'result: ' + stringify(call.result);
-      card.appendChild(name);
-      card.appendChild(meta);
-      card.appendChild(args);
-      card.appendChild(result);
-      detail.appendChild(card);
+  if (showToolCallDetails) {
+    const toolsH = document.createElement('h4');
+    toolsH.textContent = `Tool calls (${entry.toolCalls.length})`;
+    detail.appendChild(toolsH);
+
+    if (entry.toolCalls.length === 0) {
+      const p = document.createElement('div');
+      p.style.opacity = '0.6';
+      p.textContent = 'No tool calls on this run.';
+      detail.appendChild(p);
+    } else {
+      for (const call of entry.toolCalls) {
+        const card = document.createElement('div');
+        card.className = 'tool-call';
+        const name = document.createElement('div');
+        name.className = 'tool-name';
+        name.textContent = call.name + (call.blocked ? ' (blocked)' : '');
+        const meta = document.createElement('div');
+        meta.className = 'tool-meta';
+        meta.textContent = new Date(call.at).toLocaleTimeString() +
+          (call.durationMs !== undefined ? ` · ${call.durationMs} ms` : '');
+        const args = document.createElement('pre');
+        args.textContent = 'args: ' + stringify(call.args);
+        const result = document.createElement('pre');
+        result.textContent = 'result: ' + stringify(call.result);
+        card.appendChild(name);
+        card.appendChild(meta);
+        card.appendChild(args);
+        card.appendChild(result);
+        detail.appendChild(card);
+      }
     }
   }
 
@@ -862,12 +911,21 @@ async function loadDetail(runId: string): Promise<HTMLElement> {
     detail.appendChild(pre);
   }
 
-  const tokensH = document.createElement('h4');
-  tokensH.textContent = 'Tokens';
-  detail.appendChild(tokensH);
-  const tokensPre = document.createElement('pre');
-  tokensPre.textContent = `input: ${entry.tokens.input}\noutput: ${entry.tokens.output}\nestimated cost: $${entry.tokens.estimatedCost.toFixed(6)}`;
-  detail.appendChild(tokensPre);
+  if (showTokenUsage || showCosts) {
+    const tokensH = document.createElement('h4');
+    tokensH.textContent = showTokenUsage && showCosts ? 'Tokens & Cost' : showTokenUsage ? 'Tokens' : 'Cost';
+    detail.appendChild(tokensH);
+    const lines: string[] = [];
+    if (showTokenUsage) {
+      lines.push(`input: ${entry.tokens.input}`, `output: ${entry.tokens.output}`);
+    }
+    if (showCosts) {
+      lines.push(`estimated cost: $${entry.tokens.estimatedCost.toFixed(6)}`);
+    }
+    const tokensPre = document.createElement('pre');
+    tokensPre.textContent = lines.join('\n');
+    detail.appendChild(tokensPre);
+  }
 
   return detail;
 }
@@ -892,16 +950,6 @@ function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
   toastTimer = setTimeout(() => {
     el.className = 'toast';
   }, 2500);
-}
-
-function escapeHtml(s: string): string {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  }[c] as string));
 }
 
 void loadUI();

@@ -38,10 +38,54 @@ export const UNUSED_OPTIONAL_PERMISSIONS = new Set([
 ]);
 
 const SENSITIVE_WEB_RESOURCES = new Set(['prompt.md', 'config.json']);
+const GLOBSTAR_SENTINEL = '__GLOBSTAR_SLASH__';
+
+function isBlockedWebResource(raw) {
+  if (typeof raw !== 'string') return true;
+  const normalized = raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .toLowerCase();
+  if (!normalized) return true;
+
+  const basePath = normalized.split(/[?#]/)[0];
+  if (
+    SENSITIVE_WEB_RESOURCES.has(basePath) ||
+    basePath.endsWith('/prompt.md') ||
+    basePath.endsWith('/config.json')
+  ) {
+    return true;
+  }
+
+  if (basePath.includes('*') || basePath.includes('?')) {
+    const escaped = basePath
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*\//g, GLOBSTAR_SENTINEL)
+      .replace(/\*/g, '.*')
+      .replace(/\?/g, '.')
+      .replaceAll(GLOBSTAR_SENTINEL, '(?:.*/)?');
+    const re = new RegExp(`^${escaped}$`, 'i');
+    if (
+      re.test('prompt.md') ||
+      re.test('config.json') ||
+      basePath === '*' ||
+      basePath === '**' ||
+      basePath.includes('prompt') ||
+      basePath.includes('config') ||
+      /^\*?\.?(?:md|json)$/i.test(basePath)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
- * Strips `prompt.md` and `config.json` from any `web_accessible_resources` entries
- * that match `<all_urls>` or web origins, dropping empty entries.
+ * Strips `prompt.md`, `config.json`, normalized relative variants, and wildcard
+ * patterns that could match them from any `web_accessible_resources` entries,
+ * dropping empty entries.
  */
 export function sanitizeWebAccessibleResources(war) {
   if (!Array.isArray(war)) return undefined;
@@ -49,7 +93,7 @@ export function sanitizeWebAccessibleResources(war) {
   for (const entry of war) {
     if (!entry || typeof entry !== 'object') continue;
     const resources = Array.isArray(entry.resources)
-      ? entry.resources.filter((r) => typeof r === 'string' && !SENSITIVE_WEB_RESOURCES.has(r.trim()))
+      ? entry.resources.filter((r) => !isBlockedWebResource(r))
       : [];
     if (resources.length === 0) continue;
     cleaned.push({ ...entry, resources });
@@ -91,7 +135,7 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
     if (exampleManifest.action && typeof exampleManifest.action === 'object') {
       merged.action = { ...(merged.action || {}), ...exampleManifest.action };
     }
-    if (merged.name) {
+    if (merged.name && !exampleManifest.action?.default_title) {
       merged.action = merged.action || {};
       merged.action.default_title = merged.name;
     }

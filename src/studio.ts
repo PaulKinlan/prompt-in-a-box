@@ -6,7 +6,14 @@
  */
 
 import './zod-jitless';
-import { getConfig, type Config } from './config';
+import {
+  getConfig,
+  PROVIDER_DEFAULTS,
+  PROVIDER_LABELS,
+  PROVIDER_MODELS,
+  type Config,
+  type Provider,
+} from './config';
 import { CAPABILITIES, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
 import { UIRenderer, extractUIBlockFromPrompt, sanitizeJsonStringLiterals, normalizeThemeName } from './ui-renderer';
 import generatedExamples from './generated-examples.json';
@@ -36,7 +43,7 @@ import { type AgentLogEvent, type AgentLogChannel } from './logger';
 
 const SORTING_HAT_PROMPT = `# Sorting Hat — Intelligent Tab Organizer
 
-Welcome to Sorting Hat! Keep your open tabs tidy, declutter windows, and group related research topics with one click.
+Welcome to Sorting Hat! Organize your browser tabs around what you are actually seeing and doing — combining task context, browsing behavior, idle-aware timing, learned user edits, predictable loose-tab placement, and multi-window consolidation.
 
 \`\`\`ui
 {
@@ -44,15 +51,15 @@ Welcome to Sorting Hat! Keep your open tabs tidy, declutter windows, and group r
   "theme": "compact",
   "components": [
     { "type": "header", "text": "Tab Organizer" },
-    { "type": "text", "text": "Automatically cluster related tabs into colored groups per window." },
+    { "type": "text", "text": "Groups tabs around active tasks, learns from manual edits, keeps loose tabs in one predictable spot, and consolidates related tabs across windows." },
     {
       "type": "metrics",
       "metrics": [
         { "label": "Open Tabs", "value": "18", "subvalue": "across 2 windows" },
-        { "label": "Groups", "value": "3", "subvalue": "research & docs" }
+        { "label": "Groups", "value": "3", "subvalue": "task-focused" }
       ]
     },
-    { "type": "alert", "intent": "info", "text": "Ready to sort and organize tabs." },
+    { "type": "alert", "intent": "info", "text": "Tip: Pin a tab, pull it out of a group, or click 'Keep Active Tab Loose' to exclude key tabs from sorting." },
     {
       "type": "button",
       "id": "btn_sort_tabs",
@@ -60,6 +67,14 @@ Welcome to Sorting Hat! Keep your open tabs tidy, declutter windows, and group r
       "intent": "info",
       "action": "trigger-run",
       "payload": { "command": "sort_tabs" }
+    },
+    {
+      "type": "button",
+      "id": "btn_exclude_active_tab",
+      "text": "Keep Active Tab Loose",
+      "intent": "secondary",
+      "action": "trigger-run",
+      "payload": { "command": "exclude_active_tab" }
     },
     { "type": "divider" },
     {
@@ -75,14 +90,31 @@ Welcome to Sorting Hat! Keep your open tabs tidy, declutter windows, and group r
 }
 \`\`\`
 
-## High-Speed Execution via \`code_mode\`
-When inspecting or grouping tabs, ALWAYS run an async script via \`code_mode\` instead of taking dozens of serial tool turns.
-1. Use \`Promise.all(tabs.map(async tab => ...))\` for parallel data gathering.
-2. Check \`tab.canScript\` from \`tab_list\` before calling \`tab_read\`. Skip non-scriptable tabs (discarded, chrome://, or blocked origins) and classify by domain/title.
-3. Skip \`tab_read\` on obvious domains (YouTube, GitHub, Google Drive/Mail, Figma, Slack, Jira).
-4. Never group tabs across different browser windows. Scope tab operations to \`windowId\`.
-5. Never touch or move \`pinned\` or \`active\` tabs.
-6. Call \`action_toast({ message: "Tabs grouped successfully", undoLabel: "Undo" })\` after batch mutations.
+## Research-Backed Sorting Rules
+
+1. **Timing & Spatial Memory (Wait for Idle & Clear Exclusions)**:
+   - On scheduled (\`alarm\`) runs when \`waitForIdle\` is \`true\` (default), call \`idle_query({ detectionIntervalInSeconds: 60 })\` first. If \`state === "active"\`, stop immediately so active work is never interrupted. Manual button clicks always run immediately.
+   - If \`command === "exclude_active_tab"\`, add the focused active tab to \`sorting_hat_memory.excludedTabIds\` via \`storage_set\`, ungroup it with \`tab_ungroup\` if grouped, show \`action_toast\`, and stop.
+   - Never group, move, or close \`pinned\`, \`audible\`, or excluded tabs, and avoid disturbing the \`active\` tab during background runs.
+
+2. **Learn From Manual Edits**:
+   - Read \`"sorting_hat_memory"\` via \`storage_get\` (and inspect any passively delivered events if you get queued tabGroups.onUpdated, tabGroups.onRemoved events).
+   - Compare the live tab snapshot against \`sorting_hat_memory.lastGroupedTabs\`: any tab you previously grouped that is now ungrouped (\`groupId === -1\`) was deliberately pulled out by the user — add it to \`excludedTabIds\` and never re-group it. Learn from renamed groups and manual reassignments, then persist updated memory with \`storage_set\`.
+
+3. **Group Around User Tasks & Browsing Behavior (Leave Temporary Tabs Loose)**:
+   - Use the pre-injected tab snapshot (\`title\`, \`url\`, \`domain\`, \`openerTabId\`, \`index\`, \`lastAccessed\`), plus \`history_search\` or selective \`tab_read\` (only when \`tab.canScript\` is \`true\` and the title/URL is ambiguous) to cluster multi-tab workflows — even across different domains.
+   - Never use generic labels like \`"Documents"\`, \`"Pages"\`, \`"Tabs"\`, \`"Work"\`, or \`"Misc"\`. Pick specific 2–4 word task titles and harmonious non-clashing group colors, fitting into existing groups first without expanding collapsed groups.
+   - Leave temporary/transient tabs ungrouped (new tab pages, login/OAuth/2FA flows, quick one-off searches/lookups, isolated singletons).
+
+4. **Multi-Window Grouping & Cross-Window Duplicate Cleanup**:
+   - Ignore incognito windows. When \`multiWindowMode === "consolidate_related"\`, pull related tabs scattered across normal Chrome windows into the window holding the matching group or majority of the task using \`tab_group\` with \`allowCrossWindow: true\`.
+   - When \`dedupeAcrossWindows\` is \`true\`, close older inactive exact duplicate URLs across windows via \`tab_close\` (keeping \`active\`, \`pinned\`, \`audible\`, grouped, or most recently accessed copies).
+
+5. **Predictable Loose-Tab Placement**:
+   - Never leave loose ungrouped tabs wedged between groups. After grouping, use \`tab_move\` to place remaining ungrouped non-pinned tabs together on one predictable side (\`index: -1\` on the right when \`looseTabPlacement === "end"\`, or after pinned tabs when \`"start"\`).
+
+6. **Fast Execution & Instant Undo**:
+   - Batch all groups in a single \`tab_group\` call with \`groups\` and \`toastMessage\` (or use \`code_mode\` with \`Promise.all\` if reading multiple pages) so Action History and the Undo Toast record everything cleanly in minimal turns.
 `;
 
 const BOOKMARK_GARDENER_PROMPT = `# Bookmark Gardener — Clean & Organize Links
@@ -136,15 +168,39 @@ const STARTER_PROJECTS: ExtensionProjectData[] = [
     name: 'Sorting Hat Tab Organizer',
     slug: 'sorting-hat',
     version: '1.0.0',
-    description: 'Smart tab organizer that automatically groups related research topics with live action history and instant undo.',
+    description: 'Task-aware tab organizer that waits for idle, learns from manual edits, keeps loose tabs in one spot, and consolidates related tabs across windows with instant undo.',
     prompt: SORTING_HAT_PROMPT,
-    alarmMinutes: 30,
-    permissions: ['storage', 'alarms', 'tabs', 'tabGroups', 'scripting'],
+    alarmMinutes: 15,
+    permissions: ['storage', 'alarms', 'tabs', 'tabGroups', 'scripting', 'idle', 'history'],
     optional_permissions: [],
     host_permissions: ['<all_urls>'],
     agentSettings: [
-      { id: 'auto_sort', label: 'Auto-sort on schedule', hint: 'Sort tabs periodically', type: 'boolean', default: true },
-      { id: 'group_color', label: 'Color theme', hint: 'Default group color', type: 'select', default: 'purple', options: [{ label: 'Purple', value: 'purple' }, { label: 'Blue', value: 'blue' }] }
+      { id: 'waitForIdle', label: 'Wait for browser idle', hint: 'Only run scheduled sorts when idle so active work is never interrupted', type: 'boolean', default: true },
+      { id: 'learnFromEdits', label: 'Learn from manual edits', hint: 'Remember ungrouped tabs and renamed groups so future sorts respect your preferences', type: 'boolean', default: true },
+      {
+        id: 'looseTabPlacement',
+        label: 'Loose-tab placement',
+        hint: 'Keep ungrouped tabs together on one predictable side',
+        type: 'select',
+        default: 'end',
+        options: [
+          { label: 'Right side (after groups)', value: 'end' },
+          { label: 'Left side (after pinned tabs)', value: 'start' },
+          { label: 'Leave where they are', value: 'keep' },
+        ],
+      },
+      {
+        id: 'multiWindowMode',
+        label: 'Multi-window sorting',
+        hint: 'Pull related tabs together across normal windows or sort per window',
+        type: 'select',
+        default: 'consolidate_related',
+        options: [
+          { label: 'Consolidate across windows', value: 'consolidate_related' },
+          { label: 'Keep each window separate', value: 'same_window_only' },
+        ],
+      },
+      { id: 'dedupeAcrossWindows', label: 'Clean up cross-window duplicates', hint: 'Safely close older inactive duplicate URLs with instant undo', type: 'boolean', default: true },
     ],
     iconBrief: { symbol: 'wand', colors: ['#8b5cf6', '#d946ef'], styleDescription: 'Magic wand with purple gradient' },
     includeStudio: false,
@@ -207,6 +263,8 @@ const ALL_STARTER_TEMPLATES: ExtensionProjectData[] = (() => {
       permissions: ex.permissions || ['storage', 'alarms'],
       optional_permissions: ex.optional_permissions || [],
       host_permissions: ex.host_permissions || ['<all_urls>'],
+      commands: ex.commands,
+      omnibox: ex.omnibox,
       agentSettings: ex.agentSettings,
       uiConfig: ex.uiConfig,
       iconBrief: { symbol: 'spark', colors: ['#6366f1', '#a855f7'] },
@@ -224,6 +282,72 @@ const ALL_STARTER_TEMPLATES: ExtensionProjectData[] = (() => {
 })();
 
 let slugManuallyEdited = false;
+let uiTitleManuallyEdited = false;
+let loadedProjectId: string | null = null;
+let nameUndoTimer: ReturnType<typeof setTimeout> | null = null;
+let titleUndoTimer: ReturnType<typeof setTimeout> | null = null;
+let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function inferProviderFromModel(modelId: string, fallback: Provider): Provider {
+  const id = (modelId || '').trim().toLowerCase();
+  if (id.startsWith('claude-')) return 'anthropic';
+  if (id.startsWith('gpt-') || id.startsWith('o1') || id.startsWith('o3') || id.startsWith('o4')) {
+    return 'openai';
+  }
+  if (id.startsWith('gemini-')) return 'google';
+  return fallback;
+}
+
+function populateAiModelSelect(cfg: Config | null): void {
+  const sel = $select('aiModelSelect');
+  if (!sel) return;
+  const previousVal = sel.value;
+  sel.innerHTML = '';
+
+  const providers: Provider[] = ['google', 'anthropic', 'openai'];
+  const allModels: string[] = [];
+
+  for (const prov of providers) {
+    const group = document.createElement('optgroup');
+    group.label = PROVIDER_LABELS[prov];
+    const models = PROVIDER_MODELS[prov] || [];
+    for (const modelId of models) {
+      const opt = document.createElement('option');
+      opt.value = modelId;
+      opt.textContent = modelId;
+      group.appendChild(opt);
+      allModels.push(modelId);
+    }
+    sel.appendChild(group);
+  }
+
+  const preferred =
+    (cfg?.model && allModels.includes(cfg.model) ? cfg.model : null) ||
+    (cfg?.provider ? PROVIDER_DEFAULTS[cfg.provider]?.model : null) ||
+    (previousVal && allModels.includes(previousVal) ? previousVal : null) ||
+    PROVIDER_DEFAULTS.google.model;
+
+  if (preferred && allModels.includes(preferred)) {
+    sel.value = preferred;
+  }
+}
+
+function resolveAiCallCredentials(
+  cfg: Config,
+  modelId: string
+): { provider: Provider; apiKey: string } | null {
+  const provider = inferProviderFromModel(modelId, cfg.provider);
+  const apiKey = cfg.keys[provider];
+  if (!apiKey) {
+    showToast(
+      `Model "${modelId}" requires a ${PROVIDER_LABELS[provider]} API key. Configure it in Settings or choose a model for a configured provider.`,
+      'error'
+    );
+    return null;
+  }
+  return { provider, apiKey };
+}
 
 function slugify(text: string): string {
   return text
@@ -258,7 +382,7 @@ let currentProject: ExtensionProjectData = STARTER_PROJECTS[0];
 let activeEditorTab: 'prompt' | 'manifest' | 'config' | 'tools' = 'prompt';
 let activeStudioOverride = false;
 let attachments: InspirationAttachment[] = [];
-let uiRenderer: UIRenderer | null = null;
+let previewRenderer: UIRenderer | null = null;
 let currentConfig: Config | null = null;
 
 // Editor Undo / Redo Stacks
@@ -282,6 +406,7 @@ const $btn = (id: string): HTMLButtonElement => document.getElementById(id) as H
 
 async function initStudio(): Promise<void> {
   currentConfig = await getConfig();
+  populateAiModelSelect(currentConfig);
 
   // Load projects from storage or seed defaults
   const stored = await chrome.storage.local.get(['studioProjects', 'activeStudioProjectId', 'studioLiveOverride']);
@@ -463,7 +588,7 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
         const reason = (res.reasons[p] || []).join('; ') || 'Referenced in prompt';
         const chip = document.createElement('span');
         chip.className = 'badge-tag';
-        chip.style.cssText = 'background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); font-size: 10px; cursor: help;';
+        chip.style.cssText = 'background: var(--color-danger-bg); color: var(--color-danger); border: 1px solid var(--color-danger-border); font-size: 10px; cursor: help;';
         chip.textContent = `+ ${p}`;
         chip.title = reason;
         badgesContainer.appendChild(chip);
@@ -472,7 +597,7 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
         const reason = (res.reasons[hp] || []).join('; ') || 'URL pattern needed';
         const chip = document.createElement('span');
         chip.className = 'badge-tag';
-        chip.style.cssText = 'background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); font-size: 10px; cursor: help;';
+        chip.style.cssText = 'background: var(--color-warning-bg); color: var(--color-warning); border: 1px solid var(--color-warning-border); font-size: 10px; cursor: help;';
         chip.textContent = `+ ${hp}`;
         chip.title = reason;
         badgesContainer.appendChild(chip);
@@ -497,7 +622,7 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
         if (!existingBadge) {
           const badge = document.createElement('span');
           badge.className = 'badge-tag inferred-perm-badge';
-          badge.style.cssText = 'font-size: 9px; padding: 1px 4px; margin-left: 4px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); cursor: help;';
+          badge.style.cssText = 'font-size: 9px; padding: 1px 4px; margin-left: 4px; background: var(--color-accent-tint); color: var(--color-accent); border: 1px solid var(--color-accent-ring); cursor: help;';
           badge.textContent = 'Inferred';
           badge.title = reason;
           label.appendChild(badge);
@@ -542,8 +667,22 @@ function renderProjectDropdown(): void {
 }
 
 function loadProjectIntoUI(p: ExtensionProjectData): void {
+  const isProjectSwitch = loadedProjectId !== null && loadedProjectId !== p.id;
   currentProject = p;
+  loadedProjectId = p.id;
   slugManuallyEdited = false;
+
+  if (isProjectSwitch) {
+    editorUndoStack.length = 0;
+    editorRedoStack.length = 0;
+    chatHistory.length = 0;
+    chatUiMessages.length = 0;
+    attachments.length = 0;
+    updateUndoRedoButtons();
+    renderChatMessages();
+    renderAttachmentChips();
+  }
+
   if (!currentProject.host_permissions || currentProject.host_permissions.length === 0) {
     currentProject.host_permissions = ['<all_urls>'];
   }
@@ -604,6 +743,7 @@ function loadProjectIntoUI(p: ExtensionProjectData): void {
 
   // Visual Dashboard UI Toolbar
   const schema = extractUIBlockFromPrompt(p.prompt || '');
+  uiTitleManuallyEdited = Boolean(schema?.title && schema.title !== `${p.name} Dashboard`);
   if (schema) {
     if ($select('uiThemeSelect')) {
       $select('uiThemeSelect').value = normalizeThemeName(schema.theme || 'compact');
@@ -617,6 +757,8 @@ function loadProjectIntoUI(p: ExtensionProjectData): void {
     if (schema.themeConfig?.accentColor && $input('uiAccentColorInput')) {
       $input('uiAccentColorInput').value = schema.themeConfig.accentColor;
     }
+  } else if ($input('uiTitleInput')) {
+    $input('uiTitleInput').value = `${p.name} Dashboard`;
   }
 
   updatePermissionsCheckboxes();
@@ -914,7 +1056,7 @@ function renderCodeEditor(): void {
   } else if (activeEditorTab === 'manifest') {
     snippetBar.style.display = 'none';
     editor.readOnly = false;
-    const manifestDraft = {
+    const manifestDraft: Record<string, unknown> = {
       manifest_version: 3,
       name: currentProject.name,
       version: currentProject.version,
@@ -923,16 +1065,29 @@ function renderCodeEditor(): void {
       optional_permissions: currentProject.optional_permissions,
       host_permissions: currentProject.host_permissions || ['<all_urls>'],
     };
+    if (currentProject.commands && Object.keys(currentProject.commands).length > 0) {
+      manifestDraft.commands = currentProject.commands;
+    }
+    if (currentProject.omnibox && currentProject.omnibox.keyword) {
+      manifestDraft.omnibox = currentProject.omnibox;
+    }
     editor.value = JSON.stringify(manifestDraft, null, 2);
   } else if (activeEditorTab === 'config') {
     snippetBar.style.display = 'none';
     editor.readOnly = false;
     const configDraft = {
       version: currentProject.version,
-      providers: { allowed: ['google', 'anthropic', 'openai'], default: 'google', lockProvider: currentProject.lockProvider },
-      models: { default: currentProject.defaultModel || 'gemini-3.8-flash', lockModel: currentProject.lockModel },
+      providers: {
+        allowed: ['google', 'anthropic', 'openai'],
+        default: currentProject.defaultProvider || 'google',
+        lockProvider: Boolean(currentProject.lockProvider),
+      },
+      models: {
+        default: currentProject.defaultModel || PROVIDER_DEFAULTS.google.model,
+        lockModel: Boolean(currentProject.lockModel),
+      },
       schedule: { defaultAlarmMinutes: currentProject.alarmMinutes, lockSchedule: false },
-      ui: { ...(currentProject.uiConfig || {}), showStudio: currentProject.includeStudio },
+      ui: { ...(currentProject.uiConfig || {}), showStudio: Boolean(currentProject.includeStudio) },
       agentSettings: currentProject.agentSettings || [],
     };
     editor.value = JSON.stringify(configDraft, null, 2);
@@ -944,10 +1099,10 @@ function renderCodeEditor(): void {
 function updateEditorStatus(): void {
   const text = $textarea('codeEditor').value;
   $('charCount').textContent = `${text.length} chars`;
+  const uiEl = $('uiValidationStatus');
 
   if (activeEditorTab === 'prompt') {
     const uiSchema = extractUIBlockFromPrompt(text);
-    const uiEl = $('uiValidationStatus');
     if (uiSchema) {
       uiEl.textContent = `UI: Valid (${uiSchema.theme || 'default'})`;
       uiEl.style.color = 'var(--color-success)';
@@ -960,6 +1115,21 @@ function updateEditorStatus(): void {
     const cmEl = $('codeModeStatus');
     cmEl.textContent = hasCodeMode ? 'code_mode: Enabled' : 'code_mode: Missing';
     cmEl.style.color = hasCodeMode ? 'var(--color-success)' : 'var(--color-warning)';
+  } else if (activeEditorTab === 'config' || activeEditorTab === 'manifest') {
+    const label = activeEditorTab === 'config' ? 'config.json' : 'manifest.json';
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        uiEl.textContent = `${label}: Valid JSON`;
+        uiEl.style.color = 'var(--color-success)';
+      } else {
+        uiEl.textContent = `${label}: Expected JSON object`;
+        uiEl.style.color = 'var(--color-danger)';
+      }
+    } catch (err) {
+      uiEl.textContent = `${label}: Invalid JSON (${(err as Error).message.slice(0, 42)})`;
+      uiEl.style.color = 'var(--color-danger)';
+    }
   }
 
   updatePermissionInferenceUI(false);
@@ -967,12 +1137,24 @@ function updateEditorStatus(): void {
 
 // ─── Live Declarative UI Preview ───────────────────────────────────────
 
+function scheduleLiveUiPreview(): void {
+  if (previewDebounceTimer) {
+    clearTimeout(previewDebounceTimer);
+  }
+  previewDebounceTimer = setTimeout(() => {
+    previewDebounceTimer = null;
+    updateLiveUiPreview();
+  }, 200);
+}
+
 function updateLiveUiPreview(): void {
   const container = $('renderedDynamicUi');
   const markdown = activeEditorTab === 'prompt' ? $textarea('codeEditor').value : currentProject.prompt;
   const schema = extractUIBlockFromPrompt(markdown);
 
   if (!schema) {
+    (previewRenderer as { destroy?: () => void } | null)?.destroy?.();
+    previewRenderer = null;
     container.innerHTML = `
       <div style="padding: 24px 16px; text-align: center; color: var(--color-text-muted); font-size: 12.5px;">
         <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.04em;">No UI Block Found</div>
@@ -994,9 +1176,11 @@ function updateLiveUiPreview(): void {
     return;
   }
 
-  container.innerHTML = '';
-  uiRenderer = new UIRenderer(container, 'studio-preview');
-  uiRenderer.render(schema);
+  if (!previewRenderer) {
+    container.innerHTML = '';
+    previewRenderer = new UIRenderer(container, 'studio-preview');
+  }
+  previewRenderer.render(schema);
 }
 
 // ─── Icon Generation & Canvas Preview ──────────────────────────────────
@@ -1087,8 +1271,13 @@ async function handleGenerateAiIcon(): Promise<void> {
 
 // ─── Visual UI Mutator ─────────────────────────────────────────────────
 
-function mutatePromptUiBlock(mutator: (uiObj: Record<string, any>) => void): void {
-  pushEditorUndoSnapshot();
+function mutatePromptUiBlock(
+  mutator: (uiObj: Record<string, any>) => void,
+  options: { recordUndo?: boolean } = { recordUndo: true }
+): void {
+  if (options.recordUndo !== false) {
+    pushEditorUndoSnapshot();
+  }
   const currentPrompt = activeEditorTab === 'prompt' ? $textarea('codeEditor').value : currentProject.prompt || '';
   const match = currentPrompt.match(/```(?:ui|json\s+ui|json:ui)\s*\n([\s\S]*?)\n```/i);
 
@@ -1099,14 +1288,14 @@ function mutatePromptUiBlock(mutator: (uiObj: Record<string, any>) => void): voi
     } catch {
       uiObj = {
         title: `${currentProject.name} Dashboard`,
-        theme: 'glassmorphic',
+        theme: 'default',
         components: [],
       };
     }
   } else {
     uiObj = {
       title: `${currentProject.name} Dashboard`,
-      theme: 'glassmorphic',
+      theme: 'default',
       components: [],
     };
   }
@@ -1234,6 +1423,12 @@ function setupDragAndDrop(): void {
   const fileInput = $('fileInput') as HTMLInputElement;
 
   dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
 
   dropzone.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -1342,14 +1537,10 @@ async function handleAiGenerate(): Promise<void> {
   }
 
   const cfg = await getConfig();
-  const provider = cfg.provider;
-  const apiKey = cfg.keys[provider];
-  if (!apiKey) {
-    showToast(`No ${provider} API key configured. Open Settings to set one.`, 'error');
-    return;
-  }
-
   const modelId = $select('aiModelSelect').value;
+  const creds = resolveAiCallCredentials(cfg, modelId);
+  if (!creds) return;
+  const { provider, apiKey } = creds;
   const progressEl = $('aiProgressText');
   progressEl.style.display = 'block';
   $btn('btnAiGenerate').disabled = true;
@@ -1424,14 +1615,10 @@ async function handleAiRefine(): Promise<void> {
   }
 
   const cfg = await getConfig();
-  const provider = cfg.provider;
-  const apiKey = cfg.keys[provider];
-  if (!apiKey) {
-    showToast(`No ${provider} API key configured. Open Settings.`, 'error');
-    return;
-  }
-
   const modelId = $select('aiModelSelect').value;
+  const creds = resolveAiCallCredentials(cfg, modelId);
+  if (!creds) return;
+  const { provider, apiKey } = creds;
   const progressEl = $('aiProgressText');
   progressEl.style.display = 'block';
   $btn('btnAiRefine').disabled = true;
@@ -1471,10 +1658,17 @@ async function handleCompileZip(): Promise<void> {
   showToast('Compiling extension package...', 'ok');
   try {
     const res = await compileExtensionProject(currentProject);
+    currentProject.version = res.version;
+    currentProject.lastContentHash = res.contentHash;
+    $('versionIndicator').textContent = `v${res.version}`;
+    renderProjectDropdown();
+    await saveProject();
+    if (activeEditorTab === 'manifest' || activeEditorTab === 'config') {
+      renderCodeEditor();
+    }
     const filename = `${currentProject.slug || 'extension'}-v${res.version}.zip`;
     downloadBlob(res.zipBlob, filename);
     showToast(`Packaged ${filename} (${(res.zipBlob.size / 1024).toFixed(1)} kB)!`, 'ok');
-    $('versionIndicator').textContent = `v${res.version}`;
   } catch (err) {
     showToast(`Packaging failed: ${(err as Error).message}`, 'error');
     console.error(err);
@@ -1487,7 +1681,15 @@ async function handleExportFolder(): Promise<void> {
     const res = await compileExtensionProject(currentProject);
     showToast('Select a destination directory on your disk...', 'ok');
     const folderRes = await exportUnpackedToDirectory(res.files, currentProject.slug);
-    showToast(`Exported unpacked extension to folder "${folderRes.folderName}"! Click 'Extensions' to load it.`, 'ok');
+    currentProject.version = res.version;
+    currentProject.lastContentHash = res.contentHash;
+    $('versionIndicator').textContent = `v${res.version}`;
+    renderProjectDropdown();
+    await saveProject();
+    if (activeEditorTab === 'manifest' || activeEditorTab === 'config') {
+      renderCodeEditor();
+    }
+    showToast(`Exported unpacked extension to folder "${folderRes.folderName}" (v${res.version})! Click 'Extensions' to load it.`, 'ok');
   } catch (err) {
     if ((err as Error).name === 'AbortError') return;
     showToast(`Folder export notice: ${(err as Error).message}`, 'error');
@@ -1587,9 +1789,12 @@ function tryParseJson(str: unknown): unknown {
 }
 
 function escapeHtml(text: string): string {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function buildJsonTreeElement(data: unknown, keyName?: string, depth = 0, defaultOpen = true): HTMLElement {
@@ -1914,12 +2119,10 @@ async function sendChatMessage(customText?: string): Promise<void> {
   if (!userText) return;
 
   const cfg = await getConfig();
-  const provider = cfg.provider;
-  const apiKey = cfg.keys[provider];
-  if (!apiKey) {
-    showToast(`No ${provider} API key configured. Open Settings.`, 'error');
-    return;
-  }
+  const modelId = $select('aiModelSelect').value;
+  const creds = resolveAiCallCredentials(cfg, modelId);
+  if (!creds) return;
+  const { provider, apiKey } = creds;
 
   input.value = '';
   chatUiMessages.push({ role: 'user', content: userText });
@@ -1938,8 +2141,6 @@ async function sendChatMessage(customText?: string): Promise<void> {
       .map((e) => `[${e.channel}] ${e.title} ${e.body || ''} ${e.data ? JSON.stringify(e.data) : ''}`)
       .join('\n');
   }
-
-  const modelId = $select('aiModelSelect').value;
 
   try {
     const result = await chatRefineProjectWithAI({
@@ -2071,13 +2272,15 @@ function generateUiSkeletonFromPromptAndConfig(project: ExtensionProjectData): {
   const permsSet = new Set(inf.permissions);
 
   // 4. Determine Theme & Layout Mode
-  let theme: 'compact' | 'glassmorphic' | 'dark' | 'warm-paper' | 'default' = 'compact';
+  let theme: 'compact' | 'dark' | 'warm-paper' | 'default' = 'compact';
   let layoutMode: 'bento-grid' | 'stack' | 'two-column' | 'tabbed' | 'chat-first' | 'compact-feed' = 'bento-grid';
   let accentColor = '#6366f1';
+  const wantsSoftSurface =
+    fullText.includes('glass') || fullText.includes('sleek') || fullText.includes('floating');
 
-  if (fullText.includes('glass') || fullText.includes('sleek') || fullText.includes('floating')) {
-    theme = 'glassmorphic';
-    accentColor = '#818cf8';
+  if (wantsSoftSurface) {
+    theme = 'default';
+    accentColor = '#6366f1';
   } else if (fullText.includes('dark') || fullText.includes('cyber') || fullText.includes('dev') || fullText.includes('terminal')) {
     theme = 'dark';
     accentColor = '#38bdf8';
@@ -2220,23 +2423,27 @@ function generateUiSkeletonFromPromptAndConfig(project: ExtensionProjectData): {
 
   // 7. Interactive agentSettings controls (from config.json)
   if (project.agentSettings && project.agentSettings.length > 0) {
-    const settingsStorageKey = (project.agentSettings[0] as any).storageKey || `${project.slug.replace(/-/g, '_')}_settings`;
+    const baseKey =
+      (project.agentSettings[0] as any).storageKey ||
+      `${(project.slug || 'agent').replace(/-/g, '_')}_settings`;
     for (const field of project.agentSettings.slice(0, 4)) {
+      const fieldStorageKey = `${baseKey}_${field.id}`;
       if (field.type === 'boolean') {
         comps.push({
           type: 'switch',
           id: field.id,
-          label: field.label || field.id,
-          hint: field.hint,
-          storageKey: settingsStorageKey,
+          text: field.label || field.id,
+          ...(field.hint ? { subtitle: field.hint } : {}),
+          storageKey: fieldStorageKey,
           checked: field.default ?? true,
         });
       } else if (field.type === 'select' && field.options && field.options.length > 0) {
         comps.push({
           type: 'select',
           id: field.id,
-          label: field.label || field.id,
-          storageKey: settingsStorageKey,
+          text: field.label || field.id,
+          storageKey: fieldStorageKey,
+          ...(field.default !== undefined ? { defaultValue: field.default } : {}),
           options: field.options.map((opt: any) => typeof opt === 'string' ? { label: opt, value: opt } : opt),
         });
       }
@@ -2286,8 +2493,8 @@ function generateUiSkeletonFromPromptAndConfig(project: ExtensionProjectData): {
     layoutMode,
     themeConfig: {
       accentColor,
-      cardOpacity: theme === 'glassmorphic' ? 0.85 : 0.95,
-      blurPx: theme === 'glassmorphic' ? 16 : 8,
+      cardOpacity: wantsSoftSurface ? 0.85 : 0.95,
+      blurPx: wantsSoftSurface ? 16 : 8,
       borderRadiusPx: 10,
     },
     components: comps,
@@ -2328,18 +2535,16 @@ function suggestUiLayoutAndComponents(): void {
 
 async function handleAiUiSkeleton(): Promise<void> {
   const cfg = await getConfig();
-  const provider = cfg.provider;
-  const apiKey = cfg.keys[provider];
-  if (!apiKey) {
-    showToast(`No ${provider} API key configured. Open Settings.`, 'error');
-    return;
-  }
+  const modelId = $select('aiModelSelect').value;
+  const creds = resolveAiCallCredentials(cfg, modelId);
+  if (!creds) return;
+  const { provider, apiKey } = creds;
 
   showToast('Synthesizing bespoke UI skeleton with AI...', 'ok');
   try {
     const res = await generateUiSkeletonWithAI({
       provider,
-      modelId: $select('aiModelSelect').value,
+      modelId,
       apiKey,
       projectName: currentProject.name,
       projectDescription: currentProject.description,
@@ -2349,9 +2554,10 @@ async function handleAiUiSkeleton(): Promise<void> {
       currentTheme: $select('uiThemeSelect')?.value || 'compact',
     });
 
+    const normalizedTheme = normalizeThemeName(res.theme || 'compact');
     mutatePromptUiBlock((ui) => {
       ui.title = res.title || `${currentProject.name} Dashboard`;
-      ui.theme = res.theme || 'compact';
+      ui.theme = normalizedTheme;
       ui.layoutMode = res.layoutMode || 'bento-grid';
       ui.themeConfig = {
         ...(ui.themeConfig || {}),
@@ -2361,7 +2567,7 @@ async function handleAiUiSkeleton(): Promise<void> {
       ui.layout = res.components;
     });
 
-    if ($select('uiThemeSelect')) $select('uiThemeSelect').value = res.theme;
+    if ($select('uiThemeSelect')) $select('uiThemeSelect').value = normalizedTheme;
     if ($select('uiLayoutModeSelect')) $select('uiLayoutModeSelect').value = res.layoutMode;
     if ($input('uiAccentColorInput')) $input('uiAccentColorInput').value = res.accentColor;
     if ($input('uiTitleInput')) $input('uiTitleInput').value = res.title;
@@ -2400,6 +2606,8 @@ function setupEventListeners(): void {
         permissions: [...(base.permissions || ['storage', 'alarms'])],
         optional_permissions: [...(base.optional_permissions || [])],
         host_permissions: [...(base.host_permissions || ['<all_urls>'])],
+        commands: base.commands ? JSON.parse(JSON.stringify(base.commands)) : undefined,
+        omnibox: base.omnibox ? JSON.parse(JSON.stringify(base.omnibox)) : undefined,
         agentSettings: base.agentSettings ? JSON.parse(JSON.stringify(base.agentSettings)) : undefined,
         iconBrief: base.iconBrief ? JSON.parse(JSON.stringify(base.iconBrief)) : { symbol: 'spark', colors: ['#6366f1', '#a855f7'] },
         uiConfig: base.uiConfig ? JSON.parse(JSON.stringify(base.uiConfig)) : undefined,
@@ -2451,6 +2659,14 @@ function setupEventListeners(): void {
     if (!confirmed) return;
 
     const doomedId = currentProject.id;
+    const overrideCheck = await chrome.storage.local.get('studioLiveOverride');
+    const liveOv = overrideCheck.studioLiveOverride as { projectId?: string } | undefined;
+    if (liveOv?.projectId === doomedId || activeStudioOverride) {
+      await chrome.storage.local.remove('studioLiveOverride');
+      await chrome.runtime.sendMessage({ type: 'reschedule-alarm' }).catch(() => {});
+      activeStudioOverride = false;
+    }
+
     projects = projects.filter((p) => p.id !== doomedId);
     currentProject = projects[0];
     await chrome.storage.local.set({ studioProjects: projects, activeStudioProjectId: currentProject.id });
@@ -2563,13 +2779,28 @@ function setupEventListeners(): void {
     if ($('chatActiveProjectName')) {
       $('chatActiveProjectName').textContent = currentProject.name;
     }
-    if ($input('uiTitleInput')) {
-      $input('uiTitleInput').value = `${currentProject.name} Dashboard`;
+    if (!uiTitleManuallyEdited) {
+      if (!nameUndoTimer) {
+        pushEditorUndoSnapshot();
+      } else {
+        clearTimeout(nameUndoTimer);
+      }
+      nameUndoTimer = setTimeout(() => {
+        nameUndoTimer = null;
+      }, 600);
+
+      if ($input('uiTitleInput')) {
+        $input('uiTitleInput').value = `${currentProject.name} Dashboard`;
+      }
+      mutatePromptUiBlock(
+        (ui) => {
+          ui.title = `${currentProject.name} Dashboard`;
+        },
+        { recordUndo: false }
+      );
+    } else {
+      saveProject();
     }
-    mutatePromptUiBlock((ui) => {
-      ui.title = `${currentProject.name} Dashboard`;
-    });
-    saveProject();
     if (activeEditorTab === 'manifest' || activeEditorTab === 'config') renderCodeEditor();
   });
 
@@ -2586,6 +2817,7 @@ function setupEventListeners(): void {
     'iconCustomModelInput',
     'checkIncludeStudio',
     'checkLockProvider',
+    'uiShowAgentUI',
     'uiShowPopupHeader',
     'uiShowStatusCard',
     'uiShowViewSwitcher',
@@ -2670,10 +2902,22 @@ function setupEventListeners(): void {
   });
 
   $('uiTitleInput').addEventListener('input', () => {
+    uiTitleManuallyEdited = true;
     const title = $input('uiTitleInput').value.trim();
-    mutatePromptUiBlock((ui) => {
-      ui.title = title;
-    });
+    if (!titleUndoTimer) {
+      pushEditorUndoSnapshot();
+    } else {
+      clearTimeout(titleUndoTimer);
+    }
+    titleUndoTimer = setTimeout(() => {
+      titleUndoTimer = null;
+    }, 600);
+    mutatePromptUiBlock(
+      (ui) => {
+        ui.title = title;
+      },
+      { recordUndo: false }
+    );
   });
 
   $('uiAccentColorInput').addEventListener('change', () => {
@@ -2686,18 +2930,16 @@ function setupEventListeners(): void {
 
   $('btnAiStyleUi').addEventListener('click', async () => {
     const cfg = await getConfig();
-    const provider = cfg.provider;
-    const apiKey = cfg.keys[provider];
-    if (!apiKey) {
-      showToast(`No ${provider} API key configured. Open Settings.`, 'error');
-      return;
-    }
+    const modelId = $select('aiModelSelect').value;
+    const creds = resolveAiCallCredentials(cfg, modelId);
+    if (!creds) return;
+    const { provider, apiKey } = creds;
     const notes = $input('uiThemeInspirationInput').value.trim();
     showToast('Consulting AI designer for theme...', 'ok');
     try {
       const style = await generateThemeStyleWithAI({
         provider,
-        modelId: $select('aiModelSelect').value,
+        modelId,
         apiKey,
         projectName: currentProject.name,
         projectDescription: currentProject.description,
@@ -2750,6 +2992,12 @@ function setupEventListeners(): void {
   $('permSyncStatus')?.addEventListener('click', () => {
     updatePermissionInferenceUI(true);
   });
+  $('permSyncStatus')?.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      updatePermissionInferenceUI(true);
+    }
+  });
 
   const addCompButtons = document.querySelectorAll('[data-add-ui-comp]');
   addCompButtons.forEach((btn) => {
@@ -2762,7 +3010,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'select',
               id: `select_${Date.now().toString(36)}`,
-              label: 'Filter Category',
+              text: 'Filter Category',
               storageKey: 'selected_category',
               options: [
                 { label: 'All Items', value: 'all' },
@@ -2775,16 +3023,16 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'switch',
               id: `switch_${Date.now().toString(36)}`,
-              label: 'Autonomous Sync',
+              text: 'Autonomous Sync',
+              subtitle: 'Automatically run on periodic alarms',
               storageKey: 'auto_sync_enabled',
-              hint: 'Automatically run on periodic alarms',
             });
             break;
           case 'radio':
             ui.components.push({
               type: 'radio',
               id: `radio_${Date.now().toString(36)}`,
-              label: 'Grouping Priority',
+              text: 'Grouping Priority',
               storageKey: 'group_priority',
               options: [
                 { label: 'Domain', value: 'domain' },
@@ -2796,7 +3044,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'checkbox',
               id: `check_${Date.now().toString(36)}`,
-              label: 'Notify on completed run',
+              text: 'Notify on completed run',
               storageKey: 'notify_on_complete',
             });
             break;
@@ -2804,7 +3052,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'textarea',
               id: `textarea_${Date.now().toString(36)}`,
-              label: 'Custom Guidelines',
+              text: 'Custom Guidelines',
               storageKey: 'user_instructions',
               placeholder: 'Enter custom rules for agent execution...',
             });
@@ -2813,7 +3061,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'password',
               id: `secret_${Date.now().toString(36)}`,
-              label: 'Secret Access Token',
+              text: 'Secret Access Token',
               storageKey: 'user_secret_token',
               placeholder: 'Enter secret token...',
             });
@@ -2822,7 +3070,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'date-time',
               id: `datetime_${Date.now().toString(36)}`,
-              label: 'Target Execution Time',
+              text: 'Target Execution Time',
               storageKey: 'target_datetime',
             });
             break;
@@ -2830,7 +3078,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'file',
               id: `file_${Date.now().toString(36)}`,
-              label: 'Attach Reference Spec',
+              text: 'Attach Reference Spec',
               storageKey: 'attached_doc',
             });
             break;
@@ -2838,7 +3086,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'slider',
               id: `slider_${Date.now().toString(36)}`,
-              label: 'Batch Size Limit',
+              text: 'Batch Size Limit',
               storageKey: 'batch_limit',
               min: 5,
               max: 50,
@@ -2850,7 +3098,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'chat',
               id: 'agent_chat',
-              label: 'Talk to Extension Agent',
+              title: 'Talk to Extension Agent',
               storageKey: 'chat_history',
               placeholder: 'Ask agent to inspect tabs or run a task...',
             });
@@ -2859,11 +3107,11 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'task-list',
               id: `tasks_${Date.now().toString(36)}`,
-              label: 'Action Queue',
+              text: 'Action Queue',
               storageKey: 'action_queue',
-              items: [
-                { id: '1', title: 'Inspect active tab', done: false },
-                { id: '2', title: 'Process background items', done: true },
+              tasks: [
+                { id: '1', text: 'Inspect active tab', done: false },
+                { id: '2', text: 'Process background items', done: true },
               ],
             });
             break;
@@ -2871,7 +3119,7 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'summary',
               id: `summary_${Date.now().toString(36)}`,
-              label: 'Execution Summary',
+              title: 'Execution Summary',
               text: 'All operations executed successfully. 0 errors detected.',
               intent: 'success',
             });
@@ -2901,16 +3149,16 @@ function setupEventListeners(): void {
               id: `card_${Date.now().toString(36)}`,
               title: 'Status Overview',
               subtitle: 'System Health',
-              content: 'Autonomous agent is idle and waiting for schedule trigger.',
+              text: 'Autonomous agent is idle and waiting for schedule trigger.',
             });
             break;
           case 'carousel':
             ui.components.push({
               type: 'carousel',
               id: `carousel_${Date.now().toString(36)}`,
-              items: [
-                { title: 'Window 1', description: '8 active tabs' },
-                { title: 'Window 2', description: '4 active tabs' },
+              slides: [
+                { title: 'Window 1', text: '8 active tabs' },
+                { title: 'Window 2', text: '4 active tabs' },
               ],
             });
             break;
@@ -2937,17 +3185,17 @@ function setupEventListeners(): void {
             ui.components.push({
               type: 'dialog',
               id: `dialog_${Date.now().toString(36)}`,
-              title: 'Confirm Operation',
-              message: 'Are you sure you want to execute batch processing?',
-              triggerText: 'Review Action',
+              text: 'Review Action',
+              dialogTitle: 'Confirm Operation',
+              dialogContent: 'Are you sure you want to execute batch processing?',
             });
             break;
           case 'menu':
             ui.components.push({
               type: 'menu',
               id: `menu_${Date.now().toString(36)}`,
-              label: 'Quick Commands',
-              items: [
+              text: 'Quick Commands',
+              menuItems: [
                 { label: 'Run Diagnostic', action: 'trigger-run' },
                 { label: 'Clear History', action: 'trigger-run' },
               ],
@@ -3007,12 +3255,24 @@ function setupEventListeners(): void {
 
   // Code editor tabs
   const tabs = document.querySelectorAll('.editor-tab');
+  const activateEditorTab = (t: Element) => {
+    tabs.forEach((x) => {
+      x.classList.remove('active');
+      x.setAttribute('aria-selected', 'false');
+    });
+    t.classList.add('active');
+    t.setAttribute('aria-selected', 'true');
+    activeEditorTab = t.getAttribute('data-tab') as any;
+    renderCodeEditor();
+  };
   tabs.forEach((t) => {
-    t.addEventListener('click', () => {
-      tabs.forEach((x) => x.classList.remove('active'));
-      t.classList.add('active');
-      activeEditorTab = t.getAttribute('data-tab') as any;
-      renderCodeEditor();
+    t.addEventListener('click', () => activateEditorTab(t));
+    t.addEventListener('keydown', (e) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' || ke.key === ' ') {
+        ke.preventDefault();
+        activateEditorTab(t);
+      }
     });
   });
 
@@ -3020,23 +3280,92 @@ function setupEventListeners(): void {
   $textarea('codeEditor').addEventListener('input', () => {
     if (activeEditorTab === 'prompt') {
       currentProject.prompt = $textarea('codeEditor').value;
-      updateLiveUiPreview();
+      scheduleLiveUiPreview();
     } else if (activeEditorTab === 'manifest') {
       try {
         const parsed = JSON.parse($textarea('codeEditor').value);
-        if (Array.isArray(parsed.permissions)) {
-          currentProject.permissions = parsed.permissions;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (Array.isArray(parsed.permissions)) {
+            currentProject.permissions = parsed.permissions;
+          }
+          if (Array.isArray(parsed.optional_permissions)) {
+            currentProject.optional_permissions = parsed.optional_permissions;
+          }
+          if (Array.isArray(parsed.host_permissions)) {
+            currentProject.host_permissions = parsed.host_permissions;
+            renderHostPermissionsUI();
+          }
+          if (parsed.commands && typeof parsed.commands === 'object') {
+            currentProject.commands = parsed.commands;
+          }
+          if (parsed.omnibox && typeof parsed.omnibox === 'object') {
+            currentProject.omnibox = parsed.omnibox;
+          }
+          updatePermissionsCheckboxes();
         }
-        if (Array.isArray(parsed.optional_permissions)) {
-          currentProject.optional_permissions = parsed.optional_permissions;
-        }
-        if (Array.isArray(parsed.host_permissions)) {
-          currentProject.host_permissions = parsed.host_permissions;
-          renderHostPermissionsUI();
-        }
-        updatePermissionsCheckboxes();
       } catch {
-        // Ignore partial JSON while typing
+        // Inline JSON validation status is shown via updateEditorStatus()
+      }
+    } else if (activeEditorTab === 'config') {
+      try {
+        const parsed = JSON.parse($textarea('codeEditor').value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (
+            typeof parsed.schedule?.defaultAlarmMinutes === 'number' &&
+            Number.isFinite(parsed.schedule.defaultAlarmMinutes)
+          ) {
+            currentProject.alarmMinutes = Math.max(0, parsed.schedule.defaultAlarmMinutes);
+            $input('extAlarmInput').value = String(currentProject.alarmMinutes);
+          }
+          if (typeof parsed.providers?.lockProvider === 'boolean') {
+            const lockProvider: boolean = parsed.providers.lockProvider;
+            currentProject.lockProvider = lockProvider;
+            $input('checkLockProvider').checked = lockProvider;
+          }
+          if (typeof parsed.providers?.default === 'string') {
+            currentProject.defaultProvider = parsed.providers.default;
+          }
+          if (typeof parsed.models?.default === 'string') {
+            currentProject.defaultModel = parsed.models.default;
+          }
+          if (typeof parsed.models?.lockModel === 'boolean') {
+            currentProject.lockModel = parsed.models.lockModel;
+          }
+          if (parsed.ui && typeof parsed.ui === 'object') {
+            const uiMap: Array<[string, string]> = [
+              ['showAgentUI', 'uiShowAgentUI'],
+              ['showPopupHeader', 'uiShowPopupHeader'],
+              ['showStatusCard', 'uiShowStatusCard'],
+              ['showViewSwitcher', 'uiShowViewSwitcher'],
+              ['showCosts', 'uiShowCosts'],
+              ['showHistory', 'uiShowHistory'],
+              ['allowSidePanel', 'uiAllowSidePanel'],
+              ['allowArtifacts', 'uiAllowArtifacts'],
+              ['showScheduleSummary', 'uiShowScheduleSummary'],
+            ];
+            currentProject.uiConfig = { ...(currentProject.uiConfig || {}) };
+            for (const [key, domId] of uiMap) {
+              if (typeof parsed.ui[key] === 'boolean') {
+                currentProject.uiConfig[key] = parsed.ui[key];
+                const cb = $(domId) as HTMLInputElement | null;
+                if (cb) cb.checked = parsed.ui[key];
+              }
+            }
+            if (typeof parsed.ui.showAgentUI === 'boolean') {
+              currentProject.uiConfig.showAuditUI = parsed.ui.showAgentUI;
+            }
+            if (typeof parsed.ui.showStudio === 'boolean') {
+              const includeStudio: boolean = parsed.ui.showStudio;
+              currentProject.includeStudio = includeStudio;
+              $input('checkIncludeStudio').checked = includeStudio;
+            }
+          }
+          if (Array.isArray(parsed.agentSettings)) {
+            currentProject.agentSettings = parsed.agentSettings;
+          }
+        }
+      } catch {
+        // Inline JSON validation status is shown via updateEditorStatus()
       }
     }
     updateEditorStatus();
@@ -3053,32 +3382,41 @@ function setupEventListeners(): void {
   });
 
   // Right pane 3-subview switch
-  $('tabPreview').addEventListener('click', () => {
-    $('tabPreview').classList.add('active');
-    $('tabRunner').classList.remove('active');
-    $('tabChat').classList.remove('active');
-    $('previewContainer').style.display = 'block';
-    $('runnerContainer').style.display = 'none';
-    $('chatContainer').style.display = 'none';
-  });
+  const switchRightSubview = (view: 'preview' | 'runner' | 'chat') => {
+    const tabMap = {
+      preview: $('tabPreview'),
+      runner: $('tabRunner'),
+      chat: $('tabChat'),
+    };
+    (['preview', 'runner', 'chat'] as const).forEach((k) => {
+      const active = k === view;
+      tabMap[k].classList.toggle('active', active);
+      tabMap[k].setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    $('previewContainer').style.display = view === 'preview' ? 'block' : 'none';
+    $('runnerContainer').style.display = view === 'runner' ? 'flex' : 'none';
+    $('chatContainer').style.display = view === 'chat' ? 'flex' : 'none';
+    if (view === 'chat') {
+      renderChatMessages();
+    }
+  };
 
-  $('tabRunner').addEventListener('click', () => {
-    $('tabRunner').classList.add('active');
-    $('tabPreview').classList.remove('active');
-    $('tabChat').classList.remove('active');
-    $('previewContainer').style.display = 'none';
-    $('runnerContainer').style.display = 'flex';
-    $('chatContainer').style.display = 'none';
-  });
-
-  $('tabChat').addEventListener('click', () => {
-    $('tabChat').classList.add('active');
-    $('tabPreview').classList.remove('active');
-    $('tabRunner').classList.remove('active');
-    $('previewContainer').style.display = 'none';
-    $('runnerContainer').style.display = 'none';
-    $('chatContainer').style.display = 'flex';
-    renderChatMessages();
+  $('tabPreview').addEventListener('click', () => switchRightSubview('preview'));
+  $('tabRunner').addEventListener('click', () => switchRightSubview('runner'));
+  $('tabChat').addEventListener('click', () => switchRightSubview('chat'));
+  (
+    [
+      ['tabPreview', 'preview'],
+      ['tabRunner', 'runner'],
+      ['tabChat', 'chat'],
+    ] as const
+  ).forEach(([id, view]) => {
+    $(id).addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        switchRightSubview(view);
+      }
+    });
   });
 
   // Log Toolbar Controls
@@ -3158,8 +3496,12 @@ function showToast(msg: string, type: 'ok' | 'error' = 'ok'): void {
   const t = $('toast');
   t.textContent = msg;
   t.className = `toast show ${type}`;
-  setTimeout(() => {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(() => {
     t.className = 'toast';
+    toastTimer = null;
   }, 3500);
 }
 

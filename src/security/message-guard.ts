@@ -80,6 +80,16 @@ export function checkMessagePolicy(
       }
       return { allowed: true };
 
+    case 'get-audit-index':
+    case 'get-audit-entry':
+      if (ui.showAuditLog === false) {
+        return {
+          allowed: false,
+          error: 'Audit log access is disabled by extension configuration.',
+        };
+      }
+      return { allowed: true };
+
     case 'clear-audit':
       if (ui.allowClearAudit === false) {
         return {

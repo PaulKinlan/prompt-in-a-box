@@ -7,8 +7,11 @@
 
 import type { ArtifactIndexEntry, ArtifactKind, Artifact } from './artifacts';
 import { getConfig } from './config';
+import { isSafeNavigationUrl } from './security/ui-sanitizer';
+import { escapeHtml } from './ui-shared';
 
 const INDEX_KEY = '__pib_artifact_index';
+const BASE64_RE = /^[a-z0-9+/=\s]+$/i;
 
 // ─── State ──────────────────────────────────────────────────────────
 
@@ -20,6 +23,7 @@ interface Filters {
 
 let index: ArtifactIndexEntry[] = [];
 let openArtifact: Artifact | null = null;
+let lastFocusedEl: HTMLElement | null = null;
 
 const filters: Filters = { kind: '', tag: '', search: '' };
 
@@ -55,14 +59,6 @@ function formatTime(ms: number): string {
 
 function isoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function kindBadgeClass(kind: ArtifactKind): string {
@@ -160,34 +156,68 @@ function renderList(): void {
   }
 
   const dates = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
-  listEl.innerHTML = dates
-    .map((d) => {
-      const items = groups.get(d)!;
-      return `<div class="date-group"><h3>${d} (${items.length})</h3>${items
-        .map(
-          (a) => `
-            <div class="artifact" data-id="${a.artifactId}">
-              <span class="kind-badge ${kindBadgeClass(a.kind)}">${a.kind}</span>
-              <div class="details">
-                <div class="title">${escapeHtml(a.title)}</div>
-                ${a.preview ? `<div class="preview">${escapeHtml(a.preview)}</div>` : ''}
-              </div>
-              <div class="tags">${(a.tags ?? [])
-                .map((t) => `<span>${escapeHtml(t)}</span>`)
-                .join('')}</div>
-              <div class="time">${formatTime(a.createdAt)}</div>
-            </div>`,
-        )
-        .join('')}</div>`;
-    })
-    .join('');
+  listEl.innerHTML = '';
 
-  listEl.querySelectorAll<HTMLElement>('.artifact').forEach((el) => {
-    el.addEventListener('click', () => {
-      const id = el.dataset.id!;
-      void openViewer(id);
-    });
-  });
+  for (const d of dates) {
+    const items = groups.get(d)!;
+    const groupEl = document.createElement('div');
+    groupEl.className = 'date-group';
+
+    const h3 = document.createElement('h3');
+    h3.textContent = `${d} (${items.length})`;
+    groupEl.appendChild(h3);
+
+    for (const a of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'artifact';
+      btn.dataset.id = a.artifactId;
+
+      const badge = document.createElement('span');
+      const badgeExtra = kindBadgeClass(a.kind);
+      badge.className = badgeExtra ? `kind-badge ${badgeExtra}` : 'kind-badge';
+      badge.textContent = a.kind;
+      btn.appendChild(badge);
+
+      const details = document.createElement('div');
+      details.className = 'details';
+
+      const title = document.createElement('div');
+      title.className = 'title';
+      title.textContent = a.title;
+      details.appendChild(title);
+
+      if (a.preview) {
+        const preview = document.createElement('div');
+        preview.className = 'preview';
+        preview.textContent = a.preview;
+        details.appendChild(preview);
+      }
+      btn.appendChild(details);
+
+      const tagsEl = document.createElement('div');
+      tagsEl.className = 'tags';
+      for (const t of a.tags ?? []) {
+        const tagSpan = document.createElement('span');
+        tagSpan.textContent = t;
+        tagsEl.appendChild(tagSpan);
+      }
+      btn.appendChild(tagsEl);
+
+      const timeEl = document.createElement('div');
+      timeEl.className = 'time';
+      timeEl.textContent = formatTime(a.createdAt);
+      btn.appendChild(timeEl);
+
+      btn.addEventListener('click', () => {
+        void openViewer(a.artifactId);
+      });
+
+      groupEl.appendChild(btn);
+    }
+
+    listEl.appendChild(groupEl);
+  }
 }
 
 function render(): void {
@@ -219,8 +249,14 @@ function renderMarkdown(md: string): string {
     r = r.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     // Italic
     r = r.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
-    // Links
-    r = r.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer noopener">$1</a>');
+    // Links (only allow safe http/https/chrome-extension URLs)
+    r = r.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, rawHref: string) => {
+      const candidate = rawHref.replace(/&amp;/g, '&').trim();
+      if (!isSafeNavigationUrl(candidate)) {
+        return label;
+      }
+      return `<a href="${escapeHtml(candidate)}" target="_blank" rel="noreferrer noopener">${label}</a>`;
+    });
     return r;
   };
 
@@ -292,6 +328,9 @@ async function openViewer(artifactId: string): Promise<void> {
     return;
   }
   openArtifact = a;
+  if ($('viewer').hidden) {
+    lastFocusedEl = document.activeElement as HTMLElement | null;
+  }
 
   // Deep linking sync
   if (window.location.hash !== `#${a.artifactId}`) {
@@ -299,46 +338,87 @@ async function openViewer(artifactId: string): Promise<void> {
   }
 
   $('v-title').textContent = a.title;
-  const sourceLink = a.sourceUrl
-    ? ` · <a href="${escapeHtml(a.sourceUrl)}" target="_blank" rel="noreferrer noopener">source</a>`
-    : '';
-  $('v-meta').innerHTML =
-    `${new Date(a.createdAt).toLocaleString()} · ${a.kind} · ${formatKB(a.size)}${sourceLink}`;
+  const metaEl = $('v-meta');
+  metaEl.textContent = `${new Date(a.createdAt).toLocaleString()} · ${a.kind} · ${formatKB(a.size)}`;
+  if (a.sourceUrl && isSafeNavigationUrl(a.sourceUrl)) {
+    metaEl.appendChild(document.createTextNode(' · '));
+    const link = document.createElement('a');
+    link.href = a.sourceUrl.trim();
+    link.target = '_blank';
+    link.rel = 'noreferrer noopener';
+    link.textContent = 'source';
+    metaEl.appendChild(link);
+  }
 
   const body = $('v-body');
   body.className = 'viewer-body';
+  body.innerHTML = '';
   if (a.kind === 'image-png' || a.kind === 'image-jpeg') {
     const mime = a.kind === 'image-png' ? 'image/png' : 'image/jpeg';
-    body.innerHTML = `<img src="data:${mime};base64,${a.content}" alt="${escapeHtml(a.title)}" />`;
+    if (typeof a.content === 'string' && BASE64_RE.test(a.content)) {
+      const img = document.createElement('img');
+      img.src = `data:${mime};base64,${a.content.replace(/\s+/g, '')}`;
+      img.alt = a.title;
+      body.appendChild(img);
+    } else {
+      const errDiv = document.createElement('div');
+      errDiv.className = 'empty';
+      errDiv.textContent = 'Invalid or corrupted image payload.';
+      body.appendChild(errDiv);
+    }
   } else if (a.kind === 'markdown') {
     body.classList.add('markdown');
     body.innerHTML = renderMarkdown(a.content);
   } else if (a.kind === 'json') {
+    const pre = document.createElement('pre');
     try {
-      body.innerHTML = `<pre>${escapeHtml(JSON.stringify(JSON.parse(a.content), null, 2))}</pre>`;
+      pre.textContent = JSON.stringify(JSON.parse(a.content), null, 2);
     } catch {
-      body.innerHTML = `<pre>${escapeHtml(a.content)}</pre>`;
+      pre.textContent = a.content;
     }
+    body.appendChild(pre);
   } else if (a.kind === 'html') {
     // Render HTML in a sandboxed iframe.
-    body.innerHTML = `<iframe id="sandbox-frame" src="sandbox.html" style="width:100%; height:500px; border:none;"></iframe>`;
-    const iframe = document.getElementById('sandbox-frame') as HTMLIFrameElement;
+    const iframe = document.createElement('iframe');
+    iframe.id = 'sandbox-frame';
+    iframe.src = 'sandbox.html';
+    iframe.style.width = '100%';
+    iframe.style.height = '500px';
+    iframe.style.border = 'none';
     iframe.onload = () => {
       iframe.contentWindow?.postMessage({ type: 'render', html: a.content }, '*');
     };
+    body.appendChild(iframe);
   } else {
-    body.innerHTML = `<pre>${escapeHtml(a.content)}</pre>`;
+    const pre = document.createElement('pre');
+    pre.textContent = a.content;
+    body.appendChild(pre);
   }
 
   $('viewer').hidden = false;
+  $('v-close').focus();
 }
 
 function closeViewer(): void {
   $('viewer').hidden = true;
   openArtifact = null;
-  // Clear hash without reloading
-  if (window.location.hash) {
-    history.replaceState(null, '', window.location.pathname + window.location.search);
+  // Clear both ?id= query param and #hash without reloading
+  const url = new URL(window.location.href);
+  let changed = false;
+  if (url.searchParams.has('id')) {
+    url.searchParams.delete('id');
+    changed = true;
+  }
+  if (url.hash) {
+    url.hash = '';
+    changed = true;
+  }
+  if (changed) {
+    history.replaceState(null, '', url.pathname + url.search);
+  }
+  if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+    lastFocusedEl.focus();
+    lastFocusedEl = null;
   }
 }
 
@@ -463,6 +543,9 @@ function wireButtons(): void {
 
 async function applyUIConfig(): Promise<void> {
   const cfg = await getConfig();
+  if (cfg.ui?.showArtifactStats === false) {
+    try { $('stats').style.display = 'none'; } catch {}
+  }
   if (cfg.ui?.showArtifactFilters === false) {
     const filtersBar = document.querySelector('.filters') as HTMLElement | null;
     if (filtersBar) filtersBar.style.display = 'none';

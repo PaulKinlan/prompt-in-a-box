@@ -26,6 +26,10 @@ import {
   type AgentLogEvent,
   type RunLiveStatus,
 } from './logger';
+import {
+  buildDiagnosticLogBundle,
+  downloadDiagnosticLogBundle,
+} from './ui-shared';
 
 export type UIComponentType =
   | 'header'
@@ -77,6 +81,8 @@ export interface UISelectOption {
 export interface UITaskItem {
   id: string;
   text: string;
+  title?: string;
+  label?: string;
   done?: boolean;
   badge?: string;
 }
@@ -85,7 +91,9 @@ export interface UICardItem {
   id?: string;
   title: string;
   subtitle?: string;
+  hint?: string;
   text?: string;
+  content?: string;
   badge?: string;
   image?: string;
   icon?: string;
@@ -96,8 +104,12 @@ export interface UICardItem {
 
 export interface UICarouselSlide {
   title: string;
+  label?: string;
   subtitle?: string;
+  hint?: string;
   text?: string;
+  description?: string;
+  content?: string;
   image?: string;
   actionLabel?: string;
   action?: string;
@@ -107,6 +119,8 @@ export interface UICarouselSlide {
 export interface UIMenuItem {
   id?: string;
   label: string;
+  title?: string;
+  text?: string;
   icon?: string;
   shortcut?: string;
   action?: string;
@@ -126,6 +140,10 @@ export interface UIComponent {
   text?: string;
   title?: string;
   subtitle?: string;
+  hint?: string;
+  content?: string;
+  message?: string;
+  triggerText?: string;
   intent?: 'info' | 'success' | 'warning' | 'danger';
   action?: 'trigger-run' | 'chrome-api' | 'undo-last' | 'undo-action' | 'open-studio' | 'chat-message' | 'none' | string;
   actionId?: string;
@@ -356,6 +374,75 @@ export async function fetchVerifiedLiveLogs(): Promise<{ logs: AgentLogEvent[]; 
 }
 
 const DYNAMIC_UI_KEY = '__pib_dynamic_ui';
+const PROMPT_FINGERPRINT_KEY = '__pib_prompt_ui_fingerprint';
+const CONFIG_CUSTOM_CSS_SYM = Symbol('configCustomCss');
+type UISchemaWithConfigCss = UISchema & { [CONFIG_CUSTOM_CSS_SYM]?: string };
+
+const printedLogKeys = new Set<string>();
+
+function printLogOnce(ev: AgentLogEvent): void {
+  const key = `${ev.runId ?? ''}:${ev.timestamp}:${ev.channel}:${ev.title}`;
+  if (printedLogKeys.has(key)) return;
+  printedLogKeys.add(key);
+  if (printedLogKeys.size > 200) {
+    const first = printedLogKeys.values().next().value;
+    if (first !== undefined) printedLogKeys.delete(first);
+  }
+  printAgentLogToConsole(ev);
+}
+
+function sanitizeClassToken(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  return /^[a-z0-9-]+$/i.test(trimmed) ? trimmed : fallback;
+}
+
+function fingerprintText(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Merges static `config.json` themeConfig defaults underneath a runtime or prompt UI spec
+ * without ever upgrading an untrusted spec's `__source` to `'config'`.
+ * Sanitizes `cfgTheme.customCss` with `'config'` and `spec.themeConfig.customCss` with
+ * `spec.__source ?? 'model'` independently so model-supplied customCss is always dropped.
+ */
+export function mergeConfigThemeIntoSpec(
+  spec: UISchema,
+  cfgTheme?: UIThemeConfig | null,
+): UISchema {
+  const specSource: UISchemaSource = spec.__source ?? 'model';
+  if (!cfgTheme || typeof cfgTheme !== 'object') {
+    return {
+      ...spec,
+      __source: specSource,
+    };
+  }
+  const { customCss: cfgCss, ...cfgTokens } = cfgTheme;
+  const safeCfgCss = cfgCss ? sanitizeCustomCss(cfgCss, 'config') : '';
+  const safeSpecCss = spec.themeConfig?.customCss
+    ? sanitizeCustomCss(spec.themeConfig.customCss, specSource)
+    : '';
+
+  const merged: UISchema = {
+    ...spec,
+    themeConfig: {
+      ...cfgTokens,
+      ...(spec.themeConfig || {}),
+      customCss: safeSpecCss || undefined,
+    },
+    __source: specSource,
+  };
+  if (safeCfgCss) {
+    (merged as UISchemaWithConfigCss)[CONFIG_CUSTOM_CSS_SYM] = safeCfgCss;
+  }
+  return merged;
+}
 
 /**
  * Sanitizes JSON string literals by escaping unescaped control characters (< 0x20)
@@ -485,17 +572,18 @@ export function extractUIBlockFromPrompt(markdown: string): UISchema | null {
   return null;
 }
 
-/**
- * Fetches the configured prompt file (`config.prompt` or `prompt.md`) from the
- * extension bundle and extracts the declarative UI schema, if present.
- */
-export async function loadPromptUIBlock(): Promise<UISchema | null> {
+async function loadPromptUIBlockWithFingerprint(): Promise<{
+  schema: UISchema | null;
+  fingerprint: string | null;
+}> {
   try {
     const stored = await chrome.storage.local.get('studioLiveOverride');
     const override = stored.studioLiveOverride as { enabled?: boolean; prompt?: string } | undefined;
     if (override?.enabled && typeof override.prompt === 'string' && override.prompt.trim().length > 0) {
+      const fp = fingerprintText(`override:${override.prompt}`);
       const liveSchema = extractUIBlockFromPrompt(override.prompt);
-      if (liveSchema) return liveSchema;
+      if (liveSchema) return { schema: liveSchema, fingerprint: fp };
+      return { schema: null, fingerprint: fp };
     }
   } catch {
     // fallback to configured prompt
@@ -506,12 +594,24 @@ export async function loadPromptUIBlock(): Promise<UISchema | null> {
     const promptPath = resolvePromptPath(staticCfg);
     const url = chrome.runtime.getURL(promptPath);
     const res = await fetch(url);
-    if (!res.ok) return null;
+    if (!res.ok) return { schema: null, fingerprint: null };
     const text = await res.text();
-    return extractUIBlockFromPrompt(text);
+    return {
+      schema: extractUIBlockFromPrompt(text),
+      fingerprint: fingerprintText(`${promptPath}:${text}`),
+    };
   } catch {
-    return null;
+    return { schema: null, fingerprint: null };
   }
+}
+
+/**
+ * Fetches the configured prompt file (`config.prompt` or `prompt.md`) from the
+ * extension bundle and extracts the declarative UI schema, if present.
+ */
+export async function loadPromptUIBlock(): Promise<UISchema | null> {
+  const { schema } = await loadPromptUIBlockWithFingerprint();
+  return schema;
 }
 
 export class UIRenderer {
@@ -521,6 +621,15 @@ export class UIRenderer {
   private listeningForHistory = false;
   private listeningForLogs = false;
   private listeningForStorage = false;
+  private logToConsole: boolean;
+  private storageListener:
+    | ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
+    | null = null;
+  private logMessageListener: ((msg: any) => void) | null = null;
+  private historyMessageListener: ((msg: any) => void) | null = null;
+  private mountedDialogs = new Set<HTMLDialogElement>();
+  private progressHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private idCounter = 0;
   private boundStorageMap = new Map<string, Array<{ comp: UIComponent; updater: (val: any) => void }>>();
   public logs: AgentLogEvent[] = [];
   public liveStatus: RunLiveStatus = {
@@ -546,9 +655,10 @@ export class UIRenderer {
   private runProgressTimer: any = null;
   private runProgressStartTime = 0;
 
-  constructor(container: HTMLElement, viewName: string) {
+  constructor(container: HTMLElement, viewName: string, options?: { logToConsole?: boolean }) {
     this.container = container;
     this.viewName = viewName;
+    this.logToConsole = options?.logToConsole ?? true;
     this.baseContainerClasses = Array.from(container.classList).filter(
       (c) => c !== 'ui-container' && !c.startsWith('theme-')
     );
@@ -557,12 +667,76 @@ export class UIRenderer {
     this.setupStorageListener();
   }
 
+  /**
+   * Cleans up registered Chrome event listeners, timers, and mounted <dialog> elements.
+   */
+  public destroy(): void {
+    try {
+      if (this.storageListener && typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.removeListener(this.storageListener);
+      }
+    } catch {
+      // ignore
+    }
+    this.storageListener = null;
+    this.listeningForStorage = false;
+
+    try {
+      if (this.logMessageListener && typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+        chrome.runtime.onMessage.removeListener(this.logMessageListener);
+      }
+    } catch {
+      // ignore
+    }
+    this.logMessageListener = null;
+    this.listeningForLogs = false;
+
+    try {
+      if (this.historyMessageListener && typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+        chrome.runtime.onMessage.removeListener(this.historyMessageListener);
+      }
+    } catch {
+      // ignore
+    }
+    this.historyMessageListener = null;
+    this.listeningForHistory = false;
+
+    if (this.runProgressTimer) {
+      clearInterval(this.runProgressTimer);
+      this.runProgressTimer = null;
+    }
+    if (this.progressHideTimer) {
+      clearTimeout(this.progressHideTimer);
+      this.progressHideTimer = null;
+    }
+    this.clearMountedDialogs();
+    this.boundStorageMap.clear();
+    this.activeActionButton = null;
+  }
+
+  private clearMountedDialogs(): void {
+    for (const dialogEl of this.mountedDialogs) {
+      try {
+        if (dialogEl.open) dialogEl.close();
+      } catch {
+        // ignore
+      }
+      dialogEl.remove();
+    }
+    this.mountedDialogs.clear();
+  }
+
+  private nextControlId(prefix: string): string {
+    this.idCounter += 1;
+    return `${prefix}-${this.viewName}-${this.idCounter}`;
+  }
+
   private setupStorageListener(): void {
     if (this.listeningForStorage) return;
     this.listeningForStorage = true;
     try {
       if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.addListener((changes, areaName) => {
+        this.storageListener = (changes, areaName) => {
           if (areaName !== 'local') return;
           for (const [key, change] of Object.entries(changes)) {
             const list = this.boundStorageMap.get(key);
@@ -576,7 +750,8 @@ export class UIRenderer {
               }
             }
           }
-        });
+        };
+        chrome.storage.onChanged.addListener(this.storageListener);
       }
     } catch {
       // Ignored
@@ -665,10 +840,12 @@ export class UIRenderer {
     if (this.listeningForLogs) return;
     this.listeningForLogs = true;
     try {
-      chrome.runtime.onMessage.addListener((msg) => {
+      this.logMessageListener = (msg) => {
         if (msg?.type === 'agent-log' && msg.event) {
-          // Print directly to console for DevTools inspect
-          printAgentLogToConsole(msg.event);
+          // Print directly to console for DevTools inspect (deduplicated across renderers)
+          if (this.logToConsole) {
+            printLogOnce(msg.event);
+          }
 
           this.appendLogEntry(msg.event);
 
@@ -680,6 +857,8 @@ export class UIRenderer {
             this.startRunProgress(msg.event.title || 'Starting agent task...', undefined, msg.event.body);
             if (this.consoleDrawerEl) {
               this.consoleDrawerEl.classList.add('expanded');
+              const hdr = this.consoleDrawerEl.querySelector('.ui-console-header');
+              hdr?.setAttribute('aria-expanded', 'true');
             }
           } else if (msg.event.channel === 'step-start') {
             this.advanceRunProgress('step-start', msg.event.title, msg.event.data, msg.event.body);
@@ -717,7 +896,8 @@ export class UIRenderer {
             this.consoleStreamingBoxEl.scrollTop = this.consoleStreamingBoxEl.scrollHeight;
           }
         }
-      });
+      };
+      chrome.runtime.onMessage.addListener(this.logMessageListener);
     } catch {
       // Ignored
     }
@@ -741,7 +921,7 @@ export class UIRenderer {
     if (this.listeningForHistory) return;
     this.listeningForHistory = true;
     try {
-      chrome.runtime.onMessage.addListener((msg) => {
+      this.historyMessageListener = (msg) => {
         if (msg?.type === 'action-history-updated') {
           const historyContainers = this.container.querySelectorAll('.ui-action-history-container');
           for (const el of Array.from(historyContainers)) {
@@ -751,7 +931,8 @@ export class UIRenderer {
             }
           }
         }
-      });
+      };
+      chrome.runtime.onMessage.addListener(this.historyMessageListener);
     } catch {
       // Ignored
     }
@@ -759,50 +940,57 @@ export class UIRenderer {
 
   /**
    * Loads the saved UI specification from chrome storage or falls back to prompt.md declarative block.
+   * Prefers stored runtime specs unless the prompt text fingerprint changed.
    */
   async loadAndRender(): Promise<void> {
-    const data = await chrome.storage.local.get(DYNAMIC_UI_KEY);
+    const data = await chrome.storage.local.get([DYNAMIC_UI_KEY, PROMPT_FINGERPRINT_KEY]);
     let spec = data[DYNAMIC_UI_KEY] as UISchema | undefined;
-    const promptSpec = await loadPromptUIBlock();
+    const storedFingerprint =
+      typeof data[PROMPT_FINGERPRINT_KEY] === 'string'
+        ? (data[PROMPT_FINGERPRINT_KEY] as string)
+        : null;
+    const { schema: promptSpec, fingerprint: promptFingerprint } =
+      await loadPromptUIBlockWithFingerprint();
 
-    // If prompt.md contains a valid UI block, let that be rendered as the default so an updated prompt.md in the workspace shows its buttons and UI properly.
-    if (promptSpec) {
-      const promptComps = promptSpec.layout || promptSpec.components || [];
-      const specComps = spec ? (spec.layout || spec.components || []) : [];
+    const promptChanged = Boolean(
+      promptFingerprint && storedFingerprint && promptFingerprint !== storedFingerprint,
+    );
 
-      if (!spec || specComps.length === 0 || promptComps.length > 0) {
-        // Use promptSpec as base, preserving any action-history component if runtime spec had it
-        const hasActionHistory = promptComps.some((c) => c.type === 'action-history');
-        const runtimeActionHistory = specComps.find((c) => c.type === 'action-history');
-        if (!hasActionHistory && runtimeActionHistory) {
-          const merged = [...promptComps, runtimeActionHistory];
-          spec = {
-            ...promptSpec,
-            layout: merged,
-            components: merged,
-          };
-        } else {
+    if (promptFingerprint && promptFingerprint !== storedFingerprint) {
+      chrome.storage.local.set({ [PROMPT_FINGERPRINT_KEY]: promptFingerprint }).catch(() => {});
+    }
+
+    if (promptChanged) {
+      // Invalidate stale runtime dynamic UI when the underlying prompt changed
+      spec = undefined;
+      chrome.storage.local.remove(DYNAMIC_UI_KEY).catch(() => {});
+    }
+
+    // Default missing __source on storage-loaded specs to 'model' (never upgrade to 'config')
+    if (spec && !spec.__source) {
+      spec = { ...spec, __source: 'model' };
+    }
+
+    const specComps = spec ? (spec.layout || spec.components || []) : [];
+
+    if (!spec || specComps.length === 0) {
+      if (promptSpec) {
+        const promptComps = promptSpec.layout || promptSpec.components || [];
+        if (promptComps.length > 0) {
           spec = promptSpec;
         }
       }
-    } else if (!spec) {
-      this.renderWelcomeState();
-      return;
+      if (!spec || (spec.layout || spec.components || []).length === 0) {
+        this.renderWelcomeState();
+        return;
+      }
     }
 
-    // Merge config.json themeConfig defaults underneath spec.themeConfig (#26)
+    // Merge config.json themeConfig defaults underneath spec.themeConfig without upgrading __source
     try {
       const staticCfg = await getStaticConfig();
       if (staticCfg?.themeConfig && typeof staticCfg.themeConfig === 'object') {
-        const cfgTheme = staticCfg.themeConfig as UIThemeConfig;
-        spec = {
-          ...spec,
-          themeConfig: {
-            ...cfgTheme,
-            ...(spec.themeConfig || {}),
-          },
-          __source: spec.__source ?? 'config',
-        };
+        spec = mergeConfigThemeIntoSpec(spec, staticCfg.themeConfig as UIThemeConfig);
       }
     } catch {
       // ignore
@@ -884,6 +1072,16 @@ export class UIRenderer {
    * Main render entry point. Builds DOM nodes safely to prevent XSS.
    */
   render(spec: UISchema): void {
+    if (this.runProgressTimer) {
+      clearInterval(this.runProgressTimer);
+      this.runProgressTimer = null;
+    }
+    if (this.progressHideTimer) {
+      clearTimeout(this.progressHideTimer);
+      this.progressHideTimer = null;
+    }
+    this.clearMountedDialogs();
+
     this.container.innerHTML = '';
     const themeProps = [
       '--ui-accent',
@@ -901,11 +1099,12 @@ export class UIRenderer {
 
     const rawTheme = spec.theme || 'default';
     const normalized = normalizeThemeName(rawTheme);
+    const safeRawTheme = sanitizeClassToken(rawTheme, normalized);
 
-    // Apply normalized theme class and legacy alias class while preserving base host classes
+    // Apply normalized theme class and sanitized legacy alias class while preserving base host classes
     const themeClasses = [...this.baseContainerClasses, `ui-container`, `theme-${normalized}`];
-    if (rawTheme !== normalized) {
-      themeClasses.push(`theme-${rawTheme}`);
+    if (safeRawTheme !== normalized) {
+      themeClasses.push(`theme-${safeRawTheme}`);
     }
     this.container.className = themeClasses.join(' ');
 
@@ -913,6 +1112,10 @@ export class UIRenderer {
     this.container.parentElement?.setAttribute('data-ui-theme', normalized);
 
     // If themeConfig provided, sanitize and apply CSS variables and scoped customCss (#19)
+    const trustedConfigCss = (spec as UISchemaWithConfigCss)[CONFIG_CUSTOM_CSS_SYM];
+    let safeConfigCss = typeof trustedConfigCss === 'string' ? trustedConfigCss : '';
+    let safeSpecCss = '';
+
     if (spec.themeConfig) {
       const tc = spec.themeConfig;
       const safeAccent = sanitizeCssColor(tc.accentColor);
@@ -940,14 +1143,16 @@ export class UIRenderer {
         this.container.style.setProperty('--ui-text', safeText);
       }
       if (tc.customCss) {
-        const safeCss = sanitizeCustomCss(tc.customCss, spec.__source ?? 'model');
-        if (safeCss) {
-          const styleEl = document.createElement('style');
-          styleEl.setAttribute('data-pib-custom-theme', 'true');
-          styleEl.textContent = safeCss;
-          this.container.appendChild(styleEl);
-        }
+        safeSpecCss = sanitizeCustomCss(tc.customCss, spec.__source ?? 'model');
       }
+    }
+
+    const combinedCss = [safeConfigCss, safeSpecCss].filter(Boolean).join('\n');
+    if (combinedCss) {
+      const styleEl = document.createElement('style');
+      styleEl.setAttribute('data-pib-custom-theme', 'true');
+      styleEl.textContent = combinedCss;
+      this.container.appendChild(styleEl);
     }
 
     // 1. Render View Title (if provided)
@@ -960,7 +1165,7 @@ export class UIRenderer {
 
     // 2. Render all components inside layout wrapper
     const componentWrapper = document.createElement('div');
-    const layoutMode = spec.layoutMode || 'stack';
+    const layoutMode = sanitizeClassToken(spec.layoutMode, 'stack');
     componentWrapper.className = `ui-components layout-${layoutMode}`;
 
     const components = spec.layout || spec.components || [];
@@ -1010,14 +1215,14 @@ export class UIRenderer {
       case 'header': {
         const el = document.createElement('h2');
         el.className = 'ui-header-element';
-        el.textContent = comp.text || '';
+        el.textContent = comp.text || comp.title || comp.label || '';
         return el;
       }
 
       case 'text': {
         const el = document.createElement('p');
         el.className = 'ui-text-element';
-        el.textContent = comp.text || '';
+        el.textContent = comp.text || comp.content || comp.label || '';
         return el;
       }
 
@@ -1028,18 +1233,22 @@ export class UIRenderer {
       }
 
       case 'alert': {
+        const safeIntent = sanitizeClassToken(comp.intent, 'info');
         const el = document.createElement('div');
-        el.className = `ui-alert intent-${comp.intent || 'info'}`;
-        
+        el.className = `ui-alert intent-${safeIntent}`;
+        el.setAttribute('role', safeIntent === 'danger' || safeIntent === 'warning' ? 'alert' : 'status');
+        el.setAttribute('aria-live', 'polite');
+
         // Add indicator icon
         const iconEl = document.createElement('span');
         iconEl.className = 'alert-icon';
-        iconEl.innerHTML = this.getAlertIcon(comp.intent || 'info');
+        iconEl.setAttribute('aria-hidden', 'true');
+        iconEl.innerHTML = this.getAlertIcon(safeIntent);
         el.appendChild(iconEl);
 
         const textEl = document.createElement('span');
         textEl.className = 'alert-text';
-        textEl.textContent = comp.text || '';
+        textEl.textContent = comp.text || comp.message || comp.label || '';
         el.appendChild(textEl);
 
         return el;
@@ -1222,8 +1431,9 @@ export class UIRenderer {
       }
 
       case 'progress': {
+        const safeIntent = sanitizeClassToken(comp.intent, 'info');
         const widget = document.createElement('div');
-        widget.className = `ui-progress-widget intent-${comp.intent || 'info'}`;
+        widget.className = `ui-progress-widget intent-${safeIntent}`;
 
         const header = document.createElement('div');
         header.className = 'ui-progress-header';
@@ -1246,10 +1456,11 @@ export class UIRenderer {
         track.appendChild(fill);
         widget.appendChild(track);
 
-        if (comp.subtitle) {
+        const progressSub = comp.subtitle || comp.hint;
+        if (progressSub) {
           const sub = document.createElement('div');
           sub.className = 'ui-progress-subtitle';
-          sub.textContent = comp.subtitle;
+          sub.textContent = progressSub;
           widget.appendChild(sub);
         }
 
@@ -1318,14 +1529,15 @@ export class UIRenderer {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper';
 
+        const inputId = comp.id || this.nextControlId('ui-input');
         const label = document.createElement('label');
-        if (comp.id) label.setAttribute('for', comp.id);
-        label.textContent = comp.text || comp.title || '';
+        label.setAttribute('for', inputId);
+        label.textContent = comp.text || comp.title || comp.label || '';
         wrapper.appendChild(label);
 
         const input = document.createElement('input');
         input.type = 'text';
-        if (comp.id) input.id = comp.id;
+        input.id = inputId;
         input.placeholder = comp.placeholder || '';
         input.className = 'ui-input-field';
         const initInputVal = comp.value !== undefined ? comp.value : comp.defaultValue;
@@ -1402,17 +1614,32 @@ export class UIRenderer {
               row.appendChild(pill);
             } else if (item.undoable !== false && item.id) {
               const undoBtn = document.createElement('button');
+              undoBtn.type = 'button';
               undoBtn.className = 'ui-action-undo-btn';
               undoBtn.textContent = 'Undo';
               undoBtn.addEventListener('click', async () => {
                 undoBtn.disabled = true;
                 undoBtn.textContent = 'Undoing...';
-                await chrome.runtime.sendMessage({ type: 'undo-action', actionId: item.id });
-                row.classList.add('action-undone');
-                const pill = document.createElement('span');
-                pill.className = 'ui-reverted-pill';
-                pill.textContent = 'Reverted';
-                undoBtn.replaceWith(pill);
+                try {
+                  const res = (await chrome.runtime.sendMessage({
+                    type: 'undo-action',
+                    actionId: item.id,
+                  })) as { ok?: boolean } | undefined;
+                  if (res?.ok) {
+                    row.classList.add('action-undone');
+                    const pill = document.createElement('span');
+                    pill.className = 'ui-reverted-pill';
+                    pill.textContent = 'Reverted';
+                    undoBtn.replaceWith(pill);
+                  } else {
+                    undoBtn.disabled = false;
+                    undoBtn.textContent = 'Undo';
+                  }
+                } catch (err) {
+                  console.error('Failed to undo action:', err);
+                  undoBtn.disabled = false;
+                  undoBtn.textContent = 'Undo';
+                }
               });
               row.appendChild(undoBtn);
             }
@@ -1432,20 +1659,25 @@ export class UIRenderer {
       }
 
       case 'toast': {
+        const safeIntent = sanitizeClassToken(comp.intent, 'info');
         const el = document.createElement('div');
-        el.className = `ui-toast-pill intent-${comp.intent || 'info'}`;
+        el.className = `ui-toast-pill intent-${safeIntent}`;
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
         const icon = document.createElement('span');
         icon.className = 'toast-icon';
-        icon.innerHTML = this.getAlertIcon(comp.intent || 'info');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = this.getAlertIcon(safeIntent);
         el.appendChild(icon);
         const msg = document.createElement('span');
         msg.className = 'toast-msg';
-        msg.textContent = comp.text || comp.title || '';
+        msg.textContent = comp.text || comp.title || comp.label || comp.message || '';
         el.appendChild(msg);
         if (comp.dismissible) {
           const x = document.createElement('button');
           x.type = 'button';
           x.className = 'toast-dismiss-btn';
+          x.setAttribute('aria-label', 'Dismiss notification');
           x.innerHTML = '&times;';
           x.onclick = () => el.remove();
           el.appendChild(x);
@@ -1456,14 +1688,16 @@ export class UIRenderer {
       case 'textarea': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-textarea-wrapper';
-        if (comp.text || comp.title) {
+        const taId = comp.id || this.nextControlId('ui-textarea');
+        const taLabel = comp.text || comp.title || comp.label;
+        if (taLabel) {
           const label = document.createElement('label');
-          if (comp.id) label.setAttribute('for', comp.id);
-          label.textContent = comp.text || comp.title || '';
+          label.setAttribute('for', taId);
+          label.textContent = taLabel;
           wrapper.appendChild(label);
         }
         const ta = document.createElement('textarea');
-        if (comp.id) ta.id = comp.id;
+        ta.id = taId;
         ta.className = 'ui-input-field ui-textarea-field';
         ta.placeholder = comp.placeholder || '';
         ta.rows = typeof comp.rows === 'number' ? comp.rows : 3;
@@ -1492,17 +1726,19 @@ export class UIRenderer {
       case 'secret': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-password-wrapper';
-        if (comp.text || comp.title) {
+        const pwId = comp.id || this.nextControlId('ui-password');
+        const pwLabel = comp.text || comp.title || comp.label;
+        if (pwLabel) {
           const label = document.createElement('label');
-          if (comp.id) label.setAttribute('for', comp.id);
-          label.textContent = comp.text || comp.title || '';
+          label.setAttribute('for', pwId);
+          label.textContent = pwLabel;
           wrapper.appendChild(label);
         }
         const row = document.createElement('div');
         row.className = 'ui-password-row';
         const input = document.createElement('input');
         input.type = 'password';
-        if (comp.id) input.id = comp.id;
+        input.id = pwId;
         input.className = 'ui-input-field ui-password-field';
         input.placeholder = comp.placeholder || 'Enter password/secret...';
         const initPwVal = comp.value !== undefined ? comp.value : comp.defaultValue;
@@ -1519,6 +1755,7 @@ export class UIRenderer {
         toggleBtn.type = 'button';
         toggleBtn.className = 'ui-password-toggle';
         toggleBtn.title = 'Show/hide secret';
+        toggleBtn.setAttribute('aria-label', 'Show or hide secret');
         toggleBtn.textContent = '👁';
         toggleBtn.onclick = (e) => {
           e.preventDefault();
@@ -1541,14 +1778,16 @@ export class UIRenderer {
       case 'select': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-select-wrapper';
-        if (comp.text || comp.title) {
+        const selId = comp.id || this.nextControlId('ui-select');
+        const selLabel = comp.text || comp.title || comp.label;
+        if (selLabel) {
           const label = document.createElement('label');
-          if (comp.id) label.setAttribute('for', comp.id);
-          label.textContent = comp.text || comp.title || '';
+          label.setAttribute('for', selId);
+          label.textContent = selLabel;
           wrapper.appendChild(label);
         }
         const sel = document.createElement('select');
-        if (comp.id) sel.id = comp.id;
+        sel.id = selId;
         sel.className = 'ui-input-field ui-select-field';
         if (comp.multiple) sel.multiple = true;
         let dynamicSelectOptions = false;
@@ -1617,9 +1856,10 @@ export class UIRenderer {
       case 'radio': {
         const wrapper = document.createElement('div');
         wrapper.className = `ui-input-wrapper ${comp.variant === 'segmented' ? 'ui-segmented-control-wrapper' : 'ui-radio-group-wrapper'}`;
-        if (comp.text || comp.title) {
+        const radioLabel = comp.text || comp.title || comp.label;
+        if (radioLabel) {
           const label = document.createElement('label');
-          label.textContent = comp.text || comp.title || '';
+          label.textContent = radioLabel;
           wrapper.appendChild(label);
         }
         const groupContainer = document.createElement('div');
@@ -1710,11 +1950,12 @@ export class UIRenderer {
       case 'checkbox': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-checkbox-wrapper';
+        const chkLabel = comp.text || comp.title || comp.label;
 
         if (comp.options && comp.options.length > 0) {
-          if (comp.text || comp.title) {
+          if (chkLabel) {
             const groupTitle = document.createElement('label');
-            groupTitle.textContent = comp.text || comp.title || '';
+            groupTitle.textContent = chkLabel;
             wrapper.appendChild(groupTitle);
           }
           const group = document.createElement('div');
@@ -1778,7 +2019,7 @@ export class UIRenderer {
           });
           lbl.appendChild(chk);
           const span = document.createElement('span');
-          span.textContent = comp.text || comp.title || '';
+          span.textContent = chkLabel || '';
           lbl.appendChild(span);
           wrapper.appendChild(lbl);
           this.bindStorageKey(comp, (val) => {
@@ -1793,19 +2034,22 @@ export class UIRenderer {
       case 'toggle': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-switch-wrapper';
+        const switchId = comp.id || this.nextControlId('ui-switch');
 
         const textCol = document.createElement('div');
         textCol.className = 'ui-switch-text-col';
 
-        const titleEl = document.createElement('span');
+        const titleEl = document.createElement('label');
         titleEl.className = 'ui-switch-title';
-        titleEl.textContent = comp.text || comp.title || '';
+        titleEl.setAttribute('for', switchId);
+        titleEl.textContent = comp.text || comp.title || comp.label || '';
         textCol.appendChild(titleEl);
 
-        if (comp.subtitle) {
+        const switchSub = comp.subtitle || comp.hint;
+        if (switchSub) {
           const sub = document.createElement('span');
           sub.className = 'ui-switch-subtitle';
-          sub.textContent = comp.subtitle;
+          sub.textContent = switchSub;
           textCol.appendChild(sub);
         }
         wrapper.appendChild(textCol);
@@ -1815,7 +2059,7 @@ export class UIRenderer {
 
         const chk = document.createElement('input');
         chk.type = 'checkbox';
-        if (comp.id) chk.id = comp.id;
+        chk.id = switchId;
         chk.checked = Boolean(comp.checked ?? comp.value ?? comp.defaultValue);
         if (comp.id) this.formValues[comp.id] = chk.checked;
 
@@ -1843,12 +2087,14 @@ export class UIRenderer {
       case 'range': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-slider-wrapper';
+        const sliderId = comp.id || this.nextControlId('ui-slider');
 
         const headerRow = document.createElement('div');
         headerRow.className = 'ui-slider-header';
 
         const label = document.createElement('label');
-        label.textContent = comp.text || comp.title || '';
+        label.setAttribute('for', sliderId);
+        label.textContent = comp.text || comp.title || comp.label || '';
         headerRow.appendChild(label);
 
         const valBadge = document.createElement('span');
@@ -1866,7 +2112,7 @@ export class UIRenderer {
 
         const rangeInput = document.createElement('input');
         rangeInput.type = 'range';
-        if (comp.id) rangeInput.id = comp.id;
+        rangeInput.id = sliderId;
         rangeInput.className = 'ui-slider-field';
         rangeInput.min = String(comp.min ?? 0);
         rangeInput.max = String(comp.max ?? 100);
@@ -1895,15 +2141,17 @@ export class UIRenderer {
       case 'date-time': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-datetime-wrapper';
-        if (comp.text || comp.title) {
+        const dtId = comp.id || this.nextControlId('ui-datetime');
+        const dtLabel = comp.text || comp.title || comp.label;
+        if (dtLabel) {
           const label = document.createElement('label');
-          if (comp.id) label.setAttribute('for', comp.id);
-          label.textContent = comp.text || comp.title || '';
+          label.setAttribute('for', dtId);
+          label.textContent = dtLabel;
           wrapper.appendChild(label);
         }
         const inp = document.createElement('input');
         inp.type = comp.mode || 'date';
-        if (comp.id) inp.id = comp.id;
+        inp.id = dtId;
         inp.className = 'ui-input-field ui-datetime-field';
         const initDt = comp.value ?? comp.defaultValue;
         if (initDt) inp.value = String(initDt);
@@ -1927,17 +2175,23 @@ export class UIRenderer {
       case 'file': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-file-wrapper';
-        if (comp.text || comp.title) {
+        const fileId = comp.id || this.nextControlId('ui-file');
+        const fileLabel = comp.text || comp.title || comp.label;
+        if (fileLabel) {
           const label = document.createElement('label');
-          label.textContent = comp.text || comp.title || '';
+          label.setAttribute('for', fileId);
+          label.textContent = fileLabel;
           wrapper.appendChild(label);
         }
         const dropzone = document.createElement('div');
         dropzone.className = 'ui-file-dropzone';
+        dropzone.setAttribute('role', 'button');
+        dropzone.setAttribute('tabindex', '0');
+        dropzone.setAttribute('aria-label', fileLabel || comp.placeholder || 'Choose or drop a file');
 
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
-        if (comp.id) fileInput.id = comp.id;
+        fileInput.id = fileId;
         if (comp.accept) fileInput.accept = comp.accept;
         fileInput.style.display = 'none';
 
@@ -1949,6 +2203,12 @@ export class UIRenderer {
         dropzone.appendChild(fileInput);
 
         dropzone.onclick = () => fileInput.click();
+        dropzone.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            fileInput.click();
+          }
+        });
         dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('drag-over'); };
         dropzone.ondragleave = () => dropzone.classList.remove('drag-over');
         dropzone.ondrop = (e) => {
@@ -1989,15 +2249,17 @@ export class UIRenderer {
         const container = document.createElement('div');
         container.className = 'ui-chat-container';
 
-        if (comp.title) {
+        const chatTitle = comp.title || comp.label || comp.text;
+        if (chatTitle) {
           const titleEl = document.createElement('h3');
           titleEl.className = 'ui-section-header';
-          titleEl.textContent = comp.title;
+          titleEl.textContent = chatTitle;
           container.appendChild(titleEl);
         }
 
         const msgList = document.createElement('div');
         msgList.className = 'ui-chat-messages';
+        msgList.setAttribute('aria-live', 'polite');
 
         const renderMessages = (messages: UIChatMessage[]) => {
           msgList.innerHTML = '';
@@ -2010,7 +2272,8 @@ export class UIRenderer {
           }
           for (const m of messages) {
             const bubble = document.createElement('div');
-            bubble.className = `ui-chat-bubble role-${m.role}`;
+            const safeRole = sanitizeClassToken(m.role, 'assistant');
+            bubble.className = `ui-chat-bubble role-${safeRole}`;
             bubble.textContent = m.content;
             msgList.appendChild(bubble);
           }
@@ -2101,7 +2364,7 @@ export class UIRenderer {
 
         const title = document.createElement('h3');
         title.className = 'ui-section-header';
-        title.textContent = comp.text || comp.title || 'Tasks';
+        title.textContent = comp.text || comp.title || comp.label || 'Tasks';
         topRow.appendChild(title);
 
         const countBadge = document.createElement('span');
@@ -2112,7 +2375,23 @@ export class UIRenderer {
         const listEl = document.createElement('div');
         listEl.className = 'ui-task-list';
 
-        let currentTasks = comp.tasks ? [...comp.tasks] : [];
+        const normalizeTasks = (raw: unknown): UITaskItem[] => {
+          if (!Array.isArray(raw)) return [];
+          return raw.map((item, idx) => {
+            if (typeof item === 'string') {
+              return { id: `task-${idx}`, text: item, done: false };
+            }
+            const obj = (item || {}) as Record<string, any>;
+            return {
+              id: String(obj.id ?? `task-${idx}`),
+              text: String(obj.text || obj.title || obj.label || ''),
+              done: Boolean(obj.done),
+              badge: obj.badge ? String(obj.badge) : undefined,
+            };
+          });
+        };
+
+        let currentTasks = normalizeTasks(comp.tasks || comp.items);
 
         const renderTasks = (tasks: UITaskItem[]) => {
           listEl.innerHTML = '';
@@ -2150,7 +2429,7 @@ export class UIRenderer {
 
             const span = document.createElement('span');
             span.className = 'ui-task-text';
-            span.textContent = task.text;
+            span.textContent = task.text || task.title || task.label || '';
             row.appendChild(span);
 
             if (task.badge) {
@@ -2169,7 +2448,7 @@ export class UIRenderer {
 
         this.bindStorageKey(comp, (val) => {
           if (Array.isArray(val)) {
-            currentTasks = val;
+            currentTasks = normalizeTasks(val);
             renderTasks(currentTasks);
           }
         });
@@ -2186,23 +2465,25 @@ export class UIRenderer {
 
         const titleSpan = document.createElement('span');
         titleSpan.className = 'ui-summary-title';
-        titleSpan.textContent = comp.title || comp.text || 'Details';
+        titleSpan.textContent = comp.title || comp.label || comp.text || 'Details';
         summary.appendChild(titleSpan);
 
-        if (comp.subtitle) {
+        const summarySub = comp.subtitle || comp.hint;
+        if (summarySub) {
           const badge = document.createElement('span');
           badge.className = 'ui-count-badge';
-          badge.textContent = comp.subtitle;
+          badge.textContent = summarySub;
           summary.appendChild(badge);
         }
         details.appendChild(summary);
 
         const content = document.createElement('div');
         content.className = 'ui-summary-content';
-        if (comp.text && comp.title) {
+        const bodyText = comp.content || ((comp.title || comp.label) ? comp.text : undefined);
+        if (bodyText) {
           const p = document.createElement('p');
           p.className = 'ui-text-element';
-          p.textContent = comp.text;
+          p.textContent = bodyText;
           content.appendChild(p);
         }
         const children = comp.components || comp.children;
@@ -2237,10 +2518,13 @@ export class UIRenderer {
           return grid;
         } else {
           return this.createCardElement({
-            title: comp.title || comp.text || '',
-            subtitle: comp.subtitle,
-            text: comp.title ? comp.text : undefined,
+            id: comp.id,
+            title: comp.title || comp.label || (comp.content ? '' : comp.text) || '',
+            subtitle: comp.subtitle || comp.hint,
+            text: comp.content || (comp.title || comp.label ? comp.text : undefined),
             badge: comp.placeholder,
+            image: comp.src,
+            icon: comp.icon,
             action: comp.action,
             actionLabel: comp.placeholder || 'Open',
             payload: comp.payload,
@@ -2252,7 +2536,7 @@ export class UIRenderer {
         const container = document.createElement('div');
         container.className = 'ui-carousel-container';
 
-        const slidesList = comp.slides || [];
+        const slidesList = (comp.slides || (comp.items as unknown as UICarouselSlide[]) || []) as UICarouselSlide[];
         if (slidesList.length === 0) return null;
 
         let activeIndex = 0;
@@ -2269,9 +2553,10 @@ export class UIRenderer {
             const slideEl = document.createElement('div');
             slideEl.className = `ui-carousel-slide ${idx === activeIndex ? 'active' : ''}`;
 
-            if (slide.image) {
+            if (slide.image && isSafeImageSrc(slide.image)) {
               const img = document.createElement('img');
               img.src = slide.image;
+              img.alt = slide.title || slide.label || 'Slide image';
               img.className = 'ui-carousel-img';
               slideEl.appendChild(img);
             }
@@ -2280,23 +2565,26 @@ export class UIRenderer {
 
             const h4 = document.createElement('h4');
             h4.className = 'ui-carousel-title';
-            h4.textContent = slide.title;
+            h4.textContent = slide.title || slide.label || '';
             body.appendChild(h4);
 
-            if (slide.subtitle) {
+            const slideSub = slide.subtitle || slide.hint;
+            if (slideSub) {
               const sub = document.createElement('div');
               sub.className = 'ui-carousel-sub';
-              sub.textContent = slide.subtitle;
+              sub.textContent = slideSub;
               body.appendChild(sub);
             }
-            if (slide.text) {
+            const slideBodyText = slide.text || slide.description || slide.content;
+            if (slideBodyText) {
               const p = document.createElement('p');
               p.className = 'ui-carousel-text';
-              p.textContent = slide.text;
+              p.textContent = slideBodyText;
               body.appendChild(p);
             }
             if (slide.actionLabel) {
               const btn = document.createElement('button');
+              btn.type = 'button';
               btn.className = 'ui-btn btn-intent-info';
               btn.textContent = slide.actionLabel;
               btn.onclick = () => {
@@ -2315,8 +2603,11 @@ export class UIRenderer {
 
           dotsContainer.innerHTML = '';
           slidesList.forEach((_, idx) => {
-            const dot = document.createElement('span');
+            const dot = document.createElement('button');
+            dot.type = 'button';
             dot.className = `ui-carousel-dot ${idx === activeIndex ? 'active' : ''}`;
+            dot.setAttribute('aria-label', `Go to slide ${idx + 1}`);
+            dot.setAttribute('aria-current', idx === activeIndex ? 'true' : 'false');
             dot.onclick = () => {
               activeIndex = idx;
               renderSlides();
@@ -2333,7 +2624,8 @@ export class UIRenderer {
         const prevBtn = document.createElement('button');
         prevBtn.type = 'button';
         prevBtn.className = 'ui-carousel-nav-btn';
-        prevBtn.innerHTML = '‹';
+        prevBtn.setAttribute('aria-label', 'Previous slide');
+        prevBtn.textContent = '‹';
         prevBtn.onclick = () => {
           activeIndex = (activeIndex - 1 + slidesList.length) % slidesList.length;
           renderSlides();
@@ -2342,7 +2634,8 @@ export class UIRenderer {
         const nextBtn = document.createElement('button');
         nextBtn.type = 'button';
         nextBtn.className = 'ui-carousel-nav-btn';
-        nextBtn.innerHTML = '›';
+        nextBtn.setAttribute('aria-label', 'Next slide');
+        nextBtn.textContent = '›';
         nextBtn.onclick = () => {
           activeIndex = (activeIndex + 1) % slidesList.length;
           renderSlides();
@@ -2358,12 +2651,18 @@ export class UIRenderer {
       }
 
       case 'dialog': {
+        const safeIntent = sanitizeClassToken(comp.intent, 'info');
         const triggerBtn = document.createElement('button');
-        triggerBtn.className = `ui-btn btn-intent-${comp.intent || 'info'}`;
-        triggerBtn.textContent = comp.text || comp.title || 'Open Dialog';
+        triggerBtn.type = 'button';
+        triggerBtn.className = `ui-btn btn-intent-${safeIntent}`;
+        triggerBtn.textContent = comp.triggerText || comp.label || comp.text || comp.title || 'Open Dialog';
 
         const dialogEl = document.createElement('dialog');
         dialogEl.className = 'ui-dialog-modal';
+        this.mountedDialogs.add(dialogEl);
+        dialogEl.addEventListener('close', () => {
+          dialogEl.remove();
+        });
 
         const modalBox = document.createElement('div');
         modalBox.className = 'ui-dialog-box';
@@ -2377,6 +2676,7 @@ export class UIRenderer {
         const closeX = document.createElement('button');
         closeX.type = 'button';
         closeX.className = 'ui-dialog-close';
+        closeX.setAttribute('aria-label', 'Close dialog');
         closeX.innerHTML = '&times;';
         closeX.onclick = () => dialogEl.close();
         header.appendChild(closeX);
@@ -2384,9 +2684,10 @@ export class UIRenderer {
 
         const body = document.createElement('div');
         body.className = 'ui-dialog-body';
-        if (comp.dialogContent || comp.text) {
+        const dialogBodyText = comp.dialogContent || comp.message || comp.text || comp.content;
+        if (dialogBodyText) {
           const p = document.createElement('p');
-          p.textContent = comp.dialogContent || comp.text || '';
+          p.textContent = dialogBodyText;
           body.appendChild(p);
         }
         modalBox.appendChild(body);
@@ -2405,7 +2706,7 @@ export class UIRenderer {
           for (const b of comp.dialogButtons) {
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = `ui-btn btn-intent-${b.intent || 'info'}`;
+            btn.className = `ui-btn btn-intent-${sanitizeClassToken(b.intent, 'info')}`;
             btn.textContent = b.label;
             btn.onclick = () => {
               dialogEl.close();
@@ -2425,8 +2726,12 @@ export class UIRenderer {
         dialogEl.appendChild(modalBox);
 
         triggerBtn.onclick = () => {
-          document.body.appendChild(dialogEl);
-          dialogEl.showModal();
+          if (!dialogEl.isConnected) {
+            document.body.appendChild(dialogEl);
+          }
+          if (!dialogEl.open) {
+            dialogEl.showModal();
+          }
         };
         return triggerBtn;
       }
@@ -2434,7 +2739,12 @@ export class UIRenderer {
       case 'menu': {
         const bar = document.createElement('div');
         bar.className = 'ui-menu-toolbar';
-        for (const item of comp.menuItems || []) {
+        const rawMenuItems = (comp.menuItems || comp.items || []) as Array<string | UIMenuItem>;
+        for (const rawItem of rawMenuItems) {
+          const item: UIMenuItem =
+            typeof rawItem === 'string'
+              ? { label: rawItem }
+              : rawItem;
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'ui-menu-btn';
@@ -2445,7 +2755,7 @@ export class UIRenderer {
             btn.appendChild(iconSpan);
           }
           const textSpan = document.createElement('span');
-          textSpan.textContent = item.label;
+          textSpan.textContent = item.label || item.title || item.text || '';
           btn.appendChild(textSpan);
 
           if (item.shortcut) {
@@ -2471,7 +2781,7 @@ export class UIRenderer {
 
       case 'icon': {
         const iconWrap = document.createElement('div');
-        iconWrap.className = `ui-icon-badge intent-${comp.intent || 'info'}`;
+        iconWrap.className = `ui-icon-badge intent-${sanitizeClassToken(comp.intent, 'info')}`;
         const resolved = resolveSafeIcon(comp.iconName || comp.icon);
         if (resolved) {
           if (resolved.kind === 'svg') {
@@ -2492,10 +2802,11 @@ export class UIRenderer {
             iconWrap.appendChild(glyph);
           }
         }
-        if (comp.text) {
+        const iconLabel = comp.text || comp.label;
+        if (iconLabel) {
           const label = document.createElement('span');
           label.className = 'ui-icon-label';
-          label.textContent = comp.text;
+          label.textContent = iconLabel;
           iconWrap.appendChild(label);
         }
         return iconWrap;
@@ -2510,7 +2821,7 @@ export class UIRenderer {
         if (isSafeImageSrc(initialSrc)) {
           img.src = String(initialSrc);
         }
-        img.alt = comp.alt || comp.text || 'Image';
+        img.alt = comp.alt || comp.text || comp.title || 'Image';
         fig.appendChild(img);
         if (comp.text || comp.title) {
           const cap = document.createElement('figcaption');
@@ -2526,8 +2837,9 @@ export class UIRenderer {
 
       case 'button': {
         const el = document.createElement('button');
-        el.className = `ui-btn btn-intent-${comp.intent || 'info'}`;
-        el.textContent = comp.text || 'Button';
+        el.type = 'button';
+        el.className = `ui-btn btn-intent-${sanitizeClassToken(comp.intent, 'info')}`;
+        el.textContent = comp.text || comp.label || comp.title || 'Button';
 
         if (comp.id) {
           el.setAttribute('id', comp.id);
@@ -2539,6 +2851,7 @@ export class UIRenderer {
           const originalText = el.textContent;
           el.textContent = 'Processing...';
           el.disabled = true;
+          let failed = false;
 
           try {
             if (comp.action === 'open-studio') {
@@ -2551,9 +2864,15 @@ export class UIRenderer {
                 window.open(url, '_blank');
               }
             } else if (comp.action === 'undo-last') {
-              await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
+              const res = await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
+              if (res && (res.ok === false || res.error)) {
+                throw new Error(res.error || 'Undo failed');
+              }
             } else if (comp.action === 'undo-action' && comp.actionId) {
-              await chrome.runtime.sendMessage({ type: 'undo-action', actionId: comp.actionId });
+              const res = await chrome.runtime.sendMessage({ type: 'undo-action', actionId: comp.actionId });
+              if (res && (res.ok === false || res.error)) {
+                throw new Error(res.error || 'Undo failed');
+              }
             } else if (comp.action === 'chrome-api' && comp.apiMethod) {
               const parsedArgs = (comp.apiArgs || []).map((arg) => {
                 if (typeof arg === 'string') {
@@ -2573,6 +2892,8 @@ export class UIRenderer {
               this.startRunProgress(`${cleanTaskTitle}...`);
               if (this.consoleDrawerEl) {
                 this.consoleDrawerEl.classList.add('expanded');
+                const hdr = this.consoleDrawerEl.querySelector('.ui-console-header');
+                hdr?.setAttribute('aria-expanded', 'true');
               }
               this.updateLiveStatus({
                 active: true,
@@ -2585,19 +2906,23 @@ export class UIRenderer {
                 ...comp.payload,
                 formValues: this.formValues
               };
-              await chrome.runtime.sendMessage({
+              const res = await chrome.runtime.sendMessage({
                 type: 'ui-interaction',
                 componentId: comp.id || 'unnamed',
                 action: comp.action,
                 payload
               });
+              if (res && (res.ok === false || res.error || res.status === 'error')) {
+                throw new Error(res.error || res.summary || 'Action failed');
+              }
             }
           } catch (err) {
+            failed = true;
             console.error('Interaction execution error:', err);
           } finally {
             this.activeActionButton = null;
             el.classList.remove('btn-loading');
-            el.textContent = '✓ Done!';
+            el.textContent = failed ? '✕ Failed' : '✓ Done!';
             setTimeout(() => {
               el.textContent = originalText;
               el.disabled = false;
@@ -2621,6 +2946,7 @@ export class UIRenderer {
       const img = document.createElement('img');
       img.className = 'ui-card-img';
       img.src = cardData.image;
+      img.alt = cardData.title || 'Card image';
       card.appendChild(img);
     }
 
@@ -2651,17 +2977,19 @@ export class UIRenderer {
     }
     card.appendChild(header);
 
-    if (cardData.subtitle) {
+    const cardSub = cardData.subtitle || cardData.hint;
+    if (cardSub) {
       const sub = document.createElement('div');
       sub.className = 'ui-card-subtitle';
-      sub.textContent = cardData.subtitle;
+      sub.textContent = cardSub;
       card.appendChild(sub);
     }
 
-    if (cardData.text) {
+    const cardBodyText = cardData.text || cardData.content;
+    if (cardBodyText) {
       const p = document.createElement('p');
       p.className = 'ui-card-text';
-      p.textContent = cardData.text;
+      p.textContent = cardBodyText;
       card.appendChild(p);
     }
 
@@ -2829,7 +3157,7 @@ export class UIRenderer {
     topMeta.className = 'ui-action-meta-top';
 
     const toolBadge = document.createElement('span');
-    toolBadge.className = `ui-tool-badge tool-${entry.toolName.replace(/_/g, '-')}`;
+    toolBadge.className = `ui-tool-badge tool-${sanitizeClassToken(entry.toolName.replace(/_/g, '-'), 'tool')}`;
     toolBadge.textContent = entry.toolName;
     topMeta.appendChild(toolBadge);
 
@@ -2965,6 +3293,9 @@ export class UIRenderer {
 
     const header = document.createElement('div');
     header.className = 'ui-console-header';
+    header.setAttribute('role', 'button');
+    header.setAttribute('tabindex', '0');
+    header.setAttribute('aria-expanded', 'false');
 
     const left = document.createElement('div');
     left.className = 'ui-console-status-left';
@@ -3082,8 +3413,17 @@ export class UIRenderer {
 
     header.appendChild(right);
 
-    header.addEventListener('click', () => {
-      drawer.classList.toggle('expanded');
+    const toggleDrawer = () => {
+      const expanded = drawer.classList.toggle('expanded');
+      header.setAttribute('aria-expanded', String(expanded));
+    };
+    header.addEventListener('click', toggleDrawer);
+    header.addEventListener('keydown', (e) => {
+      if (e.target !== header && (e.target as HTMLElement)?.closest('button')) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleDrawer();
+      }
     });
 
     drawer.appendChild(header);
@@ -3151,7 +3491,7 @@ export class UIRenderer {
     meta.className = 'ui-console-log-meta';
 
     const badge = document.createElement('span');
-    badge.className = `ui-channel-badge ${ev.channel}`;
+    badge.className = `ui-channel-badge ${sanitizeClassToken(ev.channel, 'info')}`;
     badge.textContent = ev.channel;
     meta.appendChild(badge);
 
@@ -3207,6 +3547,8 @@ export class UIRenderer {
     const card = document.createElement('div');
     card.className = 'ui-run-progress-card';
     card.style.display = 'none';
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
     this.runProgressEl = card;
 
     const headerRow = document.createElement('div');
@@ -3486,7 +3828,11 @@ export class UIRenderer {
     }
 
     const hideDelay = isStopped ? 1500 : 5000;
-    setTimeout(() => {
+    if (this.progressHideTimer) {
+      clearTimeout(this.progressHideTimer);
+    }
+    this.progressHideTimer = setTimeout(() => {
+      this.progressHideTimer = null;
       if (this.runProgressEl && !this.liveStatus.active) {
         this.runProgressEl.style.display = 'none';
       }
@@ -3520,36 +3866,12 @@ export class UIRenderer {
 
   private async exportLogsToFile(): Promise<void> {
     try {
-      let auditIndex: any[] = [];
-      let actionHistory: any[] = [];
-      try {
-        auditIndex = (await chrome.runtime.sendMessage({ type: 'get-audit-index' })) || [];
-      } catch {}
-      try {
-        const hRes = await chrome.runtime.sendMessage({ type: 'get-action-history', limit: 50 });
-        actionHistory = hRes?.history || [];
-      } catch {}
-
-      const exportPayload = {
-        exportedAt: new Date().toISOString(),
-        manifest: typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest() : null,
+      const bundle = await buildDiagnosticLogBundle({
         view: this.viewName,
         liveStatus: this.liveStatus,
         logs: this.logs,
-        actionHistory,
-        auditIndex,
-      };
-
-      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const extName = (exportPayload.manifest?.name || 'agent').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      a.href = url;
-      a.download = `${extName}-console-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      });
+      downloadDiagnosticLogBundle(bundle, 'console-logs');
     } catch (err) {
       console.error('Failed to export logs:', err);
     }
@@ -3566,9 +3888,10 @@ export function mountDashboardTelemetry(
 ): {
   startProgress: (text?: string) => void;
   finishProgress: (success: boolean, text?: string) => void;
+  destroy: () => void;
 } {
   const dummy = document.createElement('div');
-  const renderer = new UIRenderer(dummy, 'dashboard');
+  const renderer = new UIRenderer(dummy, 'dashboard', { logToConsole: false });
 
   if (progressMount) {
     const card = renderer.createRunProgressCard();
@@ -3614,5 +3937,6 @@ export function mountDashboardTelemetry(
   return {
     startProgress: (text?: string) => renderer.startRunProgress(text || 'Starting agent run...'),
     finishProgress: (success: boolean, text?: string) => renderer.finishRunProgress(success, text || 'Complete'),
+    destroy: () => renderer.destroy(),
   };
 }

@@ -12,15 +12,51 @@
  * RPCs don't hit us.
  */
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+import { isAuthorizedExtensionSender } from './security/message-guard';
+
+const activeSandboxes = new Map<string, () => void>();
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target !== 'offscreen') return false;
+
+  if (
+    !isAuthorizedExtensionSender(
+      sender,
+      chrome.runtime.id,
+      chrome.runtime.getURL(''),
+    )
+  ) {
+    sendResponse({ error: 'Unauthorized message sender' });
+    return false;
+  }
 
   (async () => {
     try {
       switch (msg.kind) {
         case 'clipboard-write-text': {
           const text = String(msg.text ?? '');
-          await navigator.clipboard.writeText(text);
+          let copied = false;
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            ta.style.left = '-9999px';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            copied = document.execCommand('copy');
+            ta.remove();
+          } catch {
+            copied = false;
+          }
+          if (!copied && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else if (!copied) {
+            throw new Error('Failed to write text to clipboard from offscreen document');
+          }
           sendResponse({ ok: true });
           return;
         }
@@ -46,6 +82,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             timeoutMs,
           });
           sendResponse(outcome);
+          return;
+        }
+        case 'cancel-sandbox-code': {
+          const execId = typeof msg.execId === 'string' ? msg.execId : '';
+          const cancel = activeSandboxes.get(execId);
+          if (cancel) {
+            cancel();
+          }
+          sendResponse({ ok: true, cancelled: Boolean(cancel) });
           return;
         }
         default:
@@ -90,6 +135,7 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
 
     const cleanup = () => {
       clearTimeout(timer);
+      activeSandboxes.delete(opts.execId);
       window.removeEventListener('message', onMessage);
       try {
         iframe.remove();
@@ -120,6 +166,13 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
         error: `Sandbox script execution timed out after ${opts.timeoutMs}ms`,
       });
     }, opts.timeoutMs);
+
+    activeSandboxes.set(opts.execId, () => {
+      settle({
+        ok: false,
+        error: 'Sandbox script execution aborted',
+      });
+    });
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
@@ -183,11 +236,6 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
               text,
             })
             .catch(() => {});
-          break;
-        }
-
-        case 'pib:sandbox-ready': {
-          sendExecute();
           break;
         }
 

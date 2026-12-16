@@ -5,8 +5,6 @@
 import {
   getConfig,
   setConfig,
-  readAgentSettingsValues,
-  writeAgentSettingsValues,
   activeKey,
   PROVIDER_LABELS,
   getStaticConfig,
@@ -14,16 +12,18 @@ import {
 import type { AuditEntry } from './audit';
 import type { ArtifactIndexEntry, ArtifactKind } from './artifacts';
 import { UIRenderer, loadPromptUIBlock, mountDashboardTelemetry, type UISchema } from './ui-renderer';
-import { printAgentLogToConsole } from './logger';
+import {
+  escapeHtml,
+  renderAgentSettingsCard,
+  bindUndoToastBanner,
+  buildDiagnosticLogBundle,
+  downloadDiagnosticLogBundle,
+} from './ui-shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
 
 const MAX_POPUP_ARTIFACTS = 5;
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function formatTime(ms: number): string {
   const d = new Date(ms);
@@ -161,36 +161,13 @@ async function loadSummary(): Promise<void> {
 }
 
 async function checkUndoToast(): Promise<void> {
-  const banner = $('undoToastBanner');
-  if (!banner) return;
-
-  const stored = await chrome.storage.local.get('activeUndoToast');
-  const toastData = stored.activeUndoToast as { id: string; message: string; undoLabel: string; expiresAt: number } | undefined;
-
-  if (toastData && toastData.expiresAt > Date.now()) {
-    banner.style.display = 'flex';
-    if ($('undoToastMsg')) $('undoToastMsg').textContent = toastData.message;
-    if ($('undoToastBtn')) $('undoToastBtn').textContent = toastData.undoLabel || 'Undo';
-
-    $('undoToastBtn').onclick = async () => {
-      $('undoToastBtn').textContent = 'Undoing…';
-      (document.getElementById('undoToastBtn') as HTMLButtonElement).disabled = true;
-      try {
-        await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
-        banner.style.display = 'none';
-        showStatus('Action undone successfully', 'ok');
-      } catch (err) {
-        showStatus(`Undo failed: ${(err as Error).message}`, 'error');
-      }
-    };
-
-    $('dismissToastBtn').onclick = async () => {
-      await chrome.runtime.sendMessage({ type: 'action-toast-dismiss' });
-      banner.style.display = 'none';
-    };
-  } else {
-    banner.style.display = 'none';
-  }
+  await bindUndoToastBanner({
+    bannerEl: $('undoToastBanner'),
+    msgEl: $('undoToastMsg'),
+    undoBtnEl: document.getElementById('undoToastBtn') as HTMLButtonElement | null,
+    dismissBtnEl: document.getElementById('dismissToastBtn') as HTMLButtonElement | null,
+    onStatus: (text, kind) => showStatus(text, kind),
+  });
 }
 
 // Live update Undo Toast banner when tabs are grouped
@@ -204,102 +181,12 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 
 async function loadAgentSettings(): Promise<void> {
   const cfg = await getConfig();
-  const card = $('agentSettingsCard');
-  const container = $('agentSettingsFields');
-  if (!card || !container) return;
-
-  const fields = cfg.agentSettings?.fields;
-  if (!fields || fields.length === 0) {
-    card.style.display = 'none';
-    return;
-  }
-
-  card.style.display = 'block';
-  if (cfg.agentSettings?.title && $('agentSettingsTitle')) {
-    $('agentSettingsTitle').textContent = cfg.agentSettings.title;
-  }
-
-  const values = await readAgentSettingsValues(cfg.agentSettings);
-
-  container.innerHTML = '';
-  for (const field of fields) {
-    const val = values[field.id] !== undefined ? values[field.id] : field.default;
-
-    const row = document.createElement('div');
-    row.style.display = 'flex';
-    row.style.flexDirection = 'column';
-    row.style.gap = '4px';
-
-    if (field.type === 'boolean') {
-      const label = document.createElement('label');
-      label.style.display = 'flex';
-      label.style.alignItems = 'center';
-      label.style.gap = '8px';
-      label.style.cursor = 'pointer';
-      label.style.fontSize = '12.5px';
-      label.style.fontWeight = '500';
-
-      const chk = document.createElement('input');
-      chk.type = 'checkbox';
-      chk.checked = Boolean(val);
-      chk.addEventListener('change', async () => {
-        values[field.id] = chk.checked;
-        await writeAgentSettingsValues(cfg.agentSettings, values);
-      });
-
-      label.appendChild(chk);
-      const span = document.createElement('span');
-      span.textContent = field.label;
-      label.appendChild(span);
-      row.appendChild(label);
-    } else if (field.type === 'select') {
-      const topRow = document.createElement('div');
-      topRow.style.display = 'flex';
-      topRow.style.justifyContent = 'space-between';
-      topRow.style.alignItems = 'center';
-
-      const label = document.createElement('span');
-      label.textContent = field.label;
-      label.style.fontSize = '12px';
-      label.style.fontWeight = '600';
-
-      const select = document.createElement('select');
-      select.style.padding = '3px 8px';
-      select.style.fontSize = '11.5px';
-      select.style.borderRadius = '5px';
-      select.style.background = 'var(--color-bg-base)';
-      select.style.color = 'var(--color-text-primary)';
-      select.style.border = '1px solid var(--color-border)';
-
-      for (const opt of field.options || []) {
-        const optionEl = document.createElement('option');
-        optionEl.value = opt.value;
-        optionEl.textContent = opt.label;
-        if (opt.value === val) optionEl.selected = true;
-        select.appendChild(optionEl);
-      }
-
-      select.addEventListener('change', async () => {
-        values[field.id] = select.value;
-        await writeAgentSettingsValues(cfg.agentSettings, values);
-      });
-
-      topRow.appendChild(label);
-      topRow.appendChild(select);
-      row.appendChild(topRow);
-    }
-
-    const descText = field.description || field.hint;
-    if (descText) {
-      const desc = document.createElement('div');
-      desc.textContent = descText;
-      desc.style.fontSize = '11px';
-      desc.style.color = 'var(--color-text-muted)';
-      row.appendChild(desc);
-    }
-
-    container.appendChild(row);
-  }
+  await renderAgentSettingsCard({
+    cardEl: $('agentSettingsCard'),
+    fieldsEl: $('agentSettingsFields'),
+    titleEl: $('agentSettingsTitle'),
+    agentSettings: cfg.agentSettings,
+  });
 }
 
 function showStatus(text: string, kind: 'ok' | 'error' | 'info' = 'info'): void {
@@ -323,25 +210,36 @@ async function loadArtifacts(): Promise<void> {
   }
 
   const recent = artifacts.slice(0, MAX_POPUP_ARTIFACTS);
-  listEl.innerHTML = recent
-    .map(
-      (a) => `
-        <div class="artifact-item" data-id="${a.artifactId}">
-          <span class="kind-badge ${kindBadgeClass(a.kind)}">${a.kind}</span>
-          <div class="artifact-title">${escapeHtml(a.title)}</div>
-          <div class="artifact-time">${formatTime(a.createdAt)}</div>
-        </div>`,
-    )
-    .join('');
+  listEl.innerHTML = '';
+  for (const a of recent) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'artifact-item';
+    btn.dataset.id = a.artifactId;
 
-  listEl.querySelectorAll<HTMLElement>('.artifact-item').forEach((el) => {
-    el.addEventListener('click', () => {
-      const id = el.dataset.id!;
+    const badge = document.createElement('span');
+    const badgeExtra = kindBadgeClass(a.kind);
+    badge.className = badgeExtra ? `kind-badge ${badgeExtra}` : 'kind-badge';
+    badge.textContent = a.kind;
+    btn.appendChild(badge);
+
+    const title = document.createElement('div');
+    title.className = 'artifact-title';
+    title.textContent = a.title;
+    btn.appendChild(title);
+
+    const time = document.createElement('div');
+    time.className = 'artifact-time';
+    time.textContent = formatTime(a.createdAt);
+    btn.appendChild(time);
+
+    btn.addEventListener('click', () => {
       void chrome.tabs.create({
-        url: chrome.runtime.getURL(`dist/artifacts.html?id=${encodeURIComponent(id)}`),
+        url: chrome.runtime.getURL(`dist/artifacts.html?id=${encodeURIComponent(a.artifactId)}`),
       });
     });
-  });
+    listEl.appendChild(btn);
+  }
 }
 
 // ─── Dashboard Telemetry (Live Progress Card & Live Console Drawer) ──
@@ -468,30 +366,8 @@ if (exportLogsBtn) {
   exportLogsBtn.addEventListener('click', async (e) => {
     e.preventDefault();
     try {
-      const liveRes = (await chrome.runtime.sendMessage({ type: 'get-live-logs' })) || {};
-      const auditRes = (await chrome.runtime.sendMessage({ type: 'get-audit-index' })) || [];
-      const historyRes = (await chrome.runtime.sendMessage({ type: 'get-action-history', limit: 50 })) || {};
-      const manifest = chrome.runtime.getManifest();
-
-      const bundle = {
-        exportedAt: new Date().toISOString(),
-        manifest,
-        liveStatus: liveRes.status,
-        logs: liveRes.logs || [],
-        actionHistory: historyRes.history || [],
-        auditIndex: auditRes,
-      };
-
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const extName = (manifest.name || 'agent').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      a.href = url;
-      a.download = `${extName}-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      const bundle = await buildDiagnosticLogBundle();
+      downloadDiagnosticLogBundle(bundle, 'logs');
       showStatus('Logs exported successfully', 'ok');
     } catch (err) {
       showStatus(`Export failed: ${(err as Error).message}`, 'error');
@@ -571,6 +447,8 @@ function showDynamic(): void {
   standardContainer.style.display = 'none';
   dynamicTab.classList.add('active');
   standardTab.classList.remove('active');
+  dynamicTab.setAttribute('aria-selected', 'true');
+  standardTab.setAttribute('aria-selected', 'false');
   void chrome.storage.local.set({ __pib_active_view: 'dynamic' });
   void renderer.loadAndRender();
 }
@@ -580,6 +458,8 @@ function showStandard(): void {
   standardContainer.style.display = 'block';
   standardTab.classList.add('active');
   dynamicTab.classList.remove('active');
+  standardTab.setAttribute('aria-selected', 'true');
+  dynamicTab.setAttribute('aria-selected', 'false');
   void chrome.storage.local.set({ __pib_active_view: 'standard' });
 }
 
@@ -597,7 +477,6 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'ui-state-updated') {
     void checkDynamicUI();
   } else if (msg?.type === 'agent-log' && msg.event) {
-    printAgentLogToConsole(msg.event);
     if (msg.status?.active) {
       showStatus(msg.status.statusText, 'info');
       setRunButtonState(true, msg.status.statusText || 'Running agent…');
@@ -618,7 +497,7 @@ void (async () => {
   try {
     const status = await chrome.runtime.sendMessage({ type: 'get-run-status' });
     if (status?.active) {
-      setRunButtonState(true, status.statusText || 'Running agent…');
+      setRunButtonState(true, status.status?.statusText || status.statusText || 'Running agent…');
     }
   } catch {
     // ignore

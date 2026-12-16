@@ -29,9 +29,34 @@ export const RESERVED_SYSTEM_KEYS = new Set<string>([
   '__pib_last_scheduled_run_at',
   '__pib_pending_bootstrap',
   '__pib_granted_opt_perms',
+  '__pib_action_history',
+  '__pib_startup_cooldown_until',
+  '__pib_event_run_history',
+  '__pib_sw_heartbeat',
+  '__pib_active_view',
   'activeUndoToast',
   'lastSortSnapshot',
 ]);
+
+/**
+ * Returns true if the given key targets a reserved internal extension key
+ * (either explicitly listed in RESERVED_SYSTEM_KEYS or using the internal `__pib_` prefix).
+ */
+export function isReservedKey(rawKey?: string): boolean {
+  const trimmed = (rawKey ?? '').trim();
+  if (!trimmed) return false;
+  let stripped = trimmed;
+  while (stripped.startsWith(STATE_PREFIX)) {
+    stripped = stripped.slice(STATE_PREFIX.length);
+  }
+  stripped = stripped.trim();
+  return (
+    RESERVED_SYSTEM_KEYS.has(trimmed) ||
+    RESERVED_SYSTEM_KEYS.has(stripped) ||
+    trimmed.startsWith('__pib_') ||
+    stripped.startsWith('__pib_')
+  );
+}
 
 export interface ResolvedStateKey {
   shortKey: string;
@@ -59,7 +84,7 @@ export function resolveStateKey(rawKey?: string): ResolvedStateKey {
   s = s.trim();
   const shortKey = s || 'default';
   const fullKey = `${STATE_PREFIX}${shortKey}`;
-  const isReserved = RESERVED_SYSTEM_KEYS.has(shortKey) || RESERVED_SYSTEM_KEYS.has(trimmed);
+  const isReserved = isReservedKey(shortKey) || isReservedKey(trimmed);
 
   return { shortKey, fullKey, isReserved };
 }
@@ -71,6 +96,9 @@ export function resolveStateKey(rawKey?: string): ResolvedStateKey {
  */
 export async function readStateValue(rawKey?: string): Promise<unknown> {
   const { shortKey, fullKey, isReserved } = resolveStateKey(rawKey);
+  if (shortKey.startsWith('__pib_')) {
+    return null;
+  }
   const keysToFetch = isReserved ? [fullKey] : Array.from(new Set([fullKey, shortKey]));
   const stored = await chrome.storage.local.get(keysToFetch);
   if (stored && stored[fullKey] !== undefined) {
@@ -89,6 +117,9 @@ export async function readStateValue(rawKey?: string): Promise<unknown> {
  */
 export async function writeStateValue(rawKey: string, value: unknown): Promise<WriteStateResult> {
   const { shortKey, fullKey } = resolveStateKey(rawKey);
+  if (shortKey.startsWith('__pib_')) {
+    throw new Error(`Refused to write reserved internal extension key "${shortKey}"`);
+  }
   let hadPrevious = false;
   let previousValue: unknown;
 

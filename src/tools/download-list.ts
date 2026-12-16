@@ -1,5 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
+import { sanitizeUntrustedText } from '../security/untrusted';
 
 export const downloadList = tool({
   description:
@@ -22,9 +23,9 @@ export const downloadList = tool({
     });
     return results.map((d) => ({
       downloadId: d.id,
-      filename: d.filename,
-      url: d.url,
-      finalUrl: d.finalUrl,
+      filename: sanitizeUntrustedText(d.filename ?? ''),
+      url: sanitizeUntrustedText(d.url ?? ''),
+      finalUrl: d.finalUrl ? sanitizeUntrustedText(d.finalUrl) : d.finalUrl,
       state: d.state,
       bytesReceived: d.bytesReceived,
       totalBytes: d.totalBytes,

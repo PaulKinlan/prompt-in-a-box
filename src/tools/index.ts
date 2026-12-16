@@ -225,6 +225,9 @@ const TOOLS_BY_PERMISSION: Record<string, ToolSet> = {
 
 function isApiAvailable(perm: string): boolean {
   if (perm === '__always__') return true;
+  if (perm === 'clipboardWrite') {
+    return typeof chrome?.offscreen?.createDocument === 'function';
+  }
   const parts = perm.split('.');
   let obj: any = chrome;
   for (const part of parts) {

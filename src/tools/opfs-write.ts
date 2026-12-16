@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { opfs } from '../storage/opfs';
+import { assertSafeAgentOpfsPath } from './url-safety';
 
 export const opfsWrite = tool({
   description:
@@ -11,7 +12,8 @@ export const opfsWrite = tool({
   }),
   execute: async ({ path, content }) => {
     try {
-      await opfs.writeText(path, content);
+      const safePath = assertSafeAgentOpfsPath(path);
+      await opfs.writeText(safePath, content);
       return { ok: true as const };
     } catch (err) {
       return { ok: false as const, error: err instanceof Error ? err.message : String(err) };

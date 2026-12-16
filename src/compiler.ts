@@ -11,6 +11,7 @@
  */
 
 import { CAPABILITIES } from './capabilities';
+import { PROVIDER_DEFAULTS, PROVIDER_MODELS, type Provider } from './config';
 
 export type IconArtStyle =
   | 'flat-vector'
@@ -98,9 +99,12 @@ interface ZipEntry {
 }
 
 async function compressDeflate(data: Uint8Array): Promise<Uint8Array> {
-  if (typeof CompressionStream !== 'undefined') {
+  const CompressionStreamCtor = globalThis.CompressionStream;
+  if (typeof CompressionStreamCtor !== 'undefined') {
     try {
-      const stream = new Blob([data as unknown as BlobPart]).stream().pipeThrough(new (window as any).CompressionStream('deflate-raw'));
+      const stream = new Blob([data as unknown as BlobPart])
+        .stream()
+        .pipeThrough(new CompressionStreamCtor('deflate-raw'));
       const compressed = await new Response(stream).arrayBuffer();
       return new Uint8Array(compressed);
     } catch {
@@ -458,11 +462,6 @@ export function buildCompiledManifest(
   }
 
   const optPerms = new Set<string>();
-  for (const cap of CAPABILITIES) {
-    for (const cp of cap.permissions) {
-      if (!corePerms.has(cp)) optPerms.add(cp);
-    }
-  }
   for (const p of project.optional_permissions || []) {
     const cap = CAPABILITIES.find((c) => c.id === p);
     if (cap) {
@@ -492,9 +491,6 @@ export function buildCompiledManifest(
       default_icon: {
         '16': 'icon-16.png',
         '32': 'icon-32.png',
-        '48': 'icon-48.png',
-        '128': 'icon-128.png',
-        '512': 'icon-512.png',
       },
     },
     background: {
@@ -581,33 +577,51 @@ export async function compileExtensionProject(
   }
 
   for (const f of DIST_FILES) {
+    let res: Response;
     try {
       const url = chrome.runtime.getURL(f);
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      files.set(f, new Uint8Array(buf));
+      res = await fetch(url);
     } catch (err) {
-      console.warn(`[compiler] Failed to bundle ${f}:`, err);
+      throw new Error(
+        `Failed to fetch required extension runtime file "${f}": ${(err as Error)?.message || String(err)}`
+      );
     }
+    if (!res.ok) {
+      throw new Error(
+        `Failed to bundle required extension runtime file "${f}": HTTP ${res.status} ${res.statusText || ''}`.trim()
+      );
+    }
+    const buf = await res.arrayBuffer();
+    files.set(f, new Uint8Array(buf));
   }
 
   // 2. Build config.json
+  const resolvedDefaultProvider: Provider =
+    project.defaultProvider === 'anthropic' ||
+    project.defaultProvider === 'openai' ||
+    project.defaultProvider === 'google'
+      ? project.defaultProvider
+      : 'google';
+  const resolvedDefaultModel =
+    project.defaultModel || PROVIDER_DEFAULTS[resolvedDefaultProvider].model;
+
   const baseConfig: Record<string, unknown> = {
     version: project.version || '1.0.0',
     prompt: 'prompt.md',
     pack_hash: '',
     providers: {
       allowed: ['google', 'anthropic', 'openai'],
-      default: project.defaultProvider || 'google',
+      default: resolvedDefaultProvider,
       lockProvider: Boolean(project.lockProvider),
     },
     models: {
-      default: project.defaultModel || 'gemini-3.8-flash',
+      default: resolvedDefaultModel,
       lockModel: Boolean(project.lockModel),
       allowCustomModelInput: true,
       allowed: {
-        google: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+        google: [...PROVIDER_MODELS.google],
+        anthropic: [...PROVIDER_MODELS.anthropic],
+        openai: [...PROVIDER_MODELS.openai],
       },
     },
     schedule: {
@@ -711,10 +725,12 @@ export async function compileExtensionProject(
   files.set('manifest.json', new TextEncoder().encode(JSON.stringify(manifestData, null, 2) + '\n'));
   files.set('config.json', new TextEncoder().encode(JSON.stringify(baseConfig, null, 2) + '\n'));
 
-  // 6. Generate crisp icons (512 master progressively downsampled)
+  // 6. Generate crisp icons (render 512 master once, progressively downsample to smaller sizes)
+  const masterIconCanvas = await renderMasterIconCanvas(project.iconBrief);
   const iconSizes = [512, 128, 48, 32, 16];
   for (const s of iconSizes) {
-    const blob = await renderIconPngBlob(s, project.iconBrief);
+    const sizedCanvas = s === MASTER_ICON_SIZE ? masterIconCanvas : downsampleCanvas(masterIconCanvas, s);
+    const blob = await canvasToBlob(sizedCanvas);
     const buf = new Uint8Array(await blob.arrayBuffer());
     files.set(`icon-${s}.png`, buf);
     if (s === 512) {
@@ -779,8 +795,14 @@ export async function exportUnpackedToDirectory(
     throw new Error('File System Access API (showDirectoryPicker) is not supported in this browser.');
   }
 
+  const safeSlug =
+    (slug || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'my-extension';
+
   const rootHandle = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
-  const subDir = await rootHandle.getDirectoryHandle(slug, { create: true });
+  const subDir = await rootHandle.getDirectoryHandle(safeSlug, { create: true });
 
   for (const [pathStr, data] of files.entries()) {
     const parts = pathStr.split('/');
@@ -795,5 +817,5 @@ export async function exportUnpackedToDirectory(
     await writable.close();
   }
 
-  return { ok: true, folderName: slug };
+  return { ok: true, folderName: safeSlug };
 }

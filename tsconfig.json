@@ -10,5 +10,5 @@
     "noEmit": true,
     "types": ["chrome"]
   },
-  "include": ["src/**/*.ts", "build.js"]
+  "include": ["src/**/*.ts"]
 }

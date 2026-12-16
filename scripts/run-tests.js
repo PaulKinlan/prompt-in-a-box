@@ -7,15 +7,20 @@
  * execute cleanly under `node --test` on any Node >= 22 runtime.
  */
 import { build } from 'esbuild';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-const repoRoot = resolve(new URL('..', import.meta.url).pathname);
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const testsDir = join(repoRoot, 'tests');
-const distRoot = join(repoRoot, 'dist');
-mkdirSync(distRoot, { recursive: true });
-const tempDir = mkdtempSync(join(distRoot, '.test-tmp-'));
+const tempDir = mkdtempSync(join(tmpdir(), 'pib-tests-'));
+
+const nodeModulesSrc = join(repoRoot, 'node_modules');
+if (existsSync(nodeModulesSrc)) {
+  symlinkSync(nodeModulesSrc, join(tempDir, 'node_modules'), 'junction');
+}
 
 try {
   const entries = readdirSync(testsDir)

@@ -31,13 +31,13 @@ See [`examples/README.md`](../examples/README.md) for manifest merging rules and
 | `auto-group-by-domain` | Group open tabs into color-coded, collapsed tab groups by registered domain. | `storage`, `alarms`, `tabs` | Schedule-driven (30m) |
 | `auto-pin-favorites` | Automatically pin tabs whose URL is opened 5+ times in a week when they reappear. | `storage`, `alarms`, `tabs` | Schedule-driven (30m) |
 | `dedupe-tabs` | Close duplicate tabs with identical URLs, keeping the oldest or active tab. | `storage`, `alarms`, `tabs`, `notifications` | Schedule-driven (30m) |
-| `dynamic-tab-manager` | Interactive dynamic tab manager extension with custom UI configuration. | `storage`, `alarms`, `notifications`, `tabs`, `tabGroups`, `scripting`, `activeTab`, `idle`, `offscreen`, `sidePanel` + 20 optional | Custom `uiConfig`, `manifest.json`, `config.json` |
-| `focus-mode` | Distraction-free focus mode tab manager with declarative controls. | `storage`, `alarms`, `notifications`, `tabs`, `offscreen`, `sidePanel` + 24 optional | Custom `uiConfig`, `config.json` |
+| `dynamic-tab-manager` | Interactive dynamic tab manager extension with custom UI configuration. | `storage`, `alarms`, `offscreen`, `sidePanel`, `tabs`, `tabGroups` | Custom `uiConfig`, `manifest.json`, `config.json` |
+| `focus-mode` | Distraction-free focus mode tab manager with declarative controls. | `storage`, `alarms`, `offscreen`, `sidePanel`, `notifications`, `tabs` | Custom `uiConfig`, `manifest.json`, `config.json` |
 | `idle-close-tabs` | Snapshot session and close non-pinned tabs after 30+ minutes idle; restore on return. | `storage`, `alarms`, `tabs`, `idle`, `notifications` | Idle-aware |
-| `sorting-hat-browser` | Dynamically sort open tabs into topic tab groups with user preferences and undo. | `storage`, `alarms`, `notifications`, `tabs`, `tabGroups`, `scripting`, `activeTab`, `idle`, `offscreen`, `sidePanel`, `history` + 19 optional | Custom `agentSettings`, `uiConfig`, 15m alarm |
+| `sorting-hat-browser` | Dynamically sort open tabs into topic tab groups with user preferences and undo. | `storage`, `alarms`, `offscreen`, `sidePanel`, `tabs`, `tabGroups`, `scripting`, `idle`, `history` | Custom `agentSettings`, `uiConfig`, 15m alarm |
 | `stale-tab-closer` | Close tabs untouched for 24+ hours while protecting pinned, audible, and active tabs. | `storage`, `alarms`, `tabs` | Schedule-driven (30m) |
 | `tab-hygiene` | Detect excessive open tabs, notify the user politely, and offer to group or close stale tabs. | `storage`, `alarms`, `tabs`, `notifications` | Classic starter demo |
-| `tab-organizer` | Autonomous background tab organizer that groups related tabs and clears clutter. | `storage`, `alarms` | Custom `manifest.json` / `README.md` |
+| `tab-organizer` | Autonomous background tab organizer that groups related tabs and clears clutter. | `storage`, `alarms`, `tabs`, `tabGroups` | Schedule-driven (30m) |
 
 ### Bookmarks, History & Reading List
 

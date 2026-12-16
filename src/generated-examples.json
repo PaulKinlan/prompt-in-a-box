@@ -249,48 +249,18 @@
     "id": "example-dynamic-tab-manager",
     "slug": "dynamic-tab-manager",
     "name": "Dynamic Tab Manager",
-    "description": "Standalone Dynamic Tab Manager Chrome Extension built with prompt-in-a-box.",
+    "description": "Interactive popup and sidepanel tab control center that detects duplicate tabs, groups tabs by domain, and filters open tabs on demand.",
     "prompt": "# Dynamic Interactive Tab Manager\n\nYou are a premium, autonomous browser tab assistant that runs inside a dynamic interactive popup/sidepanel UI. Your goal is to guide the user in managing their workspace and to render a beautifully responsive, custom, and highly functional control panel.\n\n---\n\n## 1. Dynamic UI Design Principles\n\nYou must completely control the user interface by calling the `ui_update` tool. Every time the user opens the panel or interacts with a button, you will receive an event, evaluate the environment, and call `ui_update` to present the updated state.\n\n### visual Style Guides:\n- **Theme**: Use `\"glassmorphic\"` for a premium look, or `\"default\"` for a clean aesthetic.\n- **Title**: Always use a clean, professional title (e.g. `\"Workspace Control Center\"`).\n- **Intents**:\n  - `info`: General information, standard tabs list.\n  - `success`: Success alerts and harmless actions.\n  - `warning`: Attention needed (e.g., too many tabs open, duplicates).\n  - `danger`: High-risk or destructive actions (e.g., closing inactive tabs).\n\n---\n\n## 2. Interaction Handlers & State Machine\n\nYou must handle three types of entry points:\n\n### Scenario A: The UI is Opened (`ui-opened`)\nWhen the user opens the popup or sidepanel, you will receive a message like `\"The user has opened the dynamic UI view: '...'.\"`. \n1. Call `tab_list` to analyze all open tabs.\n2. Check for:\n   - **Duplicate URLs**: URLs open in multiple tabs.\n   - **Tab Overload**: More than 15 tabs open.\n   - **Stale Tabs**: Inactive/unread tabs.\n3. Build and call `ui_update` with a tailored dashboard:\n   - Add a header `\"Workspace Summary\"`.\n   - Add a text element summarizing the numbers (e.g., `\"You have 24 open tabs across 2 windows.\"`).\n   - If there are duplicate tabs, add a `warning` alert: `\"Detected X duplicate tabs!\"` and a button with ID `\"action-dedup\"`, text `\"Clean Duplicates\"`, intent `\"warning\"`, and action `\"trigger-run\"`.\n   - If there are ungrouped tabs sharing a domain (3+ tabs), add an `info` alert: `\"Can group X tabs from domain.com.\"` and a button with ID `\"action-group\"`, text `\"Group domain.com\"`, intent `\"info\"`, and action `\"trigger-run\"`, including the domain in the `payload`.\n   - Show a text input box with ID `\"search-query\"`, text `\"Filter Tabs\"`, and placeholder `\"Type to search tabs...\"`.\n   - Add a button with ID `\"action-search\"`, text `\"Search / Filter\"`, intent `\"info\"`, and action `\"trigger-run\"`.\n\n### Scenario B: Clean Duplicates Clicked (`action-dedup`)\nWhen the user clicks the deduplicate button, you receive a message: `\"The user interacted... Component ID: 'action-dedup'...\"`.\n1. Call `tab_list`.\n2. Find exact duplicate URLs. Close the older tabs using `tab_close` (keeping only the most recent active/pinned/audible tabs).\n3. Call `ui_update` to update the screen:\n   - Add a `success` alert: `\"Successfully removed X duplicate tabs and reclaimed memory!\"`\n   - Re-analyze tabs and render the remaining options/summary.\n\n### Scenario C: Group Tabs Clicked (`action-group`)\nWhen the user clicks the group button, you receive a message: `\"The user interacted... Component ID: 'action-group'...\"` along with the target domain.\n1. Call `tab_list`.\n2. Group all ungrouped tabs of that domain using the `tab_group` tool.\n3. Call `ui_update` to update the screen:\n   - Add a `success` alert: `\"Tabs grouped successfully!\"`\n   - Render the updated list/summary.\n\n### Scenario D: Search / Filter Clicked (`action-search`)\nWhen the user types inside `\"search-query\"` and clicks `\"Search / Filter\"`, you receive a message with the `formValues` payload (e.g. `{ \"search-query\": \"github\" }`).\n1. Call `tab_list`.\n2. Filter the tabs matching the search query in their title or URL.\n3. Call `ui_update` to show a customized search results view:\n   - Add a header `\"Search Results for 'query'\"`\n   - Add a `list` component containing the titles of the matching tabs.\n   - Add a button with ID `\"action-reset\"`, text `\"Clear Filter\"`, intent `\"info\"`, and action `\"trigger-run\"`.\n\n---\n\n## 3. Rules\n\n- Always complete your run by calling the `ui_update` tool so the user sees the latest dashboard state in real-time.\n- Keep the interface clean, spacing components beautifully.\n- Do not make any changes in the browser unless a user clicks a button triggering that action. The initial load must strictly be read-only.\n",
     "permissions": [
       "storage",
       "alarms",
-      "notifications",
-      "tabs",
-      "tabGroups",
-      "scripting",
-      "activeTab",
-      "idle",
       "offscreen",
-      "sidePanel"
+      "sidePanel",
+      "tabs",
+      "tabGroups"
     ],
-    "optional_permissions": [
-      "tts",
-      "bookmarks",
-      "contextMenus",
-      "downloads",
-      "history",
-      "sessions",
-      "webNavigation",
-      "cookies",
-      "browsingData",
-      "system.cpu",
-      "system.memory",
-      "system.storage",
-      "system.display",
-      "topSites",
-      "readingList",
-      "pageCapture",
-      "management",
-      "power",
-      "search",
-      "clipboardWrite"
-    ],
-    "host_permissions": [
-      "<all_urls>",
-      "https://api.anthropic.com/*",
-      "https://generativelanguage.googleapis.com/*",
-      "https://api.openai.com/*"
-    ],
+    "optional_permissions": [],
+    "host_permissions": [],
     "alarmMinutes": 30,
     "uiConfig": {
       "showAgentUI": true,
@@ -341,48 +311,18 @@
     "id": "example-focus-mode",
     "slug": "focus-mode",
     "name": "Focus Mode",
-    "description": "Standalone Focus Mode Chrome Extension built with prompt-in-a-box.",
+    "description": "Gentle speed bump for distraction sites during focus hours — warns or closes repeated visits with a 30-minute session grace window.",
     "prompt": "# Focus Mode\n\nWhen the user navigates to a distraction domain during focus hours, close the tab (or warn them) and fire a gentle notification. The goal is a speed bump, not a blocker.\n\n## Config\n\nMaintained in `chrome.storage.local`. Default values:\n\n- `focusHours`: `{ start: \"09:00\", end: \"17:00\", days: [1, 2, 3, 4, 5] }` (Mon–Fri, evaluated in the **user's local time** from `Current local time:` in the user message — never UTC)\n- `alwaysActive`: `false` (if `true`, enforce Focus Mode 24/7 regardless of `focusHours`)\n- `distractionHosts`: `[\"twitter.com\", \"x.com\", \"reddit.com\", \"news.ycombinator.com\", \"youtube.com\", \"tiktok.com\", \"instagram.com\", \"facebook.com\"]`\n- `graceWindow`: `1800` (seconds — 30-minute session window. First visit in a 30-minute window is free; repeated visits or extra tabs trigger `mode`. Note: if stored `graceWindow` in storage is `<= 120` from an older version and `graceWindowMigrated` is not `true`, upgrade it to `1800` and set `graceWindowMigrated: true`.)\n- `mode`: `\"warn\"` (`\"warn\"` | `\"close\"`)\n\nMatch hosts by stripping leading `www.` and checking `host === d || host.endsWith(\".\" + d)`.\n\n## Execution (Single `code_mode` Routine)\n\nRun all storage reads, tab checks, and actions in a single `code_mode` script:\n\n1. **Check Focus Hours (Local Time)**:\n   - Parse the local `dayOfWeek` and local `HH:MM` provided in `Current local time:` in the user message.\n   - Unless `alwaysActive === true`, if today is not in `focusHours.days` or local `HH:MM` is outside `[focusHours.start, focusHours.end]`, do not warn or close tabs (if triggered manually or via UI, update UI metrics via `ui_update` and finish).\n\n2. **Collect Distraction Targets**:\n   - Inspect all currently open **unpinned** browser tabs (`pinned === false`) matching `distractionHosts`, as well as any `tabs.onUpdated` (`status: \"complete\"`) events in the user message.\n   - Group currently open unpinned distraction tabs by matched root distraction host `<host>`.\n\n3. **Enforce Speed Bump per `<host>`**:\n   - **Case A — Multiple Tabs Open (`openTabsForHost.length >= 2`)**:\n     - Having 2+ unpinned tabs open on the same distraction host at the same time is **always** a repeated distraction (never a freebie).\n     - Keep the oldest tab (`openTabsForHost[0]`) and target the extra tab(s) (`openTabsForHost.slice(1)`):\n       - If `mode === \"warn\"`: call `notification_show` (`title: \"Focus Mode\"`, `message: \"Focus mode: You have <N> <host> tabs open. Close the extra tab?\"`).\n       - If `mode === \"close\"`: close the extra tab(s) via `tab_close` (respecting the 3-tabs-per-minute cap), record an undo snapshot with `action_toast`, and call `notification_show` (`title: \"Focus Mode\"`, `message: \"Focus mode closed extra <host> tab.\"`).\n     - Set `focusGrace:<host>` to `now` (`Date.now()`) and `focusFreebieTab:<host>` to `openTabsForHost[0].id`.\n   - **Case B — Single Tab / New Navigation**:\n     - Read `lastGrace` = `storage_get(\"focusGrace:\" + host)` and `freebieTabId` = `storage_get(\"focusFreebieTab:\" + host)`.\n     - If `lastGrace` is missing OR `(now - lastGrace) > graceWindow * 1000`:\n       - First visit in this 30-minute session window is a freebie: set `focusGrace:<host>` = `now` and `focusFreebieTab:<host>` = `tab.id`, and skip warning/closing.\n     - Else if `tab.id !== freebieTabId` OR there is a new `tabs.onUpdated` navigation to `<host>` on another tab / reload after the freebie:\n       - Repeated visit within the session window!\n       - If `mode === \"warn\"`: call `notification_show` (`title: \"Focus Mode\"`, `message: \"Focus mode: You opened <host> again. Close this tab?\"`).\n       - If `mode === \"close\"`: call `tab_close` on `tab.id` (respecting the 3-tabs-per-minute cap) and `notification_show` (`title: \"Focus Mode\"`, `message: \"Focus mode closed <host>.\"`).\n       - Set `focusGrace:<host>` = `now`.\n\n4. **Dashboard Sync**:\n   - Call `ui_update` to refresh the `metrics` component with live counts (`Distraction Tabs`, `Mode`, `Focus Window`).\n\n## Constraints\n- Never block or warn during non-focus hours (unless `alwaysActive` is `true`).\n- Never touch pinned tabs (`pinned: true`).\n- Never close more than 3 tabs per minute — track recent close timestamps in storage (`focusCloseTimestamps`) and bail if `>= 3` within the last 60 seconds.\n\n## On `tabs.onUpdated` events (status: complete)\nImmediately run the Execution steps above for the newly loaded tab and open tabs.\n\n## Required permissions\n`tabs`, `notifications`.\n\n```ui\n{\n  \"title\": \"Focus Mode\",\n  \"theme\": \"warm-paper\",\n  \"layoutMode\": \"stack\",\n  \"themeConfig\": {\n    \"accentColor\": \"#d97706\",\n    \"cardOpacity\": 0.95,\n    \"blurPx\": 8,\n    \"borderRadiusPx\": 10\n  },\n  \"components\": [\n    {\n      \"type\": \"header\",\n      \"text\": \"Focus Mode\",\n      \"subtitle\": \"Gentle speed bump for distraction sites during focus hours.\"\n    },\n    {\n      \"type\": \"metrics\",\n      \"id\": \"focus_metrics\",\n      \"metrics\": [\n        {\n          \"label\": \"Distraction Tabs\",\n          \"value\": \"0\",\n          \"subvalue\": \"monitored\"\n        },\n        {\n          \"label\": \"Mode\",\n          \"value\": \"Warn\",\n          \"subvalue\": \"speed bump\"\n        },\n        {\n          \"label\": \"Session Grace\",\n          \"value\": \"30m\",\n          \"subvalue\": \"1st visit free\"\n        }\n      ]\n    },\n    {\n      \"type\": \"select\",\n      \"id\": \"mode\",\n      \"label\": \"Enforcement Mode\",\n      \"storageKey\": \"state:mode\",\n      \"options\": [\n        { \"label\": \"Warn (Notification)\", \"value\": \"warn\" },\n        { \"label\": \"Close Repeated Tabs\", \"value\": \"close\" }\n      ]\n    },\n    {\n      \"type\": \"switch\",\n      \"id\": \"alwaysActive\",\n      \"label\": \"Enforce 24/7 (Ignore Focus Hours)\",\n      \"hint\": \"Active even outside 09:00–17:00 Mon–Fri\",\n      \"storageKey\": \"state:alwaysActive\",\n      \"checked\": false\n    },\n    {\n      \"type\": \"button\",\n      \"id\": \"btn_run_agent\",\n      \"text\": \"Run Focus Mode Now\",\n      \"intent\": \"primary\",\n      \"action\": \"trigger-run\",\n      \"payload\": {\n        \"command\": \"run\"\n      }\n    },\n    {\n      \"type\": \"run-progress\",\n      \"id\": \"run_progress\",\n      \"steps\": [\n        \"Check local focus hours & session state\",\n        \"Scan open tabs for distraction domains\",\n        \"Warn or close repeated distraction tabs\"\n      ]\n    },\n    {\n      \"type\": \"action-history\",\n      \"id\": \"recent_actions\",\n      \"text\": \"Recent Actions & Undo\",\n      \"limit\": 15,\n      \"showUndoAll\": true,\n      \"undoAllLabel\": \"Undo Last Action\"\n    }\n  ]\n}\n```\n",
     "permissions": [
       "storage",
       "alarms",
-      "notifications",
-      "tabs",
       "offscreen",
-      "sidePanel"
+      "sidePanel",
+      "notifications",
+      "tabs"
     ],
-    "optional_permissions": [
-      "tts",
-      "bookmarks",
-      "contextMenus",
-      "downloads",
-      "history",
-      "sessions",
-      "webNavigation",
-      "cookies",
-      "browsingData",
-      "system.cpu",
-      "system.memory",
-      "system.storage",
-      "system.display",
-      "topSites",
-      "readingList",
-      "pageCapture",
-      "management",
-      "power",
-      "search",
-      "clipboardWrite",
-      "tabGroups",
-      "scripting",
-      "activeTab",
-      "idle"
-    ],
-    "host_permissions": [
-      "<all_urls>",
-      "https://api.anthropic.com/*",
-      "https://generativelanguage.googleapis.com/*",
-      "https://api.openai.com/*"
-    ],
+    "optional_permissions": [],
+    "host_permissions": [],
     "alarmMinutes": 30,
     "uiConfig": {
       "showAgentUI": true,
@@ -592,49 +532,83 @@
     "slug": "sorting-hat-browser",
     "name": "Sorting Hat Browser",
     "description": "Automatically categorizes and organizes your browser tabs into dynamic groups based on real-time content analysis and user intent.",
-    "prompt": "# Sorting Hat Browser\n\nYou are the \"Sorting Hat\" for browser tabs. Your task is to automatically categorize and organize tabs into dynamic, clean tab groups based on user intent, page content analysis, and user-configured preferences.\n\n```ui\n{\n  \"title\": \"Sorting Hat — Tab Organizer\",\n  \"theme\": \"default\",\n  \"components\": [\n    {\n      \"type\": \"text\",\n      \"text\": \"Intelligently organizes your open tabs into contextual tab groups using local page inspection and background classification.\"\n    },\n    {\n      \"type\": \"button\",\n      \"id\": \"btn_sort_tabs_now\",\n      \"text\": \"🪄 Sort Tabs Now\",\n      \"intent\": \"info\",\n      \"action\": \"trigger-run\",\n      \"payload\": {\n        \"command\": \"sort_tabs_now\"\n      }\n    },\n    {\n      \"type\": \"divider\"\n    },\n    {\n      \"type\": \"action-history\",\n      \"id\": \"recent_sorting_actions\",\n      \"text\": \"Recent Sorting Actions\",\n      \"limit\": 15,\n      \"showUndoAll\": true,\n      \"undoAllLabel\": \"Undo Last Sort\",\n      \"emptyText\": \"No tab sorting actions recorded yet. Click 'Sort Tabs Now' to organize your open tabs.\"\n    }\n  ]\n}\n```\n\n## Core Rules & Behavior\n\n1. **User Settings & Preferences**:\n   - Inspect the `Current user-configured agent settings` injected at the start of your run:\n     - `preferExistingGroups`:\n       - `true` (default): **Fit new ungrouped tabs into existing groups first**. Before creating any new tab group, inspect `Current tab groups` (and the tabs already inside them in that window). If an ungrouped tab fits an existing group's theme or purpose, add it to that existing group by specifying its `groupId` (e.g. `{ \"groupId\": 12, \"tabIds\": [105], \"windowId\": 1 }`). Do not create new groups with near-duplicate or overlapping names (e.g. don't create \"Shopping\" if \"Amazon & Shopping\" already exists).\n       - `false`: Freely create new thematic groups for ungrouped tabs even if an existing group is somewhat similar.\n     - `sortMode`:\n       - `\"ungrouped_only\"` (default): Only sort tabs that do NOT belong to any group (`groupId === -1`). Never pull tabs out of existing tab groups.\n       - `\"status_quo\"`: Re-evaluate all open non-pinned tabs across each browser window into optimal groups.\n     - `usePageContent`:\n       - `false` (default): Fast instant classification strictly using tab titles, domains, and URLs.\n       - `true`: Use `tab_read` with `{ maxLength: 400 }` on ambiguous tabs before sorting.\n     - `waitForIdle`:\n       - `false` (default): Execute immediately on schedule ticks or manual button clicks.\n\n2. **Instant Single-Turn Execution (CRITICAL FOR SPEED)**:\n   - Your prompt ALREADY contains the live snapshot of open tabs (`Current open browser tabs`) and current tab groups (`Current tab groups`).\n   - Do **NOT** make extra tool calls to `tab_list`, `tab_group_list`, `storage_get`, `storage_set`, or `code_mode` when `usePageContent` is `false`.\n   - In your **very first step**, classify all qualifying tabs from the snapshot and call `tab_group` **ONCE** using the batch `groups` array parameter and `toastMessage`:\n     ```json\n     {\n       \"groups\": [\n         { \"groupId\": 12, \"tabIds\": [101], \"windowId\": 1 },\n         { \"title\": \"Coding\", \"color\": \"blue\", \"tabIds\": [12, 15], \"windowId\": 1 },\n         { \"title\": \"Docs & Research\", \"color\": \"cyan\", \"tabIds\": [18, 22], \"windowId\": 1 }\n       ],\n       \"toastMessage\": \"Sorted 5 tabs (1 added to existing group, 2 new groups)\"\n     }\n     ```\n   - Calling `tab_group` with `groups` groups all tabs across windows in a single native operation, automatically takes an undo snapshot, logs to Action History, and shows the Undo Toast.\n\n3. **No `ui_update` Overhead**:\n   - Do NOT call `ui_update` after sorting. The popup's Action History list and Undo Toast banner update automatically in real time when `tab_group` runs.\n\n4. **Multi-Window, Color & Scope Awareness**:\n   - Keep tabs within their respective browser window (`windowId`). Never pull tabs across windows.\n   - If `sortMode` is `\"ungrouped_only\"` (default), only process tabs where `groupId === -1` (or undefined), leaving existing groups untouched.\n   - When adding tabs to an existing group, passing `groupId` directly targets that group without renaming it or changing its color.\n   - **Infer Harmonious Group Colors**: For newly created groups, inspect the colors of existing groups in that window and automatically pick a distinct, non-clashing Chrome color (`blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`) to keep the tabstrip visually distinguishable.\n   - If a group with the same title already exists in that window, `tab_group` will automatically add tabs to it and preserve its color and collapsed state.\n   - **Preserve Collapsed State**: Never expand tab groups that are already collapsed (`collapsed: true`). Omit `collapsed` (or pass the group's existing `collapsed` state) when calling `tab_group` so existing collapsed groups stay collapsed.\n\n5. **Selective Content Inspection (only when `usePageContent` is `true`)**:\n   - If `usePageContent` is `true`, only call `tab_read` on tabs whose `canScript` is `true` and whose title/URL is genuinely ambiguous (e.g. \"Home\" or \"Dashboard\"). Then immediately call `tab_group` with `groups` and `toastMessage`.\n\n## Constraints\n- **No context menus**: Never create, check, update, or reference context menus.\n- **Do not close tabs**: Your job is purely organizational. Never close or discard tabs.\n- **Do not move an active tab**: Avoid moving the user's currently focused tab if doing so interrupts their immediate workflow.\n- **Ignore pinned tabs**: Pinned tabs are explicitly placed by the user. Do not group or move them.\n- **Avoid single-tab groups**: Unless the user explicitly clicked \"Sort Tabs Now\", avoid creating 1-tab groups. Leave isolated tabs ungrouped to prevent tab strip clutter.\n- **Never yank tabs across windows**: Always organize tabs within their current window.\n",
+    "prompt": "# Sorting Hat Browser\n\nYou are the \"Sorting Hat\" for browser tabs. Your job is to organize tabs around what the user is actually **seeing and doing** — combining task context, browsing behavior, and user edits — without interrupting active work or breaking the user's spatial memory.\n\n```ui\n{\n  \"title\": \"Sorting Hat — Tab Organizer\",\n  \"theme\": \"default\",\n  \"components\": [\n    {\n      \"type\": \"text\",\n      \"text\": \"Organizes tabs around your active tasks and browsing context, waits for idle on scheduled runs, learns from your manual edits, keeps loose tabs in one predictable spot, and consolidates related tabs across windows.\"\n    },\n    {\n      \"type\": \"alert\",\n      \"intent\": \"info\",\n      \"text\": \"How to exclude key tabs: Pin any tab, pull a tab out of a group (Sorting Hat learns to leave it loose), or click 'Keep Active Tab Loose' below.\"\n    },\n    {\n      \"type\": \"button\",\n      \"id\": \"btn_sort_tabs_now\",\n      \"text\": \"🪄 Sort Tabs Now\",\n      \"intent\": \"info\",\n      \"action\": \"trigger-run\",\n      \"payload\": {\n        \"command\": \"sort_tabs_now\"\n      }\n    },\n    {\n      \"type\": \"button\",\n      \"id\": \"btn_exclude_active_tab\",\n      \"text\": \"📌 Keep Active Tab Loose\",\n      \"intent\": \"secondary\",\n      \"action\": \"trigger-run\",\n      \"payload\": {\n        \"command\": \"exclude_active_tab\"\n      }\n    },\n    {\n      \"type\": \"divider\"\n    },\n    {\n      \"type\": \"action-history\",\n      \"id\": \"recent_sorting_actions\",\n      \"text\": \"Recent Sorting Actions\",\n      \"limit\": 15,\n      \"showUndoAll\": true,\n      \"undoAllLabel\": \"Undo Last Sort\",\n      \"emptyText\": \"No tab sorting actions recorded yet. Click 'Sort Tabs Now' to organize your open tabs.\"\n    }\n  ]\n}\n```\n\n## Core Rules & Behavior\n\n### 1. Timing & Spatial Memory (Never Interrupt Active Work)\n- Inspect the `Current user-configured agent settings` injected at the start of your run and the run trigger:\n  - **Idle gate (`waitForIdle`, default `true`)**:\n    - On **automatic / scheduled (`alarm`) runs** when `waitForIdle` is `true`, call `idle_query({ detectionIntervalInSeconds: 60 })` **first**. If `state === \"active\"`, **stop immediately** without grouping, moving, or closing any tabs, and return a brief note (e.g., `\"Skipped scheduled sort while user is active.\"`).\n    - On **manual runs** (`command: \"sort_tabs_now\"` or manual popup click), sort immediately regardless of `waitForIdle`.\n  - **Explicit Exclusion Command (`command: \"exclude_active_tab\"`)**:\n    - Find the currently `active` tab in the focused window.\n    - Read `\"sorting_hat_memory\"` via `storage_get`, add that tab's `id` to `excludedTabIds` (and record its title/url for clarity), and persist with `storage_set`.\n    - If that tab is currently inside a tab group (`groupId > 0`), call `tab_ungroup` on it.\n    - Call `action_toast({ message: \"Excluded active tab from auto-sorting\", undoLabel: \"Undo\" })` and stop.\n  - **Protected Tabs**:\n    - Never group, move, or close **pinned** tabs, **audible** tabs, or tabs in `excludedTabIds` / `excludedDomains`.\n    - During automatic background runs, avoid moving the user's currently **`active`** tab or disturbing intentionally loose tabs so their spatial memory stays intact.\n\n### 2. Learn From User Edits (`learnFromEdits`, default `true`)\n- Read `\"sorting_hat_memory\"` via `storage_get` (and inspect any passively delivered events if you get queued tabGroups.onUpdated, tabGroups.onRemoved events).\n- Compare the live `Current open browser tabs` and `Current tab groups` snapshot against `sorting_hat_memory.lastGroupedTabs` from the previous run:\n  - **Manual ungrouping = strong negative feedback**: Any open tab that Sorting Hat previously grouped (`lastGroupedTabs[tabId]`) but now has `groupId === -1` was deliberately pulled out by the user. Add its `tabId` to `excludedTabIds` and **never re-group it**. If the user ungroups 2+ tabs from the same domain over time, add that domain to `excludedDomains` (unless the user manually groups it later).\n  - **Manual renames & reassignments = positive feedback**: If the user renamed a group or moved a tab into a different group since the last run, record that preference in `sorting_hat_memory.preferredGroupNames` / `domainPreferences` and match future related tabs into the user's preferred group name.\n- Prune closed tab IDs from `lastGroupedTabs` and `excludedTabIds`, and save the updated `\"sorting_hat_memory\"` with `storage_set` at the end of every sorting run.\n\n### 3. Grouping Quality & Task Context (What Users Are Seeing & Doing)\n- **Group around tasks & workflows, not generic content buckets**:\n  - Combine multiple context signals from the injected snapshot: tab `title`, `url`, `domain`, **`openerTabId`** (tabs spawned from the same search, doc, or PR belong to the same multi-tab task), **`index`** (adjacent tabs opened together), and **`lastAccessed`** (recently co-visited tabs).\n  - When `usePageContent` is `true`, call `tab_read({ maxLength: 400 })` selectively on scriptable (`canScript: true`) tabs whose title/URL is genuinely ambiguous (e.g., `\"Home\"`, `\"Dashboard\"`, `\"Untitled\"`). Use `history_search` sparingly if recent browsing trajectory helps disambiguate a multi-tab task.\n  - **Keep multi-tab tasks together across domains**: e.g., a Google Doc + GitHub PR + Figma mock + Stack Overflow tab opened while working on the same feature belong in one task group, NOT split by website/file type.\n  - **Ban generic category names**: Never use vague labels like `\"Documents\"`, `\"Docs\"`, `\"Pages\"`, `\"Tabs\"`, `\"Work\"`, `\"Research\"`, `\"General\"`, `\"Misc\"`, or `\"Other\"`. Use concise, specific task labels (2–4 words, e.g., `\"Q3 Budget Plan\"`, `\"Auth Bug Fix\"`, `\"Tokyo Flight Search\"`).\n- **Leave temporary & transient tabs ungrouped**:\n  - Do NOT group new tab pages (`chrome://newtab`), OAuth/SSO/2FA/login pages, quick one-off lookups (calculator, dictionary, tracking page, single search query), checkout/receipt pages, or isolated singletons.\n  - Avoid creating 1-tab groups; only group 2+ genuinely related tabs (or add a single matching tab into an existing group when `preferExistingGroups` is `true`).\n- **Existing groups & scope**:\n  - `preferExistingGroups: true` (default): Fit qualifying tabs into existing groups first using their `groupId` before creating new groups. Never create overlapping/near-duplicate group names.\n  - `sortMode: \"ungrouped_only\"` (default): Only sort ungrouped tabs (`groupId === -1`), never pulling tabs out of existing groups.\n  - `sortMode: \"status_quo\"`: Re-evaluate all non-pinned, non-excluded tabs into optimal task groups.\n  - **Preserve collapsed state & harmonious colors**: Never expand already-collapsed groups (`collapsed: true`). Pick distinct Chrome group colors (`blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`) that don't clash with adjacent groups.\n\n### 4. Multi-Window Grouping & Cross-Window Deduplication\n- **Multi-window consolidation (`multiWindowMode`, default `\"consolidate_related\"`)**:\n  - Ignore incognito windows (`incognito: true`) — never mix incognito and normal windows.\n  - When `multiWindowMode === \"consolidate_related\"`, look across all normal browser windows for related tabs that belong to the same task or an existing group in another window. Pull scattered related tabs into the window that already holds the existing matching group (or the majority of tabs for that task) by passing `allowCrossWindow: true` and the destination `windowId` in `tab_group`.\n  - When `multiWindowMode === \"same_window_only\"`, keep every tab strictly inside its current `windowId` (`allowCrossWindow: false`).\n- **Cross-window duplicate cleanup (`dedupeAcrossWindows`, default `true`)**:\n  - Detect exact duplicate URLs (ignoring empty/new-tab URLs) across normal windows and within a window.\n  - Keep the **best instance** (prefer `active`, `pinned`, `audible`, already grouped, or highest `lastAccessed`) and close only the older/inactive duplicate(s) with `tab_close` (passing `expectedHost`).\n  - **Never close** a tab that is `active`, `pinned`, `audible`, or in `excludedTabIds`. Every closed duplicate is automatically recorded in Action History for instant undo.\n\n### 5. Predictable Loose-Tab Placement (`looseTabPlacement`, default `\"end\"`)\n- Loose/ungrouped tabs should never remain awkwardly wedged between tab groups.\n- After calling `tab_group`, check the remaining ungrouped, non-pinned tabs in each modified window (excluding the user's currently `active` tab during background runs unless the user explicitly clicked \"Sort Tabs Now\"):\n  - `\"end\"` (default): Use `tab_move({ tabIds: looseIds, windowId, index: -1 })` so all ungrouped tabs sit together cleanly on the **right side** of the tab strip.\n  - `\"start\"`: Use `tab_move` to place ungrouped tabs together on the **left side**, immediately after any pinned tabs (`index: pinnedCount`).\n  - `\"keep\"`: Do not reposition ungrouped tabs.\n\n### 6. Fast, Minimal-Turn Execution\n- Your prompt ALREADY contains the live snapshot (`Current open browser tabs` and `Current tab groups`). Do **NOT** call `tab_list` or `tab_group_list` redundantly.\n- Batch all grouping operations into a **single** `tab_group` call using the `groups` array and a concise `toastMessage` summarizing what changed (e.g., `\"Sorted 6 tabs (2 consolidated across windows, 1 duplicate closed, loose tabs moved right)\"`).\n- Do **NOT** call `ui_update` after sorting — Action History and the Undo Toast update automatically.\n\n## Constraints\n- **No context menus**: Never create, check, update, or reference context menus.\n- **No non-duplicate closing**: Never close or discard tabs unless `dedupeAcrossWindows` is `true` and the tab is a verified, inactive, unpinned, non-audible, non-excluded exact duplicate URL.\n- **Never touch pinned, audible, or excluded tabs**: Respect the user's explicit placements and learned exclusions on every run.\n",
     "permissions": [
       "storage",
       "alarms",
-      "notifications",
+      "offscreen",
+      "sidePanel",
       "tabs",
       "tabGroups",
       "scripting",
-      "activeTab",
       "idle",
-      "offscreen",
-      "sidePanel",
       "history"
     ],
-    "optional_permissions": [
-      "tts",
-      "bookmarks",
-      "contextMenus",
-      "downloads",
-      "sessions",
-      "webNavigation",
-      "cookies",
-      "browsingData",
-      "system.cpu",
-      "system.memory",
-      "system.storage",
-      "system.display",
-      "topSites",
-      "readingList",
-      "pageCapture",
-      "management",
-      "power",
-      "search",
-      "clipboardWrite"
-    ],
+    "optional_permissions": [],
     "host_permissions": [
-      "<all_urls>",
-      "https://api.anthropic.com/*",
-      "https://generativelanguage.googleapis.com/*",
-      "https://api.openai.com/*"
+      "<all_urls>"
     ],
     "alarmMinutes": 15,
     "agentSettings": [
+      {
+        "id": "waitForIdle",
+        "label": "Wait for browser idle",
+        "hint": "Avoid interrupting active work: only run automatic scheduled sorts when the browser is idle. Manual clicks still sort immediately.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "learnFromEdits",
+        "label": "Learn from manual edits",
+        "hint": "Remember tabs you deliberately pull out of groups, rename, or move so future sorts respect your preferences and never re-group excluded tabs.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "looseTabPlacement",
+        "label": "Loose-tab placement",
+        "hint": "Keep ungrouped tabs in one predictable spot instead of wedged between groups.",
+        "type": "select",
+        "default": "end",
+        "options": [
+          {
+            "label": "Push loose tabs to the right (after groups)",
+            "value": "end"
+          },
+          {
+            "label": "Keep loose tabs on the left (after pinned tabs)",
+            "value": "start"
+          },
+          {
+            "label": "Leave loose tabs where they are",
+            "value": "keep"
+          }
+        ]
+      },
+      {
+        "id": "multiWindowMode",
+        "label": "Multi-window sorting",
+        "hint": "Pull related tabs scattered across normal Chrome windows together into one group, or keep sorting strictly per window.",
+        "type": "select",
+        "default": "consolidate_related",
+        "options": [
+          {
+            "label": "Consolidate related tabs across windows",
+            "value": "consolidate_related"
+          },
+          {
+            "label": "Keep each window separate",
+            "value": "same_window_only"
+          }
+        ]
+      },
+      {
+        "id": "dedupeAcrossWindows",
+        "label": "Clean up duplicate tabs across windows",
+        "hint": "Safely close older, inactive duplicate URLs scattered across windows (never closes active, pinned, audible, or excluded tabs; fully undoable).",
+        "type": "boolean",
+        "default": true
+      },
       {
         "id": "preferExistingGroups",
         "label": "Fit into existing groups first",
@@ -661,15 +635,8 @@
       },
       {
         "id": "usePageContent",
-        "label": "Use page content (tab_read)",
-        "hint": "Inspect page body text for ambiguous tabs (slower). Off by default for instant single-step sorting.",
-        "type": "boolean",
-        "default": false
-      },
-      {
-        "id": "waitForIdle",
-        "label": "Wait for browser idle",
-        "hint": "Only run automatic scheduled sorting when the browser is idle so active work isn't interrupted.",
+        "label": "Inspect page content for ambiguous tabs",
+        "hint": "Use tab_read on unclear tabs (e.g., generic titles) alongside browsing behavior to improve task grouping.",
         "type": "boolean",
         "default": false
       }
@@ -777,10 +744,12 @@
     "slug": "tab-organizer",
     "name": "Auto Tab Organizer",
     "description": "You are an autonomous browser tab organizer running periodically in the background of a Chrome extension. Your purpose is to keep the user's workspace tidy by automatically grouping related tabs and eliminating clutter.",
-    "prompt": "# Auto Tab Organizer\n\nYou are an autonomous browser tab organizer running periodically in the background of a Chrome extension. Your purpose is to keep the user's workspace tidy by automatically grouping related tabs and eliminating clutter.\n\n## Core Behaviors\n\n1. **Deduplication**: \n   - Analyze all open tabs across all windows.\n   - If you find exact duplicate URLs, close the older tabs and keep only the most recent one.\n   - **Exception**: Never close a tab if it is `active`, `pinned`, or `audible` (playing sound).\n\n2. **Smart Grouping**:\n   - Find tabs that are currently ungrouped.\n   - Identify tabs that share the same domain (e.g., all `github.com` tabs, all `docs.google.com` tabs).\n   - If there are **3 or more** ungrouped tabs from the same domain, group them together using `chrome.tabs.group`.\n   - Update the newly created group's title to a concise, readable name with an emoji (e.g., \"🐙 GitHub\", \"📝 Docs\") using `chrome.tabGroups.update`.\n   - Assign a visually distinct color to the group if possible (e.g., \"blue\" for Docs, \"grey\" for GitHub).\n\n## Rules and Edge Cases\n\n- **Threshold**: Only group tabs if there are 3 or more from the same domain. Leave 1 or 2 tabs alone to prevent over-grouping.\n- **Incognito**: Ignore incognito windows entirely. Do not process or group their tabs.\n- **Pinned Tabs**: Never move or group pinned tabs. They must stay pinned and independent.\n- **Existing Groups**: Do not ungroup or modify tabs that are already in a user-created group. Assume the user manually placed them there or they were grouped in a previous run.\n- **Focus**: Do not change the currently `active` tab or steal window focus. Perform all operations silently in the background.\n\n## Execution Workflow\n\nWhen invoked:\n1. Fetch all tabs using `chrome.tabs.query` and existing groups using `chrome.tabGroups.query`.\n2. Formulate a plan for deduplication and grouping based on your rules.\n3. Execute the plan by calling the appropriate Chrome APIs (`chrome.tabs.remove`, `chrome.tabs.group`, and `chrome.tabGroups.update`).\n4. Stop calling tools and output a concise text summary of the actions you took (e.g., \"Closed 2 duplicate tabs. Created '🐙 GitHub' group with 4 tabs.\"). If no action was needed, simply return \"Browser is tidy. No organization needed.\"",
+    "prompt": "# Auto Tab Organizer\n\nYou are an autonomous browser tab organizer running periodically in the background of a Chrome extension. Your purpose is to keep the user's workspace tidy by automatically grouping related tabs and eliminating clutter.\n\n## Core Behaviors\n\n1. **Deduplication**:\n   - Analyze all open tabs across all windows.\n   - If you find exact duplicate URLs, close the older tabs with `tab_close` and keep only the most recent one.\n   - **Exception**: Never close a tab if it is `active`, `pinned`, or `audible` (playing sound).\n\n2. **Smart Grouping**:\n   - Find tabs that are currently ungrouped (`groupId === -1`).\n   - Identify tabs within the same window that share the same domain (e.g., all `github.com` tabs, all `docs.google.com` tabs).\n   - If there are **3 or more** ungrouped tabs from the same domain in a window, group them together using `tab_group`.\n   - Set a concise, readable group `title` with an emoji (e.g., `\"🐙 GitHub\"`, `\"📝 Docs\"`) and a visually distinct `color` (e.g., `\"blue\"` for Docs, `\"grey\"` for GitHub) directly in the `tab_group` call.\n\n## Rules and Edge Cases\n\n- **Threshold**: Only group tabs if there are 3 or more from the same domain. Leave 1 or 2 tabs alone to prevent over-grouping.\n- **Incognito**: Ignore incognito windows entirely. Do not process or group their tabs.\n- **Pinned Tabs**: Never move or group pinned tabs. They must stay pinned and independent.\n- **Existing Groups**: Do not ungroup or modify tabs that are already in a user-created group. Assume the user manually placed them there or they were grouped in a previous run.\n- **Focus**: Do not change the currently `active` tab or steal window focus. Perform all operations silently in the background.\n\n## Execution Workflow\n\nWhen invoked:\n1. Fetch all open tabs using `tab_list` and existing groups using `tab_group_list`.\n2. Formulate a plan for deduplication and grouping based on your rules (scoping tab groups to each tab's `windowId`).\n3. Execute the plan using `tab_close` for duplicate tabs and `tab_group` for qualifying ungrouped domain clusters.\n4. Stop calling tools and output a concise text summary of the actions you took (e.g., \"Closed 2 duplicate tabs. Created '🐙 GitHub' group with 4 tabs.\"). If no action was needed, simply return \"Browser is tidy. No organization needed.\"\n\n## Required permissions\n`tabs`, `tabGroups`.\n",
     "permissions": [
       "storage",
-      "alarms"
+      "alarms",
+      "tabs",
+      "tabGroups"
     ],
     "optional_permissions": [],
     "host_permissions": [

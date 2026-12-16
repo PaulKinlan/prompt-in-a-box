@@ -2,9 +2,10 @@
  * Extension configuration.
  *
  * Precedence:
- *   1. chrome.storage.local (user-provided via options / onboarding)
- *   2. manifest's `prompt_in_a_box` block (ships-with defaults)
- *   3. hardcoded fallbacks
+ *   1. Static policy locks in `config.json` (plus Studio live override only when `ui.showStudio === true`)
+ *   2. `chrome.storage.local` (user-provided via options / onboarding, constrained by allowed lists)
+ *   3. `config.json` defaults (with legacy fallback to manifest's `prompt_in_a_box` block)
+ *   4. Hardcoded fallbacks (`DEFAULT_STATIC_CONFIG` / `PROVIDER_DEFAULTS`)
  *
  * API keys are stored *per provider*, not as a single field, so the
  * user can have keys for multiple providers and switch without losing
@@ -223,6 +224,55 @@ export interface Config {
   agentSettings?: AgentSettingsConfig | null;
 }
 
+/**
+ * Curated model IDs surfaced in the options-page model picker and default
+ * static configuration, newest / most capable first.
+ */
+export const PROVIDER_MODELS: Record<Provider, string[]> = {
+  anthropic: [
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-fable-5-1',
+    'claude-haiku-5-5',
+    'claude-fable-5',
+    'claude-opus-5',
+    'claude-sonnet-5',
+    'claude-opus-4-8',
+    'claude-opus-4-7',
+    'claude-sonnet-4-6',
+    'claude-haiku-4-5',
+  ],
+  google: [
+    'gemini-3.8-flash',
+    'gemini-4-argon',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite',
+  ],
+  openai: [
+    'gpt-6.1-sol',
+    'gpt-6-astra',
+    'gpt-6-sol',
+    'gpt-6-luna',
+    'gpt-5.6-sol',
+    'gpt-5.6-terra',
+    'gpt-5.6-luna',
+    'gpt-5.6',
+    'gpt-5.5',
+    'gpt-5.5-pro',
+    'gpt-5.4',
+    'gpt-5.4-pro',
+    'gpt-5.4-mini',
+    'gpt-5.4-nano',
+    'gpt-5.3-codex',
+    'o3',
+    'o4-mini',
+  ],
+};
+
 export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSettings' | 'permissions' | 'prompt' | 'pack_hash' | 'showAgentUI' | 'showAuditUI' | 'themeConfig'>> & {
   agentSettings: AgentSettingsConfig | null;
   themeConfig?: Record<string, unknown>;
@@ -247,50 +297,7 @@ export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSetting
     default: 'gemini-3.8-flash',
     lockModel: false,
     allowCustomModelInput: true,
-    allowed: {
-      anthropic: [
-        'claude-sonnet-5-5',
-        'claude-opus-5-5',
-        'claude-fable-5-1',
-        'claude-haiku-5-5',
-        'claude-fable-5',
-        'claude-opus-5',
-        'claude-sonnet-5',
-        'claude-opus-4-8',
-        'claude-opus-4-7',
-        'claude-sonnet-4-6',
-        'claude-haiku-4-5',
-      ],
-      google: [
-        'gemini-3.8-flash',
-        'gemini-4-argon',
-        'gemini-3.7-flash',
-        'gemini-3.6-flash',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-3.1-pro-preview',
-        'gemini-3.1-flash-lite',
-      ],
-      openai: [
-        'gpt-6.1-sol',
-        'gpt-6-astra',
-        'gpt-6-sol',
-        'gpt-6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
-        'gpt-5.6-luna',
-        'gpt-5.6',
-        'gpt-5.5',
-        'gpt-5.5-pro',
-        'gpt-5.4',
-        'gpt-5.4-pro',
-        'gpt-5.4-mini',
-        'gpt-5.4-nano',
-        'gpt-5.3-codex',
-        'o3',
-        'o4-mini',
-      ],
-    },
+    allowed: PROVIDER_MODELS,
   },
   schedule: {
     defaultAlarmMinutes: 30,
@@ -364,16 +371,28 @@ export async function getExtensionConfig(): Promise<ExtensionConfig> {
         }
       }
 
-      if (
-        data.showAgentUI === false ||
-        data.showAuditUI === false ||
-        rawUi.showAgentUI === false ||
-        rawUi.showAuditUI === false ||
-        rawFeatures.showAgentUI === false ||
-        rawFeatures.showAuditUI === false
-      ) {
-        resolvedFeatures.showAgentUI = false;
+      // Resolve showAuditUI independently
+      const hasExplicitAuditUI =
+        data.showAuditUI !== undefined ||
+        rawUi.showAuditUI !== undefined ||
+        rawFeatures.showAuditUI !== undefined;
+      if (data.showAuditUI === false || rawUi.showAuditUI === false || rawFeatures.showAuditUI === false) {
         resolvedFeatures.showAuditUI = false;
+      } else if (data.showAuditUI !== undefined) {
+        resolvedFeatures.showAuditUI = Boolean(data.showAuditUI);
+      }
+
+      // Resolve showAgentUI independently; fall back to showAuditUI only when showAgentUI is unset
+      const hasExplicitAgentUI =
+        data.showAgentUI !== undefined ||
+        rawUi.showAgentUI !== undefined ||
+        rawFeatures.showAgentUI !== undefined;
+      if (data.showAgentUI === false || rawUi.showAgentUI === false || rawFeatures.showAgentUI === false) {
+        resolvedFeatures.showAgentUI = false;
+      } else if (data.showAgentUI !== undefined) {
+        resolvedFeatures.showAgentUI = Boolean(data.showAgentUI);
+      } else if (!hasExplicitAgentUI && hasExplicitAuditUI) {
+        resolvedFeatures.showAgentUI = resolvedFeatures.showAuditUI;
       }
 
       cachedStaticConfig = {
@@ -487,54 +506,6 @@ export const PROVIDER_DEFAULTS: Record<Provider, { model: string; hint: string }
   },
 };
 
-/**
- * Curated model IDs surfaced in the options-page model picker, newest / most capable first.
- */
-export const PROVIDER_MODELS: Record<Provider, string[]> = {
-  anthropic: [
-    'claude-sonnet-5-5',
-    'claude-opus-5-5',
-    'claude-fable-5-1',
-    'claude-haiku-5-5',
-    'claude-fable-5',
-    'claude-opus-5',
-    'claude-sonnet-5',
-    'claude-opus-4-8',
-    'claude-opus-4-7',
-    'claude-sonnet-4-6',
-    'claude-haiku-4-5',
-  ],
-  google: [
-    'gemini-3.8-flash',
-    'gemini-4-argon',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-lite',
-  ],
-  openai: [
-    'gpt-6.1-sol',
-    'gpt-6-astra',
-    'gpt-6-sol',
-    'gpt-6-luna',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.6-luna',
-    'gpt-5.6',
-    'gpt-5.5',
-    'gpt-5.5-pro',
-    'gpt-5.4',
-    'gpt-5.4-pro',
-    'gpt-5.4-mini',
-    'gpt-5.4-nano',
-    'gpt-5.3-codex',
-    'o3',
-    'o4-mini',
-  ],
-};
-
 export const PROVIDER_LABELS: Record<Provider, string> = {
   anthropic: 'Anthropic (Claude)',
   google: 'Google (Gemini)',
@@ -587,16 +558,19 @@ export async function getConfig(): Promise<Config> {
   const m = manifest.prompt_in_a_box ?? {};
   const baseStaticCfg = await getStaticConfig();
 
-  const overrideRes = await chrome.storage.local.get('studioLiveOverride');
-  const liveOverride = overrideRes.studioLiveOverride as StudioLiveOverride | undefined;
-  const staticCfg: StaticConfig = (liveOverride?.enabled && liveOverride.config)
-    ? {
+  let staticCfg: StaticConfig = baseStaticCfg;
+  if (baseStaticCfg.ui?.showStudio === true) {
+    const overrideRes = await chrome.storage.local.get('studioLiveOverride');
+    const liveOverride = overrideRes.studioLiveOverride as StudioLiveOverride | undefined;
+    if (liveOverride?.enabled && liveOverride.config) {
+      staticCfg = {
         ...baseStaticCfg,
         ...liveOverride.config,
         ui: { ...(baseStaticCfg.ui || {}), ...(liveOverride.config.ui || {}) },
         features: { ...(baseStaticCfg.features || {}), ...(liveOverride.config.features || {}) },
-      }
-    : baseStaticCfg;
+      };
+    }
+  }
 
   const stored = await chrome.storage.local.get([
     'provider',
@@ -668,27 +642,42 @@ export async function getConfig(): Promise<Config> {
     return DEFAULT_UI_CONFIG[k];
   };
 
+  const resolvedShowAuditUI =
+    staticCfg.showAuditUI === false ||
+    staticCfg.ui?.showAuditUI === false ||
+    staticCfg.features?.showAuditUI === false
+      ? false
+      : staticCfg.showAuditUI !== undefined
+        ? Boolean(staticCfg.showAuditUI)
+        : resolveFlag('showAuditUI');
+
+  const hasExplicitAgentUI =
+    staticCfg.showAgentUI !== undefined ||
+    staticCfg.ui?.showAgentUI !== undefined ||
+    staticCfg.features?.showAgentUI !== undefined;
+  const hasExplicitAuditUI =
+    staticCfg.showAuditUI !== undefined ||
+    staticCfg.ui?.showAuditUI !== undefined ||
+    staticCfg.features?.showAuditUI !== undefined;
+
+  const resolvedShowAgentUI =
+    staticCfg.showAgentUI === false ||
+    staticCfg.ui?.showAgentUI === false ||
+    staticCfg.features?.showAgentUI === false
+      ? false
+      : staticCfg.showAgentUI !== undefined
+        ? Boolean(staticCfg.showAgentUI)
+        : hasExplicitAgentUI
+          ? resolveFlag('showAgentUI')
+          : hasExplicitAuditUI
+            ? resolvedShowAuditUI
+            : DEFAULT_UI_CONFIG.showAgentUI;
+
   const ui: UIConfig = {
     ...DEFAULT_UI_CONFIG,
     ...(staticCfg.ui || {}),
-    showAgentUI:
-      staticCfg.showAgentUI === false ||
-      staticCfg.showAuditUI === false ||
-      staticCfg.ui?.showAgentUI === false ||
-      staticCfg.ui?.showAuditUI === false ||
-      staticCfg.features?.showAgentUI === false ||
-      staticCfg.features?.showAuditUI === false
-        ? false
-        : resolveFlag('showAgentUI'),
-    showAuditUI:
-      staticCfg.showAgentUI === false ||
-      staticCfg.showAuditUI === false ||
-      staticCfg.ui?.showAgentUI === false ||
-      staticCfg.ui?.showAuditUI === false ||
-      staticCfg.features?.showAgentUI === false ||
-      staticCfg.features?.showAuditUI === false
-        ? false
-        : resolveFlag('showAgentUI'),
+    showAgentUI: resolvedShowAgentUI,
+    showAuditUI: resolvedShowAuditUI,
     showProviderSelector: resolveFlag('showProviderSelector'),
     showModelSelector: resolveFlag('showModelSelector'),
     showProviderTools: resolveFlag('showProviderTools'),

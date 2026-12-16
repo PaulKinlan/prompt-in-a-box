@@ -18,9 +18,11 @@
  */
 
 import { opfs } from './storage/opfs';
+import { withKeyLock } from './storage/mutex';
 
 export const AUDIT_DIR = 'audit';
 const INDEX_KEY = '__pib_audit_index';
+const AUDIT_INDEX_LOCK = 'audit_index';
 export const MAX_AUDIT_ENTRIES = 500;
 
 export interface AuditToolCall {
@@ -133,12 +135,14 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
     estimatedCost: entry.tokens.estimatedCost,
   };
 
-  const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
-  const { kept } = await pruneAuditIndex(
-    [summary, ...(existing as AuditIndexEntry[])],
-    MAX_AUDIT_ENTRIES,
-  );
-  await chrome.storage.local.set({ [INDEX_KEY]: kept });
+  await withKeyLock(AUDIT_INDEX_LOCK, async () => {
+    const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
+    const { kept } = await pruneAuditIndex(
+      [summary, ...(existing as AuditIndexEntry[])],
+      MAX_AUDIT_ENTRIES,
+    );
+    await chrome.storage.local.set({ [INDEX_KEY]: kept });
+  });
 }
 
 export async function getAuditIndex(): Promise<AuditIndexEntry[]> {
@@ -156,17 +160,19 @@ export async function getAuditEntry(runId: string): Promise<AuditEntry | null> {
 }
 
 export async function clearAudit(): Promise<void> {
-  await chrome.storage.local.set({ [INDEX_KEY]: [] });
-  try {
-    const entries = await opfs.list(AUDIT_DIR);
-    for (const e of entries) {
-      if (e.kind === 'file' && e.name.endsWith('.json')) {
-        await opfs.remove(`${AUDIT_DIR}/${e.name}`);
+  await withKeyLock(AUDIT_INDEX_LOCK, async () => {
+    await chrome.storage.local.set({ [INDEX_KEY]: [] });
+    try {
+      const entries = await opfs.list(AUDIT_DIR);
+      for (const e of entries) {
+        if (e.kind === 'file' && e.name.endsWith('.json')) {
+          await opfs.remove(`${AUDIT_DIR}/${e.name}`);
+        }
       }
+    } catch {
+      // Directory may not exist yet — ignore.
     }
-  } catch {
-    // Directory may not exist yet — ignore.
-  }
+  });
 }
 
 export function newRunId(): string {

@@ -1,81 +1,19 @@
 {
-  "manifest_version": 3,
   "name": "Sorting Hat Browser",
   "version": "1.0.24",
   "description": "Automatically categorizes and organizes your browser tabs into dynamic groups based on real-time content analysis and user intent.",
-  "background": {
-    "service_worker": "dist/background.js",
-    "type": "module"
-  },
-  "action": {
-    "default_popup": "dist/popup.html",
-    "default_title": "Sorting Hat Browser",
-    "default_icon": {
-      "16": "icon-16.png",
-      "32": "icon-32.png"
-    }
-  },
-  "icons": {
-    "16": "icon-16.png",
-    "32": "icon-32.png",
-    "48": "icon-48.png",
-    "128": "icon-128.png"
-  },
-  "options_ui": {
-    "page": "dist/options.html",
-    "open_in_tab": true
-  },
   "permissions": [
     "storage",
     "alarms",
-    "notifications",
+    "offscreen",
+    "sidePanel",
     "tabs",
     "tabGroups",
     "scripting",
-    "activeTab",
     "idle",
-    "offscreen",
-    "sidePanel",
     "history"
   ],
-  "side_panel": {
-    "default_path": "dist/sidepanel.html"
-  },
-  "optional_permissions": [
-    "tts",
-    "bookmarks",
-    "contextMenus",
-    "downloads",
-    "sessions",
-    "webNavigation",
-    "cookies",
-    "browsingData",
-    "system.cpu",
-    "system.memory",
-    "system.storage",
-    "system.display",
-    "topSites",
-    "readingList",
-    "pageCapture",
-    "management",
-    "power",
-    "search",
-    "clipboardWrite"
-  ],
   "host_permissions": [
-    "<all_urls>",
-    "https://api.anthropic.com/*",
-    "https://generativelanguage.googleapis.com/*",
-    "https://api.openai.com/*"
-  ],
-  "optional_host_permissions": [],
-  "sandbox": {
-    "pages": [
-      "dist/sandbox.html"
-    ]
-  },
-  "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; frame-src 'self' about: blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com;",
-    "sandbox": "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:;"
-  }
+    "<all_urls>"
+  ]
 }

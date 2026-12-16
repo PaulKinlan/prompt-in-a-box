@@ -456,7 +456,7 @@ Provide:
 
 export const uiSkeletonSchema = z.object({
   title: z.string().describe('Display title for dashboard header'),
-  theme: z.enum(['compact', 'glassmorphic', 'dark', 'warm-paper', 'default']).default('compact'),
+  theme: z.enum(['compact', 'dark', 'warm-paper', 'default']).default('compact'),
   layoutMode: z.enum(['stack', 'bento-grid', 'two-column', 'tabbed', 'chat-first', 'compact-feed']).default('bento-grid'),
   accentColor: z.string().describe('Hex accent color matching aesthetic, e.g. #6366f1'),
   summary: z.string().describe('One sentence explanation of this UI structure'),
@@ -506,26 +506,30 @@ ${JSON.stringify(agentSettings, null, 2)}
 ${promptText.slice(0, 8000)}
 \`\`\`
 
-### Declarative UI Component Catalog:
+### Declarative UI Component Catalog (use these EXACT canonical property names):
 - "header": { type: "header", text: string, subtitle?: string }
 - "text": { type: "text", text: string }
 - "metrics": { type: "metrics", metrics: Array<{ label: string, value: string, subvalue?: string }> } (3-4 crisp high-signal numbers)
 - "alert": { type: "alert", text: string, intent: "info" | "success" | "warning" | "danger" }
 - "button": { type: "button", text: string, intent: "primary" | "info" | "success" | "danger", action: "trigger-run", payload?: object } (use exact command names handled in prompt.md)
-- "switch": { type: "switch", id: string, label: string, hint?: string, storageKey?: string, checked?: boolean }
-- "select": { type: "select", id: string, label: string, storageKey?: string, options: Array<{ label: string, value: string }> }
+- "switch": { type: "switch", id: string, text: string, subtitle?: string, storageKey?: string, checked?: boolean }
+- "select": { type: "select", id: string, text: string, storageKey?: string, defaultValue?: string, options: Array<{ label: string, value: string }> }
 - "run-progress": { type: "run-progress", id: "run_progress", steps: string[] } (3 distinct sequential workflow steps)
-- "task-list": { type: "task-list", id: string, label: string, tasks: Array<{ id: string, text: string, done: boolean }> }
+- "task-list": { type: "task-list", id: string, text: string, tasks: Array<{ id: string, text: string, done: boolean }> }
+- "card": { type: "card", id: string, title: string, subtitle?: string, text: string }
+- "carousel": { type: "carousel", id: string, slides: Array<{ title: string, subtitle?: string, text?: string }> }
+- "menu": { type: "menu", id: string, text?: string, menuItems: Array<{ label: string, action?: string, payload?: object }> }
+- "dialog": { type: "dialog", id: string, text: string, dialogTitle: string, dialogContent: string }
 - "action-history": { type: "action-history", id: "recent_actions", text: string, limit: 15, showUndoAll: boolean, undoAllLabel: string } (include if extension creates/modifies tabs, bookmarks, or browser items)
-- "chat": { type: "chat", id: "agent_chat", label: string, placeholder: string }
+- "chat": { type: "chat", id: "agent_chat", title: string, placeholder: string }
 
 ### Requirements:
 1. Extract the actual action commands handled in prompt.md (e.g. payload: { command: "..." }) and map them to primary and secondary action buttons.
-2. Mirror the user-configurable preferences from \`agentSettings\` into interactive \`switch\` or \`select\` components with matching \`storageKey\`s.
+2. Mirror the user-configurable preferences from \`agentSettings\` into interactive \`switch\` or \`select\` components using canonical \`text\`/\`subtitle\` props and a distinct per-field \`storageKey\` (e.g. \`<slug>_settings_<field.id>\`) so controls do not overwrite each other.
 3. Design realistic initial \`metrics\` that represent this extension's core utility.
 4. Include \`run-progress\` with 3 realistic workflow steps for this extension.
 5. If the extension modifies tabs, bookmarks, or files, include \`action-history\` with \`showUndoAll: true\`.
-6. Select an appropriate theme ('compact', 'glassmorphic', 'dark', 'warm-paper', or 'default').
+6. Select an appropriate theme ('compact', 'dark', 'warm-paper', or 'default').
 `;
 
   const providerOptions =

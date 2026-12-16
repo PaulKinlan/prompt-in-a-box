@@ -18,11 +18,11 @@ export function decodeEntities(str: string): string {
     .replace(/&nbsp;/g, ' ')
     .replace(/&#(\d+);/g, (_, dec) => {
       const n = parseInt(dec, 10);
-      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
     })
     .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
       const n = parseInt(hex, 16);
-      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
     })
     .replace(/&amp;/g, '&');
 }
@@ -218,7 +218,7 @@ export function parseHtmlToMarkdown(
     return { bodyMarkdown: '', links };
   }
 
-  let content = html;
+  let content = html.replace(/<!--[\s\S]*?-->/g, '');
   const bodyMatch = content.match(/<body[^>]*>([\s\S]*)<\/body>/i);
   if (bodyMatch?.[1]) {
     content = bodyMatch[1];
@@ -231,7 +231,7 @@ export function parseHtmlToMarkdown(
     startPart?: number;
   }
   const tagStack: TagInfo[] = [];
-  let stripDepth = 0;
+  const stripStack: Array<{ tag: string; nesting: number }> = [];
   let codeDepth = 0;
   let blockquoteDepth = 0;
   let listDepth = 0;
@@ -254,7 +254,7 @@ export function parseHtmlToMarkdown(
     const [, closeTag, openTag, attrString, selfClosingSlash, textChunk] = match;
 
     if (textChunk) {
-      if (stripDepth > 0) continue;
+      if (stripStack.length > 0) continue;
       if (tableState) {
         if (tableState.currentCell !== null) {
           tableState.currentCell += decodeEntities(textChunk);
@@ -288,11 +288,18 @@ export function parseHtmlToMarkdown(
       }
 
       if (shouldStrip) {
-        if (!isSelfClosing) stripDepth++;
+        if (!isSelfClosing) {
+          stripStack.push({ tag: tagLower, nesting: 0 });
+        }
         continue;
       }
-      if (stripDepth > 0) {
-        if (!isSelfClosing) stripDepth++;
+      if (stripStack.length > 0) {
+        if (!isSelfClosing) {
+          const top = stripStack[stripStack.length - 1];
+          if (tagLower === top.tag) {
+            top.nesting++;
+          }
+        }
         continue;
       }
 
@@ -359,8 +366,18 @@ export function parseHtmlToMarkdown(
 
     if (closeTag) {
       const tagLower = closeTag.toLowerCase();
-      if (stripDepth > 0) {
-        stripDepth--;
+      if (stripStack.length > 0) {
+        const top = stripStack[stripStack.length - 1];
+        if (tagLower === top.tag && top.nesting > 0) {
+          top.nesting--;
+          continue;
+        }
+        for (let i = stripStack.length - 1; i >= 0; i--) {
+          if (stripStack[i].tag === tagLower) {
+            stripStack.splice(i);
+            break;
+          }
+        }
         continue;
       }
 

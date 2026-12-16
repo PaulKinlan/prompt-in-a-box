@@ -23,9 +23,11 @@
  */
 
 import { opfs } from './storage/opfs';
+import { withKeyLock } from './storage/mutex';
 
 export const ARTIFACT_DIR = 'artifacts';
 const INDEX_KEY = '__pib_artifact_index';
+const ARTIFACT_INDEX_LOCK = 'artifact_index';
 export const MAX_ARTIFACT_INDEX = 2000;
 
 export type ArtifactKind =
@@ -181,12 +183,14 @@ export async function createArtifact(
     size,
   };
 
-  const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
-  const { kept } = await pruneArtifactIndex(
-    [entry, ...(existing as ArtifactIndexEntry[])],
-    MAX_ARTIFACT_INDEX,
-  );
-  await chrome.storage.local.set({ [INDEX_KEY]: kept });
+  await withKeyLock(ARTIFACT_INDEX_LOCK, async () => {
+    const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
+    const { kept } = await pruneArtifactIndex(
+      [entry, ...(existing as ArtifactIndexEntry[])],
+      MAX_ARTIFACT_INDEX,
+    );
+    await chrome.storage.local.set({ [INDEX_KEY]: kept });
+  });
 
   return entry;
 }
@@ -213,32 +217,36 @@ export async function getArtifact(artifactId: string): Promise<Artifact | null> 
 }
 
 export async function deleteArtifact(artifactId: string): Promise<void> {
-  const index = await listArtifacts();
-  const entry = index.find((e) => e.artifactId === artifactId);
-  if (!entry) return;
-  try {
-    await opfs.remove(entry.path);
-  } catch {
-    // File may have been deleted already; keep pruning the index.
-  }
-  const next = index.filter((e) => e.artifactId !== artifactId);
-  await chrome.storage.local.set({ [INDEX_KEY]: next });
+  await withKeyLock(ARTIFACT_INDEX_LOCK, async () => {
+    const index = await listArtifacts();
+    const entry = index.find((e) => e.artifactId === artifactId);
+    if (!entry) return;
+    try {
+      await opfs.remove(entry.path);
+    } catch {
+      // File may have been deleted already; keep pruning the index.
+    }
+    const next = index.filter((e) => e.artifactId !== artifactId);
+    await chrome.storage.local.set({ [INDEX_KEY]: next });
+  });
 }
 
 export async function clearArtifacts(): Promise<void> {
-  await chrome.storage.local.set({ [INDEX_KEY]: [] });
-  try {
-    const entries = await opfs.list(ARTIFACT_DIR);
-    for (const e of entries) {
-      if (e.kind === 'directory') {
-        await opfs.remove(`${ARTIFACT_DIR}/${e.name}`, true);
-      } else {
-        await opfs.remove(`${ARTIFACT_DIR}/${e.name}`);
+  await withKeyLock(ARTIFACT_INDEX_LOCK, async () => {
+    await chrome.storage.local.set({ [INDEX_KEY]: [] });
+    try {
+      const entries = await opfs.list(ARTIFACT_DIR);
+      for (const e of entries) {
+        if (e.kind === 'directory') {
+          await opfs.remove(`${ARTIFACT_DIR}/${e.name}`, true);
+        } else {
+          await opfs.remove(`${ARTIFACT_DIR}/${e.name}`);
+        }
       }
+    } catch {
+      // Directory may not exist yet.
     }
-  } catch {
-    // Directory may not exist yet.
-  }
+  });
 }
 
 // Tiny base64 helpers — no Buffer, works in SW + offscreen + options page.

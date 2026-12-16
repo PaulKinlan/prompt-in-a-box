@@ -169,7 +169,7 @@ export function resolveSafeIcon(rawIcon: unknown): SafeIconResult | null {
 }
 
 const CSS_DANGEROUS_PATTERN =
-  /url\s*\(|@import|@charset|@namespace|@font-face|expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:|<\/style|<!--|-->/i;
+  /url\s*\(|(?:-(?:webkit|moz|o|ms)-)?image-set\s*\(|(?:-(?:webkit|moz|o|ms)-)?cross-fade\s*\(|@import|@charset|@namespace|@font-face|expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:|<\/style|<!--|-->/i;
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FUNC_COLOR_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s/+-]+\)$/i;
@@ -189,17 +189,23 @@ export function sanitizeCssColor(value: unknown): string | null {
   return null;
 }
 
-const GRADIENT_RE = /^(?:linear-gradient|radial-gradient|conic-gradient)\(\s*[a-z0-9#%,.\s/+-]+\)$/i;
+const GRADIENT_WRAPPER_RE = /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient)\(([\s\S]+)\)$/i;
+const NESTED_FUNC_COLOR_RE = /\b(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s/+-]+\)/gi;
+const GRADIENT_BODY_RE = /^[a-z0-9#%,.\s/+-]+$/i;
 
 /**
- * Validates a CSS gradient value (no url(), no rule injection).
+ * Validates a CSS gradient value (no url(), no rule injection; permits safe nested rgb/rgba/hsl/hsla color stops).
  */
 export function sanitizeCssGradient(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 240) return null;
+  if (!trimmed || trimmed.length > 360) return null;
   if (CSS_DANGEROUS_PATTERN.test(trimmed) || /[;{}]/.test(trimmed)) return null;
-  if (GRADIENT_RE.test(trimmed)) {
+  const match = trimmed.match(GRADIENT_WRAPPER_RE);
+  if (!match) return null;
+  const stripped = match[1].replace(NESTED_FUNC_COLOR_RE, '0');
+  if (!stripped.trim() || /[()]/.test(stripped)) return null;
+  if (GRADIENT_BODY_RE.test(stripped)) {
     return trimmed;
   }
   return null;
@@ -285,8 +291,21 @@ export function sanitizeCustomCss(
       if (!isCustomVar && !ALLOWED_CSS_PROPERTIES.has(prop)) {
         continue;
       }
-      if (prop === 'background-image' && !sanitizeCssGradient(val)) {
-        continue;
+      if (prop === 'background-image') {
+        if (val.toLowerCase() !== 'none' && !sanitizeCssGradient(val)) {
+          continue;
+        }
+      }
+      if (prop === 'background') {
+        const lower = val.toLowerCase();
+        if (
+          lower !== 'none' &&
+          lower !== 'transparent' &&
+          !sanitizeCssColor(val) &&
+          !sanitizeCssGradient(val)
+        ) {
+          continue;
+        }
       }
 
       safeDecls.push(`${prop}: ${val}`);
@@ -299,7 +318,7 @@ export function sanitizeCustomCss(
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-      .map((s) => (s.startsWith('.ui-container') ? s : `.ui-container ${s}`));
+      .map((s) => (/^\.ui-container(?=$|[\s.:[#>,+~])/.test(s) ? s : `.ui-container ${s}`));
 
     if (scopedSelectors.length > 0) {
       safeBlocks.push(`${scopedSelectors.join(', ')} { ${safeDecls.join('; ')}; }`);
