@@ -56,7 +56,7 @@ Prompt in a Box ships Node scripts (`engines.node >= 22`) for building the exten
 
 `scripts/create.js` scans the repository's live tool and event registries (`scripts/lib/registry-scanner.js`), analyzes optional multimodal inspiration (`scripts/lib/inspiration.js` — images, screenshots, mockups, SVGs, PDFs, documents, directories, or URLs) via Gemini, and writes `examples/<slug>/` containing `prompt.md`, `manifest.json`, `config.json`, `README.md`, and icon PNGs.
 
-Requires `GEMINI_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY` / `GOOGLE_API_KEY`) in the environment. Automatically falls back between `gemini-4-argon` and `gemini-3.8-flash` (`scripts/lib/ai-models.js`).
+Requires `GEMINI_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY` / `GOOGLE_API_KEY`) in the environment. Automatically falls back across the Gemini 4 lineup (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`) (`scripts/lib/ai-models.js`).
 
 ```sh
 npm run create "Clean tabs by topic"
@@ -70,9 +70,9 @@ Supported flags:
 | Flag | Description |
 | --- | --- |
 | `--from`, `-i`, `--image`, `--file <path-or-url>` | Multimodal inspiration source (repeatable). |
-| `--model <id>` | Gemini model override (defaults to `GEMINI_MODEL` or `gemini-3.8-flash`). |
-| `--pro`, `-p` | Shortcut for `gemini-4-argon`. |
-| `--flash`, `-f` | Shortcut for `gemini-3.8-flash`. |
+| `--model <id>` | Gemini model override (defaults to `GEMINI_MODEL` or `gemini-4-hydrogen`). |
+| `--pro`, `-p` | Shortcut for `gemini-4-carbon`. |
+| `--flash`, `-f` | Shortcut for `gemini-4-hydrogen`. |
 | `--slug <slug>` | Override target `examples/<slug>/` directory name. |
 | `--dry-run` | Analyze intent and print inferred architecture without writing files. |
 | `--use` | Activate the created example in the workspace root (`scripts/use.js`). |

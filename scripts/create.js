@@ -3,7 +3,7 @@
  * Prompt in a Box — Advanced Extension Scaffolder
  *
  * Scaffolds new extensions into `examples/<slug>/` using:
- * - Latest Gemini 4 (gemini-4-argon) and Gemini 3.8 (gemini-3.8-flash) models with automatic fallback.
+ * - Latest Gemini 4 (gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen) models with automatic fallback.
  * - Multimodal inspiration analysis from images (screenshots/mockups/diagrams), SVGs, PDFs,
  *   documents, directories, or URLs.
  * - Complete, canonical project capability scanning (all 76+ tools and 28+ Chrome events).
@@ -39,9 +39,9 @@ Usage:
 
 Options:
   --from, -i, --image, --file <path-or-url>  Inspiration source (repeatable for multiple files/images)
-  --model <id>                                Gemini model (gemini-4-argon, gemini-3.8-flash, etc.)
-  --pro, -p                                   Shortcut for flagship Gemini 4 (gemini-4-argon)
-  --flash, -f                                 Shortcut for fast multimodal Gemini 3.8 (gemini-3.8-flash)
+  --model <id>                                Gemini model (gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon, etc.)
+  --pro, -p                                   Shortcut for flagship Gemini 4 Carbon (gemini-4-carbon)
+  --flash, -f                                 Shortcut for fast Gemini 4 Hydrogen (gemini-4-hydrogen)
   --slug <slug>                               Override the target example folder name
   --dry-run                                   Analyze intent and output blueprint without writing files
   --use                                       Automatically activate the new example in workspace root
@@ -253,8 +253,11 @@ function createExampleConfig(analysis) {
       allowed: {
         ...(baseConfig.models?.allowed || {}),
         google: [
-          'gemini-3.8-flash',
+          'gemini-4-hydrogen',
+          'gemini-4-neon',
+          'gemini-4-carbon',
           'gemini-4-argon',
+          'gemini-3.8-flash',
           'gemini-3.7-flash',
           'gemini-3.6-flash',
           'gemini-3.5-flash',

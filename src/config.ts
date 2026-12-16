@@ -232,8 +232,9 @@ export const PROVIDER_MODELS: Record<Provider, string[]> = {
   anthropic: [
     'claude-sonnet-5-5',
     'claude-opus-5-5',
-    'claude-fable-5-1',
+    'claude-fable-5-2',
     'claude-haiku-5-5',
+    'claude-fable-5-1',
     'claude-fable-5',
     'claude-opus-5',
     'claude-sonnet-5',
@@ -243,8 +244,11 @@ export const PROVIDER_MODELS: Record<Provider, string[]> = {
     'claude-haiku-4-5',
   ],
   google: [
-    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-carbon',
     'gemini-4-argon',
+    'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash',
@@ -253,7 +257,10 @@ export const PROVIDER_MODELS: Record<Provider, string[]> = {
     'gemini-3.1-flash-lite',
   ],
   openai: [
+    'gpt-6.2-sol',
+    'gpt-6.2-astra',
     'gpt-6.1-sol',
+    'gpt-6.1-terra',
     'gpt-6-astra',
     'gpt-6-sol',
     'gpt-6-luna',
@@ -294,7 +301,7 @@ export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSetting
     lockProvider: false,
   },
   models: {
-    default: 'gemini-3.8-flash',
+    default: 'gemini-4-hydrogen',
     lockModel: false,
     allowCustomModelInput: true,
     allowed: PROVIDER_MODELS,
@@ -497,11 +504,11 @@ export const PROVIDER_DEFAULTS: Record<Provider, { model: string; hint: string }
     hint: 'Get a key at https://console.anthropic.com/ (format: sk-ant-…)',
   },
   google: {
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     hint: 'Get a key at https://aistudio.google.com/ (use GOOGLE_GENERATIVE_AI_API_KEY-style key)',
   },
   openai: {
-    model: 'gpt-6.1-sol',
+    model: 'gpt-6.2-sol',
     hint: 'Get a key at https://platform.openai.com/api-keys (format: sk-…)',
   },
 };
@@ -534,7 +541,7 @@ interface ManifestExtras {
 
 const FALLBACKS: Omit<Config, 'keys' | 'ui' | 'agentSettings'> = {
   provider: 'google',
-  model: 'gemini-3.8-flash',
+  model: 'gemini-4-hydrogen',
   alarmMinutes: 30,
   onboarded: false,
   disabledProviderTools: [],

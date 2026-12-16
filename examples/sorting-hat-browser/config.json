@@ -8,13 +8,16 @@
     "lockProvider": false
   },
   "models": {
-    "default": "gemini-3.8-flash",
+    "default": "gemini-4-hydrogen",
     "lockModel": false,
     "allowCustomModelInput": true,
     "allowed": {
       "google": [
-        "gemini-3.8-flash",
-        "gemini-4-argon"
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-3.8-flash"
       ]
     }
   },

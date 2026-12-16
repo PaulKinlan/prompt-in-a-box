@@ -12,15 +12,16 @@
     "lockProvider": false
   },
   "models": {
-    "default": "gemini-3.8-flash",
+    "default": "gemini-4-hydrogen",
     "lockModel": false,
     "allowCustomModelInput": true,
     "allowed": {
       "anthropic": [
         "claude-sonnet-5-5",
         "claude-opus-5-5",
-        "claude-fable-5-1",
+        "claude-fable-5-2",
         "claude-haiku-5-5",
+        "claude-fable-5-1",
         "claude-fable-5",
         "claude-opus-5",
         "claude-sonnet-5",
@@ -30,8 +31,11 @@
         "claude-haiku-4-5"
       ],
       "google": [
-        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
         "gemini-4-argon",
+        "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
@@ -40,7 +44,10 @@
         "gemini-3.1-flash-lite"
       ],
       "openai": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
         "gpt-6.1-sol",
+        "gpt-6.1-terra",
         "gpt-6-astra",
         "gpt-6-sol",
         "gpt-6-luna",

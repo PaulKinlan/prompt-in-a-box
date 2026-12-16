@@ -11,7 +11,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { CAPABILITIES } from './capabilities';
-import type { Provider } from './config';
+import { PROVIDER_DEFAULTS, type Provider } from './config';
 import type { ExtensionProjectData, IconBrief } from './compiler';
 
 export interface InspirationAttachment {
@@ -59,18 +59,18 @@ function getModelInstance(provider: Provider, modelId: string, apiKey: string) {
   switch (provider) {
     case 'google': {
       const g = createGoogleGenerativeAI({ apiKey });
-      return g(modelId || 'gemini-3.8-flash');
+      return g(modelId || PROVIDER_DEFAULTS.google.model);
     }
     case 'anthropic': {
       const a = createAnthropic({
         apiKey,
         headers: { 'anthropic-dangerous-direct-browser-access': 'true' },
       });
-      return a(modelId || 'claude-sonnet-5-5');
+      return a(modelId || PROVIDER_DEFAULTS.anthropic.model);
     }
     case 'openai': {
       const o = createOpenAI({ apiKey });
-      return o(modelId || 'gpt-6.1-sol');
+      return o(modelId || PROVIDER_DEFAULTS.openai.model);
     }
   }
 }

@@ -31,13 +31,13 @@ At runtime (`src/config.ts`), configuration values resolve in this order:
     "lockProvider": false
   },
   "models": {
-    "default": "gemini-3.8-flash",
+    "default": "gemini-4-hydrogen",
     "lockModel": false,
     "allowCustomModelInput": true,
     "allowed": {
-      "google": ["gemini-3.8-flash", "gemini-4-argon"],
-      "anthropic": ["claude-sonnet-5-5", "claude-haiku-5-5"],
-      "openai": ["gpt-6.1-sol", "gpt-5.6-sol"]
+      "google": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"],
+      "anthropic": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5"],
+      "openai": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
     }
   },
   "schedule": {
@@ -166,23 +166,23 @@ At runtime (`src/config.ts`), configuration values resolve in this order:
 Supported endpoints (`PROVIDER_ENDPOINTS` in `src/config.ts`):
 
 - **Anthropic (Claude)**: `https://api.anthropic.com` (default model `claude-sonnet-5-5`)
-- **Google (Gemini)**: `https://generativelanguage.googleapis.com` (default model `gemini-3.8-flash`)
-- **OpenAI (GPT)**: `https://api.openai.com` (default model `gpt-6.1-sol`)
+- **Google (Gemini)**: `https://generativelanguage.googleapis.com` (default model `gemini-4-hydrogen`)
+- **OpenAI (GPT)**: `https://api.openai.com` (default model `gpt-6.2-sol`)
 
 ### 3. Model Settings (`models`)
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `default` | `string` | `"gemini-3.8-flash"` | Default model identifier used by the agent loop. |
+| `default` | `string` | `"gemini-4-hydrogen"` | Default model identifier used by the agent loop. |
 | `lockModel` | `boolean` | `false` | When `true`, locks the active model and disables model selection in the UI. |
 | `allowCustomModelInput` | `boolean` | `true` | When `false`, restricts users strictly to model choices enumerated in `allowed`. |
 | `allowed` | `object` | Curated provider lists | Maps each provider (`google`, `anthropic`, `openai`) to an array of allowable model ID strings. |
 
 Curated default model IDs in `src/config.ts` / [`config.json`](../config.json):
 
-- `anthropic`: `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-haiku-5-5`, `claude-fable-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5`
-- `google`: `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`
-- `openai`: `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.6`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.3-codex`, `o3`, `o4-mini`
+- `anthropic`: `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5`
+- `google`: `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`
+- `openai`: `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.6`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.3-codex`, `o3`, `o4-mini`
 
 ### 4. Schedule Settings (`schedule`)
 

@@ -2,14 +2,18 @@
  * AI Model Helpers for Creation Scripts
  *
  * Normalizes model names, handles Google Generative AI initialization,
- * and provides robust fallback between Gemini 4 (gemini-4-argon) and
- * Gemini 3.8 (gemini-3.8-flash).
+ * and provides robust fallback across the Gemini 4 lineup
+ * (gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gemini-4-argon).
  */
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 
 export const GEMINI_MODELS = {
-  FLASH: 'gemini-3.8-flash',
-  PRO: 'gemini-4-argon',
+  HYDROGEN: 'gemini-4-hydrogen',
+  NEON: 'gemini-4-neon',
+  CARBON: 'gemini-4-carbon',
+  ARGON: 'gemini-4-argon',
+  FLASH: 'gemini-4-hydrogen',
+  PRO: 'gemini-4-carbon',
 };
 
 /**
@@ -21,11 +25,20 @@ export function resolveGeminiModelId(raw) {
   }
   const clean = raw.trim().toLowerCase();
 
-  if (['gemini-4', 'gemini-4-pro', 'gemini-4-argon', 'pro', '4'].includes(clean)) {
-    return GEMINI_MODELS.PRO;
+  if (['gemini-4-carbon', 'carbon', 'gemini-4-pro', 'pro'].includes(clean)) {
+    return GEMINI_MODELS.CARBON;
   }
-  if (['gemini-3.8', 'gemini-3.8-flash', 'flash', '3.8', 'default'].includes(clean)) {
-    return GEMINI_MODELS.FLASH;
+  if (['gemini-4-neon', 'neon', 'gemini-4', '4'].includes(clean)) {
+    return GEMINI_MODELS.NEON;
+  }
+  if (['gemini-4-hydrogen', 'hydrogen', 'flash', 'default'].includes(clean)) {
+    return GEMINI_MODELS.HYDROGEN;
+  }
+  if (['gemini-4-argon', 'argon'].includes(clean)) {
+    return GEMINI_MODELS.ARGON;
+  }
+  if (['gemini-3.8', 'gemini-3.8-flash', '3.8'].includes(clean)) {
+    return 'gemini-3.8-flash';
   }
   if (['gemini-3.7', 'gemini-3.7-flash', '3.7'].includes(clean)) {
     return 'gemini-3.7-flash';
