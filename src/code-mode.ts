@@ -18,6 +18,7 @@ import { emitAgentLog } from './logger';
 import { recordToolMutationFromCall } from './events/mutation-guard';
 import { withKeyLock } from './storage/mutex';
 import { getCurrentRunId, setCurrentRunId } from './action-history';
+import { invokeChromeApi } from './chrome-bridge';
 import type { ToolRegistry } from './tools/define';
 import type { AuditToolCall } from './audit';
 
@@ -356,6 +357,118 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
       runId: session.runId,
       channel: 'error',
       title: `[code_mode] Tool failed: ${resolvedName} (${errMsg})`,
+      durationMs,
+    });
+
+    return { ok: false, error: errMsg };
+  }
+}
+
+export async function handleCodeModeChromeCall(msg: any): Promise<{
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+}> {
+  const session = activeSessions.get(msg?.execId);
+  if (!session || session.nonce !== msg?.nonce) {
+    return { ok: false, error: 'Unauthorized or expired code_mode session' };
+  }
+
+  if (session.signal?.aborted) {
+    return { ok: false, error: 'code_mode execution aborted' };
+  }
+
+  if (session.toolCallsCount >= session.maxToolCalls) {
+    return {
+      ok: false,
+      error: `code_mode: tool call limit (${session.maxToolCalls}) exceeded — batching stopped to prevent unbounded execution`,
+    };
+  }
+
+  const api = String(msg?.api ?? '').trim();
+  if (!api) {
+    return { ok: false, error: 'Missing Chrome API path' };
+  }
+
+  const args = Array.isArray(msg?.args)
+    ? msg.args
+    : msg?.args !== undefined
+      ? [msg.args]
+      : [];
+
+  session.toolCallsCount++;
+  const callStarted = Date.now();
+
+  recordToolMutationFromCall('chrome_call', { api, args });
+
+  void emitAgentLog(
+    {
+      runId: session.runId,
+      channel: 'tool-call',
+      title: `[code_mode] Calling chrome.${api} (#${session.toolCallsCount})`,
+      data: { api, args },
+    },
+    `[code_mode] chrome.${api}...`,
+  );
+
+  try {
+    const res = await invokeChromeApi(api, args, { runId: session.runId });
+    const durationMs = Date.now() - callStarted;
+
+    if (res.ok) {
+      recordToolMutationFromCall('chrome_call', { api, args }, res.result);
+
+      void emitAgentLog(
+        {
+          runId: session.runId,
+          channel: 'tool-result',
+          title: `[code_mode] Completed chrome.${api} (${durationMs}ms)`,
+          data: res.result,
+          durationMs,
+        },
+        `[code_mode] Finished chrome.${api}`,
+      );
+
+      if (session.recordToolCall) {
+        session.recordToolCall({
+          at: callStarted,
+          name: `code_mode:chrome.${api}`,
+          args,
+          durationMs,
+          result: res.result,
+        });
+      }
+
+      return { ok: true, result: res.result };
+    }
+
+    const errMsg = res.error || `Chrome API call failed: ${api}`;
+    void emitAgentLog({
+      runId: session.runId,
+      channel: 'error',
+      title: `[code_mode] chrome.${api} failed (${errMsg})`,
+      durationMs,
+    });
+
+    if (session.recordToolCall) {
+      session.recordToolCall({
+        at: callStarted,
+        name: `code_mode:chrome.${api}`,
+        args,
+        durationMs,
+        result: { ok: false, error: errMsg },
+      });
+    }
+
+    return { ok: false, error: errMsg };
+  } catch (err: any) {
+    const durationMs = Date.now() - callStarted;
+    const errMsg = err instanceof Error ? err.message : String(err);
+
+    void emitAgentLog({
+      runId: session.runId,
+      channel: 'error',
+      title: `[code_mode] chrome.${api} failed (${errMsg})`,
       durationMs,
     });
 
@@ -828,6 +941,12 @@ export async function buildRuntimeCodeModePrompt(availableTools: ToolRegistry): 
       'await tools.history_search({ query?: string, maxResults?: number }) → searches browsing history',
     idle_query:
       'await tools.idle_query({ thresholdSeconds?: number }) → returns { state: "active"|"idle"|"locked" }',
+    chrome_discover:
+      'await tools.chrome_discover({ namespace?: string, includeUngranted?: boolean }) → lists granted Chrome MV3 API namespaces, methods, and permission status (also available as `await chromeDiscover(...)`)',
+    chrome_call:
+      'await tools.chrome_call({ api: string, args?: unknown[] }) → invokes any granted Chrome MV3 API safely through the policy-enforced bridge',
+    permission_request:
+      'await tools.permission_request({ permissions: string[], origins?: string[], reason: string }) → displays a one-click Grant & Retry banner in Popup/Side Panel for missing optional permissions',
   };
 
   const toolLines: string[] = [];
@@ -889,6 +1008,13 @@ Instead, **generate and execute an async JavaScript routine dynamically at runti
    - Single-primitive shorthand is normalized automatically (e.g. \`tools.tab_read(tab.id)\` and \`tools.storage_get("key")\`).
    - Both \`.id\` and \`.tabId\` are populated on tab and group objects.
 6. **Reusable Routines**: You can optionally pass \`saveAs: "routine_name"\` to save your generated script in storage so future runs can execute it with zero code generation via \`scriptName: "routine_name"\`. You may also pass \`onEvents?: string[]\` (e.g. \`["tabs.onUpdated"]\`) when saving deterministic event-handling rules so they run automatically on matching Chrome events with zero LLM tokens (receiving \`input.event\` and returning \`{ handled: true }\` when handled or \`{ handled: false }\` to defer to the LLM).
+7. **Direct Chrome MV3 API Proxy (\`chrome.*\` inside \`code_mode\`)**: You can call any granted Chrome Extension MV3 API directly using natural \`await chrome.<namespace>.<method>(...)\` syntax inside \`code_mode\` — routed through the extension's permission-gated, policy-enforced bridge (reserved internal storage keys and unsafe URLs are automatically protected). Examples:
+   - \`await chrome.action.setBadgeText({ text: "5" })\`
+   - \`await chrome.declarativeNetRequest.updateDynamicRules({ addRules: [...], removeRuleIds: [...] })\`
+   - \`await chrome.storage.sync.get(["theme"])\`
+   - \`await chrome.scripting.insertCSS({ target: { tabId }, css: "body { ... }" })\`
+   - \`await chrome.system.cpu.getInfo()\`
+   - Call \`chrome_discover\` (or \`await chromeDiscover()\` inside \`code_mode\`) to inspect all granted Chrome APIs and available runtime methods.
 
 ### Currently Granted Runtime Tools inside \`code_mode\`:
 ${toolLines.join('\n')}${savedScriptsSection}

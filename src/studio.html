@@ -2,817 +2,1449 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:;"
-    />
-    <title>Prompt in a Box — Extension Studio</title>
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com;" />
+    <title>Prompt in a Box Studio</title>
     <link rel="stylesheet" href="ui-renderer.css" />
     <style>
       :root {
         color-scheme: light dark;
-      }
-      * { box-sizing: border-box; }
-      body {
-        font-family: var(--pib-font);
-        margin: 0;
-        padding: 0;
-        background: var(--color-bg-base);
-        color: var(--color-text-primary);
-        height: 100vh;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+        --studio-bg: #f8fafc;
+        --studio-surface: #ffffff;
+        --studio-surface-2: #f1f5f9;
+        --studio-surface-hover: #f8fafc;
+        --studio-border: rgba(15, 23, 42, 0.09);
+        --studio-border-strong: rgba(15, 23, 42, 0.16);
+        --studio-text: #0f172a;
+        --studio-text-secondary: #475569;
+        --studio-text-muted: #64748b;
+        --studio-accent: #2563eb;
+        --studio-accent-hover: #1d4ed8;
+        --studio-accent-tint: rgba(37, 99, 235, 0.08);
+        --studio-accent-ring: rgba(37, 99, 235, 0.22);
+        --studio-dot: rgba(15, 23, 42, 0.11);
+        --studio-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+        --studio-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+        --studio-shadow-popup: 0 22px 50px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
+        --studio-chrome-bg: #eef2f6;
+        --studio-chrome-tab: #ffffff;
+        --studio-chrome-url: #f8fafc;
+        --studio-glass: rgba(255, 255, 255, 0.88);
       }
 
-      /* ─── Top Studio Bar ────────────────────────────────────────────── */
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --studio-bg: #0b0d12;
+          --studio-surface: #12151e;
+          --studio-surface-2: #191d29;
+          --studio-surface-hover: #1f2433;
+          --studio-border: rgba(255, 255, 255, 0.08);
+          --studio-border-strong: rgba(255, 255, 255, 0.15);
+          --studio-text: #f1f5f9;
+          --studio-text-secondary: #94a3b8;
+          --studio-text-muted: #64748b;
+          --studio-accent: #6366f1;
+          --studio-accent-hover: #4f46e5;
+          --studio-accent-tint: rgba(99, 102, 241, 0.14);
+          --studio-accent-ring: rgba(99, 102, 241, 0.3);
+          --studio-dot: rgba(255, 255, 255, 0.09);
+          --studio-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+          --studio-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+          --studio-shadow-popup: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.07);
+          --studio-chrome-bg: #171b26;
+          --studio-chrome-tab: #1f2433;
+          --studio-chrome-url: #12151e;
+          --studio-glass: rgba(18, 21, 30, 0.86);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100vh;
+        width: 100vw;
+        overflow: hidden;
+        font-family: var(--pib-font);
+        background: var(--studio-bg);
+        color: var(--studio-text);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* ─── Top Header (48px) ──────────────────────────────────────── */
       .studio-header {
+        height: 48px;
+        flex-shrink: 0;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        gap: 12px;
+        padding: 0 14px;
+        background: var(--studio-surface);
+        border-bottom: 1px solid var(--studio-border);
+        z-index: 30;
+      }
+
+      .header-left {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        padding: 10px 18px;
-        background: var(--color-card-base);
-        border-bottom: 1px solid var(--color-border);
-        gap: 12px;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
         flex-shrink: 0;
       }
-      .brand-group {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .brand-group img {
-        width: 26px;
-        height: 26px;
+
+      .brand-mark img {
+        width: 22px;
+        height: 22px;
         border-radius: 6px;
+        display: block;
       }
-      .brand-title {
-        font-size: 15px;
+
+      .brand-name {
+        font-size: 13px;
         font-weight: 700;
-        letter-spacing: -0.01em;
-        margin: 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
+        letter-spacing: -0.02em;
+        color: var(--studio-text);
+        white-space: nowrap;
       }
-      .badge-tag {
+
+      .header-slash {
+        color: var(--studio-border-strong);
+        font-size: 15px;
+        font-weight: 300;
+        user-select: none;
+      }
+
+      .project-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        max-width: 290px;
+      }
+
+      .project-select {
+        appearance: none;
+        -webkit-appearance: none;
+        height: 30px;
+        max-width: 210px;
+        padding: 0 24px 0 9px;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--studio-text);
+        background-color: var(--studio-surface-2);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 7px center;
+        border: 1px solid var(--studio-border);
+        border-radius: 7px;
+        cursor: pointer;
+        text-overflow: ellipsis;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+
+      .project-select:hover {
+        border-color: var(--studio-border-strong);
+      }
+
+      .version-pill {
+        font-family: var(--pib-font-mono);
         font-size: 10.5px;
         font-weight: 600;
-        font-family: var(--pib-font-mono);
-        padding: 1px 6px;
-        border-radius: 4px;
-        background: var(--color-card-muted);
-        color: var(--color-text-muted);
-        border: 1px solid var(--color-border);
+        color: var(--studio-text-muted);
+        background: var(--studio-surface-2);
+        border: 1px solid var(--studio-border);
+        border-radius: 999px;
+        padding: 2px 7px;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
-      .project-bar {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .project-select {
-        min-width: 210px;
-        max-width: 320px;
-        padding: 5px 10px;
-        font-size: 12px;
+
+      .saved-dot {
+        font-size: 11px;
         font-weight: 600;
-        border-radius: 6px;
-        border: 1px solid var(--color-border-strong);
-        background: var(--color-bg-base);
-        color: var(--color-text-primary);
-        cursor: pointer;
+        color: var(--color-success);
+        white-space: nowrap;
+        flex-shrink: 0;
       }
-      .header-actions {
+
+      /* Center file tabs */
+      .header-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        background: var(--studio-surface-2);
+        border: 1px solid var(--studio-border);
+        border-radius: 9px;
+      }
+
+      .editor-tab {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--studio-text-secondary);
+        font-family: var(--pib-font-mono);
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 5px 11px;
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+      }
+
+      .editor-tab:hover {
+        color: var(--studio-text);
+      }
+
+      .editor-tab.active {
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        font-weight: 600;
+        box-shadow: var(--studio-shadow-sm);
+      }
+
+      /* Right header actions */
+      .header-right {
         display: flex;
         align-items: center;
-        gap: 8px;
+        justify-content: flex-end;
+        gap: 7px;
       }
+
+      /* ─── Buttons & Controls ─────────────────────────────────────── */
       .btn {
-        padding: 6px 12px;
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 10px;
         font-family: inherit;
         font-size: 12px;
         font-weight: 600;
-        border-radius: 6px;
-        border: 1px solid var(--color-border-strong);
-        background: var(--color-card-base);
-        color: var(--color-text-primary);
-        cursor: pointer;
-        transition: all 0.15s ease;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
+        line-height: 1;
         white-space: nowrap;
+        color: var(--studio-text);
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 7px;
+        cursor: pointer;
         text-decoration: none;
+        transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
       }
+
       .btn:hover:not(:disabled) {
-        background: var(--color-card-muted);
-        border-color: var(--color-border-hover);
+        background: var(--studio-surface-2);
       }
+
+      .btn:active:not(:disabled) {
+        transform: translateY(0.5px);
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .btn-ghost {
+        border-color: transparent;
+        background: transparent;
+        color: var(--studio-text-secondary);
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--studio-surface-2);
+        color: var(--studio-text);
+      }
+
+      .btn-icon {
+        width: 30px;
+        padding: 0;
+      }
+
       .btn-primary {
-        background: var(--color-accent);
+        background: var(--studio-accent);
+        border-color: var(--studio-accent);
         color: #ffffff;
-        border-color: var(--color-accent);
       }
+
       .btn-primary:hover:not(:disabled) {
-        background: var(--color-accent-hover);
-        border-color: var(--color-accent-hover);
+        background: var(--studio-accent-hover);
+        border-color: var(--studio-accent-hover);
       }
+
       .btn-secondary {
-        background: var(--color-card-muted);
-        color: var(--color-text-primary);
-        border-color: var(--color-border-strong);
+        background: var(--studio-surface-2);
+        border-color: var(--studio-border);
+        color: var(--studio-text-secondary);
       }
+
       .btn-secondary:hover:not(:disabled) {
-        background: var(--color-bg-base);
-        border-color: var(--color-accent);
-        color: var(--color-accent);
+        color: var(--studio-text);
+        border-color: var(--studio-border-strong);
       }
-      .btn:focus-visible,
-      .chip-btn:focus-visible,
-      .editor-tab:focus-visible,
-      .subview-tab:focus-visible,
-      .dropzone:focus-visible,
-      .log-btn:focus-visible,
-      #permSyncStatus:focus-visible {
-        outline: 2px solid var(--color-accent);
-        outline-offset: 2px;
-        box-shadow: var(--pib-focus-ring);
-      }
-      .btn-active-override {
-        background: var(--color-success-bg);
-        color: var(--color-success);
-        border-color: var(--color-success-border);
-      }
-      .btn-active-override.active {
-        background: var(--color-success);
-        color: #ffffff;
-        border-color: var(--color-success);
-        box-shadow: 0 0 10px rgba(16, 185, 129, 0.4);
-      }
+
       .btn-danger {
         color: var(--color-danger);
-        border-color: var(--color-danger-border);
+        border-color: transparent;
+        background: transparent;
       }
+
       .btn-danger:hover:not(:disabled) {
         background: var(--color-danger-bg);
       }
 
-      /* ─── 3-Column Studio Workspace ──────────────────────────────────── */
-      .studio-main {
-        display: grid;
-        grid-template-columns: 340px 1fr 380px;
-        flex: 1;
-        overflow: hidden;
-        background: var(--color-bg-base);
+      .btn-active-override {
+        background: var(--studio-surface);
+        border-color: var(--studio-border-strong);
+        color: var(--studio-text);
       }
-      @media (max-width: 1200px) {
-        .studio-main {
-          grid-template-columns: 300px 1fr 340px;
+
+      .btn-active-override .live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #10b981;
+        flex-shrink: 0;
+      }
+
+      .btn-active-override.is-active {
+        background: rgba(16, 185, 129, 0.12);
+        border-color: rgba(16, 185, 129, 0.4);
+        color: #059669;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .btn-active-override.is-active {
+          color: #34d399;
         }
       }
 
-      /* Pane Base Styles */
-      .studio-pane {
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        border-right: 1px solid var(--color-border);
-        background: var(--color-card-base);
-      }
-      .studio-pane:last-child {
-        border-right: none;
-      }
-      .pane-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 9px 14px;
-        background: var(--color-card-muted);
-        border-bottom: 1px solid var(--color-border);
-        font-size: 11px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--color-text-muted);
-        flex-shrink: 0;
-      }
-      .pane-scrollable {
-        padding: 14px;
-        overflow-y: auto;
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
+      .btn-active-override.is-active .live-dot {
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
       }
 
-      /* Cards & Fieldsets */
-      .card {
-        background: var(--color-card-base);
-        border: 1px solid var(--color-border);
-        border-radius: var(--pib-radius-sm);
-        padding: 12px 14px;
-        box-shadow: var(--pib-shadow-sm);
+      /* Split export button */
+      .split-btn {
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .split-btn > .btn:first-child {
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        padding-right: 9px;
+      }
+
+      .split-btn > .btn:last-child {
+        border-top-left-radius: 0;
+        border-bottom-left-radius: 0;
+        border-left: 1px solid rgba(255, 255, 255, 0.24);
+        width: 26px;
+        padding: 0;
+      }
+
+      .chip-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 24px;
+        padding: 0 8px;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 550;
+        color: var(--studio-text-secondary);
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border);
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.13s ease;
+      }
+
+      .chip-btn:hover:not(:disabled) {
+        color: var(--studio-text);
+        border-color: var(--studio-border-strong);
+        background: var(--studio-surface-2);
+      }
+
+      .chip-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      /* Focus rings */
+      button:focus-visible,
+      a:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--studio-accent);
+        outline-offset: 1px;
+      }
+
+      /* ─── Popover Menus (Native Popover API) ─────────────────────── */
+      [popover].studio-popover {
+        margin: 0;
+        padding: 6px;
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 10px;
+        box-shadow: var(--studio-shadow-md);
+        min-width: 196px;
+        inset: auto;
+        position: fixed;
+      }
+
+      .popover-menu-list {
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 2px;
       }
-      .card-title {
+
+      .popover-item {
+        appearance: none;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 9px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--studio-text);
+        font-family: inherit;
         font-size: 12px;
+        font-weight: 500;
+        text-align: left;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .popover-item:hover {
+        background: var(--studio-surface-2);
+      }
+
+      .popover-item.danger {
+        color: var(--color-danger);
+      }
+
+      .popover-item.danger:hover {
+        background: var(--color-danger-bg);
+      }
+
+      .popover-sep {
+        height: 1px;
+        background: var(--studio-border);
+        margin: 4px 2px;
+      }
+
+      .popover-section-label {
+        font-size: 10px;
         font-weight: 700;
-        color: var(--color-text-primary);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--studio-text-muted);
+        padding: 6px 8px 3px;
+      }
+
+      .popover-panel {
+        width: 310px;
+        padding: 12px;
+      }
+
+      .popover-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 4px 2px 8px;
+      }
+
+      /* ─── Workspace Shell (Rail + Optional Drawer + 2-Pane Canvas) ─ */
+      .studio-shell {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        overflow: hidden;
+      }
+
+      /* Slim 48px Left Icon Rail */
+      .studio-rail {
+        width: 48px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 0;
+        background: var(--studio-surface);
+        border-right: 1px solid var(--studio-border);
+        z-index: 20;
+      }
+
+      .rail-group {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rail-btn {
+        position: relative;
+        appearance: none;
+        width: 34px;
+        height: 34px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--studio-text-secondary);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      }
+
+      .rail-btn:hover {
+        background: var(--studio-surface-2);
+        color: var(--studio-text);
+      }
+
+      .rail-btn.active {
+        background: var(--studio-accent-tint);
+        color: var(--studio-accent);
+        border-color: var(--studio-accent-ring);
+      }
+
+      .rail-badge-dot {
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #f59e0b;
+        border: 1.5px solid var(--studio-surface);
+        display: none;
+      }
+
+      .rail-badge-dot.visible {
+        display: block;
+      }
+
+      /* Collapsible Inspector Drawer */
+      .studio-drawer {
+        width: 320px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--studio-surface);
+        border-right: 1px solid var(--studio-border);
+        overflow: hidden;
+        transition: width 0.18s ease, opacity 0.15s ease;
+      }
+
+      .studio-drawer.collapsed {
+        width: 0;
+        border-right-width: 0;
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .drawer-header {
+        height: 40px;
+        flex-shrink: 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin: 0;
+        padding: 0 12px 0 14px;
+        border-bottom: 1px solid var(--studio-border);
       }
+
+      .drawer-title {
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--studio-text-secondary);
+      }
+
+      .drawer-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 12px 14px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .drawer-panel {
+        display: none;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .drawer-panel.active {
+        display: flex;
+      }
+
+      /* Form Cards inside Drawer */
+      .card {
+        background: var(--studio-bg);
+        border: 1px solid var(--studio-border);
+        border-radius: 10px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+
+      .card-title {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--studio-text);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .badge-tag {
+        font-family: var(--pib-font-mono);
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: var(--studio-surface-2);
+        color: var(--studio-text-muted);
+        border: 1px solid var(--studio-border);
+      }
+
+      .tier-pill {
+        display: inline-flex;
+        align-items: center;
+        font-family: var(--pib-font-mono);
+        font-size: 9px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        padding: 1px 5px;
+        border-radius: 999px;
+        margin-left: 5px;
+        vertical-align: middle;
+        white-space: nowrap;
+        border: 1px solid transparent;
+      }
+
+      .tier-pill-elevated {
+        background: rgba(245, 158, 11, 0.14);
+        color: #b45309;
+        border-color: rgba(245, 158, 11, 0.35);
+      }
+
+      .tier-pill-privileged {
+        background: rgba(239, 68, 68, 0.13);
+        color: #b91c1c;
+        border-color: rgba(239, 68, 68, 0.34);
+      }
+
+      .dry-run-badge {
+        display: inline-flex;
+        align-items: center;
+        font-family: var(--pib-font-mono);
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: rgba(245, 158, 11, 0.16);
+        color: #b45309;
+        border: 1px solid rgba(245, 158, 11, 0.4);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .tier-pill-elevated,
+        .dry-run-badge {
+          background: rgba(245, 158, 11, 0.18);
+          color: #fbbf24;
+          border-color: rgba(245, 158, 11, 0.38);
+        }
+
+        .tier-pill-privileged {
+          background: rgba(239, 68, 68, 0.18);
+          color: #f87171;
+          border-color: rgba(239, 68, 68, 0.4);
+        }
+      }
+
       label {
         display: block;
         font-size: 11px;
         font-weight: 600;
-        color: var(--color-text-secondary);
+        color: var(--studio-text-secondary);
         margin-bottom: 4px;
       }
-      input[type="text"], input[type="number"], select, textarea {
+
+      input[type="text"],
+      input[type="number"],
+      select,
+      textarea {
         width: 100%;
-        padding: 7px 10px;
         font-family: inherit;
         font-size: 12px;
-        border: 1px solid var(--color-border-strong);
-        border-radius: 5px;
-        background: var(--color-bg-base);
-        color: var(--color-text-primary);
-        transition: border-color 0.15s ease;
+        padding: 6px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--studio-border-strong);
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        transition: border-color 0.14s ease, box-shadow 0.14s ease;
       }
-      input:focus, select:focus, textarea:focus {
+
+      input[type="text"]:focus,
+      input[type="number"]:focus,
+      select:focus,
+      textarea:focus {
         outline: none;
-        border-color: var(--color-accent);
-        box-shadow: 0 0 0 2px var(--pib-focus-ring);
+        border-color: var(--studio-accent);
+        box-shadow: 0 0 0 3px var(--studio-accent-ring);
       }
+
       textarea {
         resize: vertical;
-        min-height: 55px;
+        min-height: 62px;
+        line-height: 1.45;
       }
+
       .field-row {
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 8px;
       }
 
-      /* Multimodal Inspiration Dropzone */
-      .dropzone {
-        border: 2px dashed var(--color-border-strong);
-        border-radius: 8px;
-        padding: 14px 10px;
-        text-align: center;
-        background: var(--color-card-muted);
-        cursor: pointer;
-        transition: all 0.15s ease;
-        position: relative;
-      }
-      .dropzone:hover, .dropzone.dragover {
-        border-color: var(--color-accent);
-        background: var(--color-accent-tint);
-      }
-      .dropzone-label {
-        font-size: 11.5px;
-        font-weight: 550;
-        color: var(--color-text-secondary);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 4px;
-      }
-      .attachment-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 8px;
-      }
-      .attachment-chip {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        background: var(--color-bg-base);
-        border: 1px solid var(--color-border);
-        border-radius: 5px;
-        padding: 3px 7px;
+      .hint {
         font-size: 11px;
-        color: var(--color-text-primary);
-      }
-      .attachment-chip img {
-        width: 14px;
-        height: 14px;
-        border-radius: 3px;
-        object-fit: cover;
-      }
-      .attachment-chip button {
-        background: none;
-        border: none;
-        color: var(--color-text-muted);
-        cursor: pointer;
-        padding: 0 2px;
-        font-size: 13px;
-        line-height: 1;
-      }
-      .attachment-chip button:hover {
-        color: var(--color-danger);
+        color: var(--studio-text-muted);
+        line-height: 1.4;
       }
 
-      /* Icon Canvas Preview */
       .icon-preview-grid {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 8px;
-        background: var(--color-card-muted);
-        border-radius: 6px;
-        border: 1px solid var(--color-border);
-        justify-content: center;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 6px;
       }
+
       .icon-preview-box {
         display: flex;
         flex-direction: column;
         align-items: center;
+        justify-content: center;
         gap: 4px;
-      }
-      .icon-preview-box span {
-        font-size: 10px;
-        font-family: var(--pib-font-mono);
-        color: var(--color-text-muted);
+        padding: 8px 4px;
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border);
+        border-radius: 8px;
       }
 
-      /* Center Pane Editor */
-      .tab-bar {
-        display: flex;
-        align-items: center;
-        background: var(--color-card-muted);
-        border-bottom: 1px solid var(--color-border);
-        padding: 0 10px;
-        gap: 4px;
-        flex-shrink: 0;
-      }
-      .editor-tab {
-        padding: 8px 14px;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--color-text-muted);
-        cursor: pointer;
-        border-bottom: 2px solid transparent;
-        transition: all 0.15s ease;
-        user-select: none;
-      }
-      .editor-tab:hover {
-        color: var(--color-text-primary);
-      }
-      .editor-tab.active {
-        color: var(--color-accent);
-        border-bottom-color: var(--color-accent);
-        background: var(--color-card-base);
-      }
-      .snippet-bar {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 12px;
-        background: var(--color-card-base);
-        border-bottom: 1px solid var(--color-border);
-        overflow-x: auto;
-        flex-shrink: 0;
-      }
-      .chip-btn {
-        padding: 3px 8px;
-        font-size: 11px;
-        font-weight: 600;
+      .icon-preview-box span {
+        font-size: 9.5px;
         font-family: var(--pib-font-mono);
-        border-radius: 4px;
-        background: var(--color-card-muted);
-        border: 1px solid var(--color-border);
-        color: var(--color-text-secondary);
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all 0.15s ease;
+        color: var(--studio-text-muted);
       }
-      .chip-btn:hover {
-        background: var(--color-accent-tint);
-        color: var(--color-accent);
-        border-color: var(--color-accent);
-      }
-      .editor-container {
-        flex: 1;
-        position: relative;
+
+      .attachment-chips {
         display: flex;
-        flex-direction: column;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+
+      .att-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        background: var(--studio-surface-2);
+        border: 1px solid var(--studio-border);
+        border-radius: 999px;
+        font-size: 11px;
+        color: var(--studio-text-secondary);
+      }
+
+      .att-chip button {
+        border: none;
+        background: transparent;
+        color: var(--studio-text-muted);
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+        padding: 0 2px;
+      }
+
+      /* ─── 2-Pane Split Canvas ────────────────────────────────────── */
+      .studio-split {
+        flex: 1;
+        min-width: 0;
+        display: grid;
+        grid-template-columns: minmax(420px, 1.08fr) minmax(380px, 0.92fr);
         overflow: hidden;
       }
-      .code-textarea {
-        flex: 1;
-        width: 100%;
-        border: none;
-        border-radius: 0;
-        padding: 14px 16px;
-        font-family: var(--pib-font-mono);
-        font-size: 12.5px;
-        line-height: 1.55;
-        background: var(--color-bg-base);
-        color: var(--color-text-primary);
-        resize: none;
-        white-space: pre-wrap;
+
+      @media (max-width: 980px) {
+        .studio-split {
+          grid-template-columns: 1fr;
+          grid-template-rows: 1fr 1fr;
+        }
       }
-      .editor-statusbar {
+
+      /* ─── Left Pane: Editor + Unified AI Composer ────────────────── */
+      .editor-pane {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: var(--studio-surface);
+        border-right: 1px solid var(--studio-border);
+      }
+
+      .editor-toolbar {
+        height: 40px;
+        flex-shrink: 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 6px 14px;
-        background: var(--color-card-muted);
-        border-top: 1px solid var(--color-border);
-        font-size: 11px;
+        gap: 8px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--studio-border);
+        background: var(--studio-surface);
+      }
+
+      .editor-toolbar-group {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .editor-container {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .code-textarea {
+        flex: 1;
+        width: 100%;
+        height: 100%;
+        border: none;
+        border-radius: 0;
+        padding: 16px 20px;
         font-family: var(--pib-font-mono);
-        color: var(--color-text-muted);
+        font-size: 12.5px;
+        line-height: 1.65;
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        resize: none;
+        tab-size: 2;
+      }
+
+      .code-textarea:focus {
+        outline: none;
+        box-shadow: none;
+      }
+
+      .editor-statusbar {
+        height: 30px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 16px;
+        background: var(--studio-bg);
+        border-top: 1px solid var(--studio-border);
+        font-family: var(--pib-font-mono);
+        font-size: 11px;
+        color: var(--studio-text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+
+      .statusbar-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        overflow: hidden;
+      }
+
+      .statusbar-sep {
+        opacity: 0.4;
+      }
+
+      .statusbar-action {
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        transition: opacity 0.14s ease;
+      }
+
+      .statusbar-action:hover {
+        opacity: 0.8;
+        text-decoration: underline;
+      }
+
+      /* Docked Unified AI Composer */
+      .ai-composer-wrap {
+        flex-shrink: 0;
+        padding: 10px 14px 12px;
+        background: var(--studio-bg);
+        border-top: 1px solid var(--studio-border);
+      }
+
+      .ai-composer {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px 8px;
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 12px;
+        box-shadow: var(--studio-shadow-sm);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .ai-composer:focus-within {
+        border-color: var(--studio-accent);
+        box-shadow: 0 0 0 3px var(--studio-accent-ring);
+      }
+
+      .ai-composer.dragover {
+        border-color: var(--studio-accent);
+        background: var(--studio-accent-tint);
+      }
+
+      .ai-composer textarea {
+        border: none;
+        padding: 0;
+        min-height: 40px;
+        max-height: 110px;
+        font-size: 12.5px;
+        line-height: 1.45;
+        background: transparent;
+        resize: none;
+      }
+
+      .ai-composer textarea:focus {
+        box-shadow: none;
+        outline: none;
+      }
+
+      .ai-composer-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 4px;
+        border-top: 1px solid var(--studio-border);
+      }
+
+      .ai-composer-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .ai-composer-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
         flex-shrink: 0;
       }
 
-      /* Right Pane Preview / Runner */
-      .right-view-switcher {
-        display: flex;
-        padding: 4px;
-        background: var(--color-card-muted);
-        border-bottom: 1px solid var(--color-border);
-        gap: 4px;
-      }
-      .subview-tab {
-        flex: 1;
-        text-align: center;
-        padding: 5px 8px;
-        font-size: 11.5px;
-        font-weight: 600;
-        border-radius: 5px;
+      .model-pill-select {
+        width: auto;
+        max-width: 170px;
+        height: 28px;
+        padding: 0 22px 0 8px;
+        font-family: var(--pib-font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        border-radius: 7px;
+        background-color: var(--studio-surface-2);
+        border: 1px solid var(--studio-border);
+        color: var(--studio-text-secondary);
+        appearance: none;
+        -webkit-appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 6px center;
         cursor: pointer;
-        color: var(--color-text-muted);
-        transition: all 0.15s ease;
+      }
+
+      .composer-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--studio-text-muted);
+        margin: 0;
+        cursor: pointer;
         white-space: nowrap;
       }
-      .subview-tab.active {
-        background: var(--color-card-base);
-        color: var(--color-text-primary);
-        box-shadow: var(--pib-shadow-sm);
+
+      .composer-check input {
+        width: auto;
+        margin: 0;
       }
-      .ui-drawer {
-        background: var(--color-bg-base);
-        border: 1px solid var(--color-border);
-        border-radius: 6px;
+
+      .composer-progress {
+        font-size: 11px;
+        color: var(--studio-accent);
+        font-family: var(--pib-font-mono);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* ─── Right Pane: Dot-Grid Stage + Test Runner + Chat ────────── */
+      .stage-pane {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: var(--studio-bg);
+      }
+
+      .stage-header {
+        height: 40px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 14px;
+        background: var(--studio-surface);
+        border-bottom: 1px solid var(--studio-border);
+      }
+
+      .right-view-switcher {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        background: var(--studio-surface-2);
+        border: 1px solid var(--studio-border);
+        border-radius: 8px;
+      }
+
+      .subview-tab {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--studio-text-secondary);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 5px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.14s ease;
+      }
+
+      .subview-tab:hover {
+        color: var(--studio-text);
+      }
+
+      .subview-tab.active {
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        box-shadow: var(--studio-shadow-sm);
+      }
+
+      .stage-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      /* Dot-Grid Preview Stage */
+      .preview-stage {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 22px 18px 14px;
+        overflow-y: auto;
+        background-color: var(--studio-bg);
+        background-image: radial-gradient(var(--studio-dot) 1px, transparent 1px);
+        background-size: 18px 18px;
+        gap: 18px;
+      }
+
+      /* Realistic macOS Chrome Toolbar Mockup */
+      .chrome-stage-shell {
+        width: 100%;
+        max-width: 440px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+      }
+
+      .chrome-toolbar-mockup {
+        width: 100%;
+        background: var(--studio-chrome-bg);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 12px;
+        box-shadow: var(--studio-shadow-md);
         overflow: hidden;
       }
-      .ui-drawer-summary {
+
+      .chrome-tab-strip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 12px 0;
+      }
+
+      .chrome-dots {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .chrome-dots span {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+      }
+
+      .chrome-tab-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 12px;
+        background: var(--studio-chrome-tab);
+        border-radius: 8px 8px 0 0;
         font-size: 11px;
         font-weight: 600;
-        color: var(--color-text-secondary);
-        padding: 5px 8px;
-        cursor: pointer;
-        user-select: none;
-        background: var(--color-card-muted);
-      }
-      .ui-drawer-summary:hover {
-        color: var(--color-text-primary);
-      }
-      .ui-drawer-content {
-        padding: 8px;
-        border-top: 1px solid var(--color-border);
-        background: var(--color-card-base);
-      }
-      .preview-body {
-        flex: 1;
-        overflow-y: auto;
-        padding: 16px;
-        background: var(--color-bg-base);
-      }
-      .preview-popup-frame {
-        max-width: 380px;
-        margin: 0 auto;
-        background: var(--color-card-base);
-        border: 1px solid var(--color-border);
-        border-radius: 12px;
+        color: var(--studio-text);
+        max-width: 240px;
         overflow: hidden;
-        box-shadow: var(--pib-shadow-md);
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
+
+      .chrome-address-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        background: var(--studio-chrome-tab);
+        border-top: 1px solid var(--studio-border);
+      }
+
+      .chrome-url-pill {
+        flex: 1;
+        min-width: 0;
+        height: 24px;
+        padding: 0 10px;
+        border-radius: 999px;
+        background: var(--studio-chrome-url);
+        border: 1px solid var(--studio-border);
+        display: flex;
+        align-items: center;
+        font-family: var(--pib-font-mono);
+        font-size: 10.5px;
+        color: var(--studio-text-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .chrome-ext-btn {
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        background: var(--studio-accent-tint);
+        border: 1px solid var(--studio-accent-ring);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .preview-popup-frame {
+        width: 380px;
+        max-width: 100%;
+        margin-top: 8px;
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 12px;
+        box-shadow: var(--studio-shadow-popup);
+        overflow: hidden;
+      }
+
+      /* Floating Bottom Stage Pill */
+      .stage-floating-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 8px;
+        background: var(--studio-glass);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 999px;
+        box-shadow: var(--studio-shadow-md);
+        flex-shrink: 0;
+      }
+
+      .stage-floating-pill select {
+        width: auto;
+        height: 26px;
+        padding: 0 22px 0 9px;
+        font-size: 11px;
+        font-weight: 600;
+        border-radius: 999px;
+        border-color: var(--studio-border);
+        background-color: var(--studio-surface);
+        appearance: none;
+        -webkit-appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 7px center;
+        cursor: pointer;
+      }
+
+      .swatch-input {
+        width: 24px !important;
+        height: 24px !important;
+        padding: 1px !important;
+        border-radius: 999px !important;
+        cursor: pointer;
+        border: 1px solid var(--studio-border-strong) !important;
+        background: var(--studio-surface) !important;
+        overflow: hidden;
+      }
+
+      .pill-divider {
+        width: 1px;
+        height: 16px;
+        background: var(--studio-border-strong);
+      }
+
+      /* ─── Test Runner & Chat ─────────────────────────────────────── */
       .runner-console {
         flex: 1;
         overflow-y: auto;
         padding: 12px 14px;
-        background: #09090b;
-        color: #f4f4f5;
         font-family: var(--pib-font-mono);
         font-size: 11.5px;
         line-height: 1.5;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .console-log {
-        padding: 4px 8px;
-        border-radius: 4px;
-        background: rgba(255, 255, 255, 0.04);
-        border-left: 2px solid #52525b;
-      }
-      .console-log.step-start { border-left-color: #3b82f6; }
-      .console-log.tool-call { border-left-color: #f59e0b; color: #fbbf24; }
-      .console-log.tool-result { border-left-color: #10b981; color: #34d399; }
-      .console-log.error { border-left-color: #ef4444; color: #f87171; }
-      .console-log.run-complete { border-left-color: #8b5cf6; font-weight: 700; color: #c084fc; }
-
-      /* Structured Runner Logs */
-      .log-card {
-        background: #141417;
-        border: 1px solid #27272a;
-        border-radius: 6px;
-        padding: 8px 10px;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        transition: border-color 0.15s ease;
-      }
-      .log-card:hover {
-        border-color: #3f3f46;
-      }
-      .log-card.channel-error { border-left: 3px solid #ef4444; }
-      .log-card.channel-tool-call { border-left: 3px solid #f59e0b; }
-      .log-card.channel-tool-result { border-left: 3px solid #10b981; }
-      .log-card.channel-step-start { border-left: 3px solid #3b82f6; }
-      .log-card.channel-run-complete { border-left: 3px solid #8b5cf6; }
-      .log-card.channel-reasoning { border-left: 3px solid #a855f7; }
-
-      .log-card-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-size: 11px;
-      }
-      .log-meta {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-      .log-badge {
-        font-size: 9.5px;
-        font-weight: 700;
-        text-transform: uppercase;
-        padding: 1px 5px;
-        border-radius: 3px;
-        letter-spacing: 0.04em;
-        background: #27272a;
-        color: #e4e4e7;
-      }
-      .log-badge.badge-error { background: #7f1d1d; color: #fca5a5; }
-      .log-badge.badge-tool-call { background: #78350f; color: #fde68a; }
-      .log-badge.badge-tool-result { background: #064e3b; color: #6ee7b7; }
-      .log-badge.badge-step-start { background: #1e3a8a; color: #93c5fd; }
-      .log-badge.badge-run-complete { background: #4c1d95; color: #d8b4fe; }
-
-      .log-time {
-        color: #71717a;
-        font-family: var(--pib-font-mono);
-        font-size: 10px;
-      }
-      .log-title {
-        font-weight: 600;
-        color: #f4f4f5;
-        word-break: break-word;
-      }
-      .log-actions {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-      }
-      .log-btn {
-        background: #27272a;
-        border: 1px solid #3f3f46;
-        color: #d4d4d8;
-        border-radius: 4px;
-        padding: 2px 6px;
-        font-size: 10px;
-        font-family: inherit;
-        font-weight: 550;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-      }
-      .log-btn:hover {
-        background: #3f3f46;
-        color: #ffffff;
-      }
-      .log-btn.fix-chat {
-        background: #1e1b4b;
-        border-color: #4338ca;
-        color: #a5b4fc;
-      }
-      .log-btn.fix-chat:hover {
-        background: #312e81;
-        color: #ffffff;
+        background: #0d1017;
+        color: #e2e8f0;
       }
 
-      /* Collapsible JSON Tree Viewer */
-      .json-tree {
-        font-family: var(--pib-font-mono);
-        font-size: 11px;
-        line-height: 1.45;
-        background: #0d0d10;
-        border: 1px solid #27272a;
-        border-radius: 4px;
-        padding: 6px 8px;
-        overflow-x: auto;
-      }
-      details.json-node {
-        margin-left: 12px;
-      }
-      details.json-node:first-child {
-        margin-left: 0;
-      }
-      summary.json-summary {
-        cursor: pointer;
-        outline: none;
-        user-select: none;
-        color: #94a3b8;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-      }
-      summary.json-summary:hover {
-        color: #cbd5e1;
-      }
-      .json-leaf {
-        margin-left: 12px;
-        display: flex;
-        align-items: baseline;
-        gap: 4px;
-      }
-      .json-key { color: #93c5fd; font-weight: 500; }
-      .json-string { color: #86efac; word-break: break-all; }
-      .json-number { color: #fdba74; }
-      .json-boolean { color: #c084fc; font-weight: 600; }
-      .json-null { color: #71717a; font-style: italic; }
-
-      /* AI Refine Chat */
       .chat-container {
+        flex: 1;
+        min-height: 0;
         display: flex;
         flex-direction: column;
-        flex: 1;
-        height: 100%;
-        overflow: hidden;
-        background: var(--color-bg-base);
+        background: var(--studio-bg);
       }
+
       .chat-header-bar {
-        padding: 8px 12px;
-        background: var(--color-card-muted);
-        border-bottom: 1px solid var(--color-border);
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        padding: 8px 14px;
+        background: var(--studio-surface);
+        border-bottom: 1px solid var(--studio-border);
         font-size: 11.5px;
-        flex-shrink: 0;
       }
+
       .chat-messages {
         flex: 1;
         overflow-y: auto;
-        padding: 14px 12px;
+        padding: 14px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 10px;
       }
+
       .chat-bubble {
-        max-width: 90%;
-        padding: 9px 12px;
-        border-radius: 8px;
-        font-size: 12px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 12.5px;
         line-height: 1.5;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 4px;
+        max-width: 92%;
       }
-      .chat-bubble.user {
-        align-self: flex-end;
-        background: var(--color-accent);
-        color: #ffffff;
-        border-bottom-right-radius: 2px;
-      }
+
       .chat-bubble.assistant {
         align-self: flex-start;
-        background: var(--color-card-base);
-        border: 1px solid var(--color-border);
-        color: var(--color-text-primary);
-        border-bottom-left-radius: 2px;
+        background: var(--studio-surface);
+        border: 1px solid var(--studio-border);
       }
-      .chat-applied-badge {
-        font-size: 11px;
-        padding: 5px 8px;
-        background: var(--color-success-bg);
-        border: 1px solid var(--color-success-border);
-        color: var(--color-success);
-        border-radius: 5px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
+
+      .chat-bubble.user {
+        align-self: flex-end;
+        background: var(--studio-accent);
+        color: #ffffff;
       }
+
       .chat-input-bar {
-        padding: 10px 12px;
-        background: var(--color-card-base);
-        border-top: 1px solid var(--color-border);
+        padding: 10px 14px 12px;
+        background: var(--studio-surface);
+        border-top: 1px solid var(--studio-border);
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        flex-shrink: 0;
+        gap: 8px;
       }
+
       .chat-quick-chips {
         display: flex;
         flex-wrap: wrap;
         gap: 5px;
       }
 
-      /* Toast */
+      /* ─── Toast ──────────────────────────────────────────────────── */
       .toast {
         position: fixed;
-        bottom: 20px;
-        right: 20px;
-        padding: 9px 16px;
-        background: var(--color-card-base);
-        color: var(--color-text-primary);
-        border: 1px solid var(--color-border-strong);
-        border-radius: 6px;
+        bottom: 18px;
+        right: 18px;
+        padding: 9px 14px;
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 9px;
         font-size: 12px;
         font-weight: 600;
-        box-shadow: var(--pib-shadow-md);
+        box-shadow: var(--studio-shadow-md);
         opacity: 0;
         transform: translateY(8px);
-        transition: all 0.2s ease;
+        transition: opacity 0.18s ease, transform 0.18s ease;
         pointer-events: none;
         z-index: 1000;
       }
-      .toast.show { opacity: 1; transform: translateY(0); }
-      .toast.ok { border-color: var(--color-success); color: var(--color-success); }
-      .toast.error { border-color: var(--color-danger); color: var(--color-danger); }
+
+      .toast.show {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .toast.ok {
+        border-color: var(--color-success);
+        color: var(--color-success);
+      }
+
+      .toast.error {
+        border-color: var(--color-danger);
+        color: var(--color-danger);
+      }
     </style>
   </head>
   <body>
-    <!-- Top Header Bar -->
+    <!-- ─── Single Clean 48px Header ──────────────────────────────── -->
     <header class="studio-header">
-      <div class="brand-group">
-        <img src="../icon-32.png" alt="logo" />
-        <h1 class="brand-title">
-          <span>Prompt in a Box Studio</span>
-          <span class="badge-tag">Playground &amp; Compiler</span>
-        </h1>
+      <div class="header-left">
+        <div class="brand-mark">
+          <img src="../icon-32.png" alt="Prompt in a Box" />
+          <span class="brand-name">Prompt in a Box</span>
+        </div>
+        <span class="header-slash">/</span>
+        <div class="project-pill">
+          <select id="projectSelect" class="project-select" aria-label="Active project"></select>
+          <span id="versionIndicator" class="version-pill">v1.0.0</span>
+          <button
+            type="button"
+            id="btnProjectMenu"
+            class="btn btn-ghost btn-icon"
+            popovertarget="projectActionsMenu"
+            title="Project actions"
+            aria-label="Project actions"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5" cy="12" r="1.8"></circle>
+              <circle cx="12" cy="12" r="1.8"></circle>
+              <circle cx="19" cy="12" r="1.8"></circle>
+            </svg>
+          </button>
+          <span id="projectSavedIndicator" class="saved-dot" role="status" aria-live="polite" style="display: none;">Saved</span>
+        </div>
       </div>
 
-      <div class="project-bar">
-        <select id="projectSelect" class="project-select"></select>
-        <button id="btnNewProject" class="btn" title="Create New Extension Project">+ New</button>
-        <button id="btnDeleteProject" class="btn btn-danger" title="Delete current extension project">Delete</button>
-      </div>
+      <!-- Center File Switcher -->
+      <nav class="header-tabs" role="tablist" aria-label="Editor files">
+        <button type="button" id="tabPrompt" class="editor-tab active" data-tab="prompt" role="tab" aria-selected="true">prompt.md</button>
+        <button type="button" id="tabManifest" class="editor-tab" data-tab="manifest" role="tab" aria-selected="false">manifest.json</button>
+        <button type="button" id="tabConfig" class="editor-tab" data-tab="config" role="tab" aria-selected="false">config.json</button>
+        <button type="button" id="tabTools" class="editor-tab" data-tab="tools" role="tab" aria-selected="false">Tools</button>
+      </nav>
 
-      <div class="header-actions">
-        <!-- Live Extension Brain Override Toggle -->
-        <button id="btnActivateLive" class="btn btn-active-override" title="Activate this project as the live prompt of the Master Extension">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-          </svg>
+      <!-- Right Actions -->
+      <div class="header-right">
+        <button type="button" id="btnActivateLive" class="btn btn-active-override" title="Activate this project as the live prompt of the Master Extension">
+          <span class="live-dot"></span>
           <span id="activateLiveText">Activate</span>
         </button>
 
-        <!-- Direct Unpacked Export to Disk -->
-        <button id="btnExportFolder" class="btn" title="Export unpacked extension folder directly to disk via showDirectoryPicker">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-          </svg>
-          Export Folder
-        </button>
+        <div class="split-btn">
+          <button type="button" id="btnCompileZip" class="btn btn-primary" title="Compile and download standalone Chrome extension ZIP">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export
+          </button>
+          <button
+            type="button"
+            id="btnExportMenu"
+            class="btn btn-primary"
+            popovertarget="exportMenu"
+            title="More export options"
+            aria-label="More export options"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+        </div>
 
-        <!-- Compile and Download Standalone ZIP -->
-        <button id="btnCompileZip" class="btn btn-primary" title="Compile and package standalone Chrome extension zip">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          Download ZIP
-        </button>
-
-        <!-- Open chrome://extensions in new tab -->
-        <button id="btnOpenExtensions" class="btn" title="Open chrome://extensions in a new tab to load your extension">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="7"></rect>
-            <rect x="14" y="3" width="7" height="7"></rect>
-            <rect x="14" y="14" width="7" height="7"></rect>
-            <rect x="3" y="14" width="7" height="7"></rect>
-          </svg>
-          Extensions
-        </button>
-
-        <a id="btnSettings" class="btn" href="options.html" title="Open Settings &amp; Audit">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <a id="btnSettings" class="btn btn-ghost btn-icon" href="options.html" title="Open Settings &amp; Audit" aria-label="Open Settings &amp; Audit">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
@@ -820,395 +1452,573 @@
       </div>
     </header>
 
-    <!-- 3-Column Studio Workspace -->
-    <main class="studio-main">
-      <!-- ─── Left Column: AI Architect & Extension Blueprint ────────── -->
-      <aside class="studio-pane">
-        <div class="pane-header">
-          <span>Blueprint</span>
-          <span id="projectSavedIndicator" role="status" aria-live="polite" style="font-size: 10px; color: var(--color-success); display: none;">Saved</span>
+    <!-- Header Popover Menus -->
+    <div id="projectActionsMenu" popover class="studio-popover">
+      <div class="popover-menu-list">
+        <button type="button" id="btnNewProject" class="popover-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          New Extension Project
+        </button>
+        <div class="popover-sep"></div>
+        <button type="button" id="btnDeleteProject" class="popover-item danger">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+          </svg>
+          Delete Current Project
+        </button>
+      </div>
+    </div>
+
+    <div id="exportMenu" popover class="studio-popover">
+      <div class="popover-menu-list">
+        <button type="button" id="btnExportFolder" class="popover-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          Export Unpacked Folder
+        </button>
+        <button type="button" id="btnOpenExtensions" class="popover-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7"></rect>
+            <rect x="14" y="3" width="7" height="7"></rect>
+            <rect x="14" y="14" width="7" height="7"></rect>
+            <rect x="3" y="14" width="7" height="7"></rect>
+          </svg>
+          Open chrome://extensions
+        </button>
+      </div>
+    </div>
+
+    <!-- ─── Workspace Shell ───────────────────────────────────────── -->
+    <div class="studio-shell">
+      <!-- Slim 48px Left Icon Rail -->
+      <nav class="studio-rail" aria-label="Extension inspector">
+        <div class="rail-group">
+          <button type="button" class="rail-btn" data-rail="blueprint" title="Blueprint, Metadata &amp; Shell UI" aria-label="Blueprint, Metadata and Shell UI" aria-expanded="false">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </button>
+
+          <button type="button" class="rail-btn" data-rail="icon" title="Icon Designer" aria-label="Icon Designer" aria-expanded="false">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="4"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+          </button>
+
+          <button type="button" class="rail-btn" data-rail="permissions" title="Permissions &amp; URL Access" aria-label="Permissions and URL Access" aria-expanded="false">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <span id="railPermDot" class="rail-badge-dot" title="Missing inferred permissions"></span>
+          </button>
         </div>
 
-        <div class="pane-scrollable">
-          <!-- Metadata & Identity Card (Top of Left Pane) -->
-          <div class="card">
-            <div class="card-title">
-              <span>Metadata</span>
-              <span id="versionIndicator" class="badge-tag">v1.0.0</span>
-            </div>
+        <div class="rail-group">
+          <a class="rail-btn" href="artifacts.html" title="Artifacts Browser" aria-label="Artifacts Browser">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+          </a>
+        </div>
+      </nav>
 
-            <div>
-              <label for="extNameInput">Name</label>
-              <input type="text" id="extNameInput" placeholder="My Extension" />
-            </div>
+      <!-- Collapsible Inspector Drawer (starts collapsed for clean 2-pane focus) -->
+      <aside id="studioDrawer" class="studio-drawer collapsed" aria-label="Extension configuration drawer">
+        <div class="drawer-header">
+          <span id="drawerTitle" class="drawer-title">Blueprint</span>
+          <button type="button" id="drawerCloseBtn" class="btn btn-ghost btn-icon" title="Close drawer (Esc)" aria-label="Close drawer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
 
-            <div class="field-row">
+        <div class="drawer-body">
+          <!-- Panel 1: Metadata, Shell UI & Packaging -->
+          <div class="drawer-panel" data-drawer-panel="blueprint">
+            <div class="card">
+              <div class="card-title"><span>Metadata</span></div>
               <div>
-                <label for="extSlugInput">Slug</label>
-                <input type="text" id="extSlugInput" placeholder="my-extension" />
+                <label for="extNameInput">Name</label>
+                <input type="text" id="extNameInput" placeholder="My Extension" />
+              </div>
+              <div class="field-row">
+                <div>
+                  <label for="extSlugInput">Slug</label>
+                  <input type="text" id="extSlugInput" placeholder="my-extension" />
+                </div>
+                <div>
+                  <label for="extAlarmInput">Alarm (min)</label>
+                  <input type="number" id="extAlarmInput" min="0" max="1440" value="30" />
+                </div>
               </div>
               <div>
-                <label for="extAlarmInput">Alarm Interval (min)</label>
-                <input type="number" id="extAlarmInput" min="0" max="1440" value="30" />
+                <label for="extDescInput">Description</label>
+                <textarea id="extDescInput" placeholder="Crisp summary of what this extension does..."></textarea>
               </div>
             </div>
 
-            <div>
-              <label for="extDescInput">Description</label>
-              <textarea id="extDescInput" placeholder="Crisp summary of what this extension does..."></textarea>
+            <div class="card">
+              <div class="card-title"><span>Shell UI Visibility</span></div>
+              <div id="shellUiOptionsList" style="display: grid; grid-template-columns: 1fr; gap: 7px; font-size: 11.5px;">
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowAgentUI" checked style="width: auto;" />
+                  <span>Show Agent UI in Popup</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowPopupHeader" checked style="width: auto;" />
+                  <span>Show Popup Header &amp; Brand</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowStatusCard" checked style="width: auto;" />
+                  <span>Show Agent Status Card</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowViewSwitcher" checked style="width: auto;" />
+                  <span>Show View Switcher</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowCosts" checked style="width: auto;" />
+                  <span>Show Token &amp; Cost Telemetry</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowHistory" checked style="width: auto;" />
+                  <span>Show Run History &amp; Audit Log</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiAllowSidePanel" checked style="width: auto;" />
+                  <span>Enable Side Panel Surface</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiAllowArtifacts" checked style="width: auto;" />
+                  <span>Enable Artifacts Browser</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; margin: 0; font-weight: 500;">
+                  <input type="checkbox" id="uiShowScheduleSummary" checked style="width: auto;" />
+                  <span>Show Schedule &amp; Alarms Bar</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title"><span>Packaging Policy</span></div>
+              <label style="display: flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; margin: 0;">
+                <input type="checkbox" id="checkIncludeStudio" style="width: auto;" />
+                <span>Include Studio in exported package</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; margin: 0;">
+                <input type="checkbox" id="checkLockProvider" style="width: auto;" />
+                <span>Lock default provider in exported build</span>
+              </label>
             </div>
           </div>
 
-          <!-- AI Generator Card -->
-          <div class="card" style="border-color: var(--color-accent);">
-            <div class="card-title">
-              <span style="color: var(--color-accent); display: flex; align-items: center; gap: 5px;">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"></path></svg>
-                Generator
-              </span>
-              <span class="badge-tag">Gemini 3.8 / 4.0</span>
-            </div>
-
-            <textarea id="aiPromptInput" placeholder="Describe the extension you want to build (e.g. 'A smart bookmark hygiene assistant that detects duplicates and archives stale links')..."></textarea>
-
-            <!-- Dropzone for Inspiration -->
-            <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Drop or select inspiration images, mockups, or specs">
-              <input type="file" id="fileInput" multiple accept="image/*,.svg,.pdf,.md,.txt,.json" style="display: none;" />
-              <div class="dropzone-label">
-                <span>Drop images, mockups, or specs</span>
+          <!-- Panel 2: Icon Designer -->
+          <div class="drawer-panel" data-drawer-panel="icon">
+            <div class="card">
+              <div class="card-title">
+                <span>Icon Preview</span>
+                <span id="iconModeBadge" class="badge-tag">Vector Glyph</span>
               </div>
-            </div>
-            <div id="attachmentChips" class="attachment-chips"></div>
+              <div class="icon-preview-grid">
+                <div class="icon-preview-box">
+                  <canvas id="iconCanvas512" width="112" height="112" style="width: 48px; height: 48px; border-radius: 10px;"></canvas>
+                  <span>512px</span>
+                </div>
+                <div class="icon-preview-box">
+                  <canvas id="iconCanvas128" width="88" height="88" style="width: 38px; height: 38px; border-radius: 8px;"></canvas>
+                  <span>128px</span>
+                </div>
+                <div class="icon-preview-box">
+                  <canvas id="iconCanvas48" width="64" height="64" style="width: 28px; height: 28px; border-radius: 6px;"></canvas>
+                  <span>48px</span>
+                </div>
+                <div class="icon-preview-box">
+                  <canvas id="iconCanvas16" width="32" height="32" style="width: 16px; height: 16px; border-radius: 4px;"></canvas>
+                  <span>16px</span>
+                </div>
+              </div>
 
-            <div class="field-row">
               <div>
-                <label for="aiModelSelect">Model</label>
-                <select id="aiModelSelect">
-                  <optgroup label="Google (Gemini)">
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                    <option value="gemini-4-neon">gemini-4-neon</option>
-                    <option value="gemini-4-carbon">gemini-4-carbon</option>
-                    <option value="gemini-4-argon">gemini-4-argon</option>
-                    <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-                  </optgroup>
-                  <optgroup label="Anthropic (Claude)">
-                    <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
-                    <option value="claude-opus-5-5">claude-opus-5-5</option>
-                    <option value="claude-fable-5-2">claude-fable-5-2</option>
-                    <option value="claude-haiku-5-5">claude-haiku-5-5</option>
-                  </optgroup>
-                  <optgroup label="OpenAI (GPT)">
-                    <option value="gpt-6.2-sol">gpt-6.2-sol</option>
-                    <option value="gpt-6.2-astra">gpt-6.2-astra</option>
-                    <option value="gpt-6.1-sol">gpt-6.1-sol</option>
-                    <option value="gpt-6.1-terra">gpt-6.1-terra</option>
-                  </optgroup>
+                <label for="iconModelSelect">Image Model</label>
+                <select id="iconModelSelect">
+                  <option value="gemini-nano-banana-2.1">Gemini Nano Banana 2.1 (Default)</option>
+                  <option value="gemini-3.1-flash-image-preview">Gemini 3.1 Flash Image</option>
+                  <option value="gemini-3-pro-image-preview">Gemini 3 Pro Image</option>
+                  <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
+                  <option value="gpt-image-2.5-flare">OpenAI GPT Image 2.5 Flare</option>
+                  <option value="gpt-image-1">OpenAI GPT Image 1</option>
+                  <option value="custom">Custom Image Model ID...</option>
                 </select>
               </div>
-              <div style="display: flex; align-items: flex-end; gap: 6px;">
-                <button id="btnAiGenerate" class="btn btn-primary" style="flex: 1; padding: 7px 8px; justify-content: center;">
-                  Generate
-                </button>
-                <button id="btnAiRefine" class="btn" style="padding: 7px 8px;" title="Refine current prompt with instructions">
-                  Refine
-                </button>
+
+              <div id="iconCustomModelRow" style="display: none;">
+                <label for="iconCustomModelInput">Custom Image Model ID</label>
+                <input type="text" id="iconCustomModelInput" placeholder="e.g. gemini-nano-banana-2.1" />
               </div>
-            </div>
 
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-secondary); cursor: pointer; margin-top: 4px;">
-              <input type="checkbox" id="iconAutoGenOnBlueprint" checked />
-              <span>Generate icon with blueprint</span>
-            </label>
-
-            <div id="aiProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
-          </div>
-
-          <!-- Icon Designer Card (LLM-Powered + Configurable) -->
-          <div class="card">
-            <div class="card-title">
-              <span>Icon</span>
-              <span id="iconModeBadge" class="badge-tag" style="font-size: 10px;">Vector Glyph</span>
-            </div>
-
-            <div class="icon-preview-grid">
-              <div class="icon-preview-box">
-                <canvas id="iconCanvas512" width="112" height="112" style="width: 56px; height: 56px; border-radius: 10px;"></canvas>
-                <span>512px Master</span>
-              </div>
-              <div class="icon-preview-box">
-                <canvas id="iconCanvas128" width="88" height="88" style="width: 44px; height: 44px; border-radius: 8px;"></canvas>
-                <span>128px</span>
-              </div>
-              <div class="icon-preview-box">
-                <canvas id="iconCanvas48" width="64" height="64" style="width: 32px; height: 32px; border-radius: 6px;"></canvas>
-                <span>48px</span>
-              </div>
-              <div class="icon-preview-box">
-                <canvas id="iconCanvas16" width="32" height="32" style="width: 16px; height: 16px; border-radius: 4px;"></canvas>
-                <span>16px</span>
-              </div>
-            </div>
-
-            <div>
-              <label for="iconModelSelect">Image Model</label>
-              <select id="iconModelSelect">
-                <option value="gemini-nano-banana-2.1">Gemini Nano Banana 2.1 (Default)</option>
-                <option value="gemini-3.1-flash-image-preview">Gemini 3.1 Flash Image</option>
-                <option value="gemini-3-pro-image-preview">Gemini 3 Pro Image</option>
-                <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
-                <option value="gpt-image-2.5-flare">OpenAI GPT Image 2.5 Flare</option>
-                <option value="gpt-image-1">OpenAI GPT Image 1</option>
-                <option value="custom">Custom Image Model ID...</option>
-              </select>
-            </div>
-
-            <div id="iconCustomModelRow" style="display: none;">
-              <label for="iconCustomModelInput">Custom Image Model ID</label>
-              <input type="text" id="iconCustomModelInput" placeholder="e.g. gemini-nano-banana-2.1" />
-            </div>
-
-            <div>
-              <label for="iconArtStyleSelect">Visual Art Style</label>
-              <select id="iconArtStyleSelect">
-                <option value="flat-vector">Modern Flat Vector (App Store / Material)</option>
-                <option value="3d-clay">3D Soft Render / Tactile Clay</option>
-                <option value="glassmorphic">Frosted Glassmorphic &amp; Neon</option>
-                <option value="isometric">3D Isometric Miniature</option>
-                <option value="minimal-line">Minimalist Geometric Line Art</option>
-                <option value="pixel-art">Crisp High-Craft Pixel Art</option>
-                <option value="metallic">Sleek Dark Metallic &amp; Chrome</option>
-              </select>
-            </div>
-
-            <div>
-              <label for="iconStyleInput">Icon Prompt / Style Description</label>
-              <textarea id="iconStyleInput" placeholder="Describe the icon subject &amp; style (e.g. 'Glowing wizard hat sorting colorful browser tabs, clean vibrant gradient')..."></textarea>
-            </div>
-
-            <div class="field-row">
               <div>
-                <label for="iconColor1">Primary Color</label>
-                <input type="color" id="iconColor1" value="#8b5cf6" style="height: 32px; padding: 2px 4px; cursor: pointer;" />
+                <label for="iconArtStyleSelect">Visual Art Style</label>
+                <select id="iconArtStyleSelect">
+                  <option value="flat-vector">Modern Flat Vector</option>
+                  <option value="3d-clay">3D Soft Render / Clay</option>
+                  <option value="glassmorphic">Frosted Glassmorphic</option>
+                  <option value="isometric">3D Isometric Miniature</option>
+                  <option value="minimal-line">Minimalist Line Art</option>
+                  <option value="pixel-art">Crisp Pixel Art</option>
+                  <option value="metallic">Sleek Dark Metallic</option>
+                </select>
               </div>
+
               <div>
-                <label for="iconColor2">Accent Color</label>
-                <input type="color" id="iconColor2" value="#d946ef" style="height: 32px; padding: 2px 4px; cursor: pointer;" />
+                <label for="iconStyleInput">Icon Prompt</label>
+                <textarea id="iconStyleInput" placeholder="Describe the icon subject &amp; aesthetic..."></textarea>
               </div>
-            </div>
 
-            <div>
-              <label for="iconSymbolSelect">Symbol Glyph / Subject Metaphor</label>
-              <select id="iconSymbolSelect">
-                <option value="spark">Spark / Magic</option>
-                <option value="tabs">Tabs / Grid</option>
-                <option value="shield">Shield / Security</option>
-                <option value="folder">Folder / Organize</option>
-                <option value="search">Search / Lens</option>
-                <option value="bookmark">Bookmark</option>
-                <option value="wand">Wand</option>
-                <option value="terminal">Terminal / Code</option>
-                <option value="none">None (Pure Prompt Driven)</option>
-              </select>
-            </div>
+              <div class="field-row">
+                <div>
+                  <label for="iconColor1">Primary Color</label>
+                  <input type="color" id="iconColor1" value="#8b5cf6" style="height: 30px; padding: 2px; cursor: pointer;" />
+                </div>
+                <div>
+                  <label for="iconColor2">Accent Color</label>
+                  <input type="color" id="iconColor2" value="#d946ef" style="height: 30px; padding: 2px; cursor: pointer;" />
+                </div>
+              </div>
 
-            <div style="display: flex; align-items: center; justify-content: space-between;">
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-secondary); cursor: pointer; margin: 0;">
-                <input type="checkbox" id="iconClipSquircle" checked />
+              <div>
+                <label for="iconSymbolSelect">Vector Glyph Fallback</label>
+                <select id="iconSymbolSelect">
+                  <option value="spark">Spark / Magic</option>
+                  <option value="tabs">Tabs / Grid</option>
+                  <option value="shield">Shield / Security</option>
+                  <option value="folder">Folder / Organize</option>
+                  <option value="search">Search / Lens</option>
+                  <option value="bookmark">Bookmark</option>
+                  <option value="wand">Wand</option>
+                  <option value="terminal">Terminal / Code</option>
+                  <option value="none">None (Pure Prompt Driven)</option>
+                </select>
+              </div>
+
+              <label style="display: flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; margin: 0;">
+                <input type="checkbox" id="iconClipSquircle" checked style="width: auto;" />
                 <span>Rounded Squircle Mask</span>
               </label>
-            </div>
 
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <button id="btnGenerateAiIcon" class="btn btn-primary" style="flex: 1; padding: 7px 10px; justify-content: center;">
-                Generate Icon
-              </button>
-              <button id="btnUploadIcon" class="btn" style="padding: 7px 10px;" title="Upload custom icon image file">
-                Upload
-              </button>
-              <input type="file" id="iconUploadInput" accept="image/*" style="display: none;" />
-              <button id="btnResetVectorIcon" class="btn" style="padding: 7px 8px; display: none;" title="Reset to procedural vector icon">
-                Reset
-              </button>
-            </div>
-
-            <div id="iconAiProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
-          </div>
-
-          <!-- Chrome Permissions Card -->
-          <div class="card">
-            <div class="card-title" style="display: flex; align-items: center; justify-content: space-between;">
-              <span>Permissions</span>
-              <button id="btnInferPermissions" class="btn btn-secondary" style="font-size: 11px; padding: 3px 8px; gap: 4px;" title="Analyze prompt.md to infer required Chrome permissions and host_permissions">
-                ✨ Infer from prompt.md
-              </button>
-            </div>
-            <div id="inferredPermissionsBanner" style="display: none; margin-bottom: 8px; padding: 8px 10px; background: rgba(99, 102, 241, 0.09); border: 1px solid rgba(99, 102, 241, 0.28); border-radius: 6px; font-size: 11.5px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-                <span style="font-weight: 600; color: var(--color-accent); font-size: 11.5px;">⚠️ Inferred missing permissions</span>
-                <button id="btnApplyInferredPerms" class="btn btn-primary" style="font-size: 10.5px; padding: 2px 7px;">Apply All</button>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <button type="button" id="btnGenerateAiIcon" class="btn btn-primary" style="flex: 1;">Generate Icon</button>
+                <button type="button" id="btnUploadIcon" class="btn" title="Upload custom icon image file">Upload</button>
+                <input type="file" id="iconUploadInput" accept="image/*" style="display: none;" />
+                <button type="button" id="btnResetVectorIcon" class="btn" style="display: none;" title="Reset to procedural vector icon">Reset</button>
               </div>
-              <div id="inferredMissingBadges" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;"></div>
-            </div>
-            <div class="hint" style="font-size: 11px; margin: 0 0 6px;">Select browser capabilities granted to this extension:</div>
-            <div id="permissionsCheckboxList" style="display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto;"></div>
-          </div>
 
-          <!-- Website & URL Access (host_permissions) Card -->
-          <div class="card">
-            <div class="card-title">
-              <span>URL Access</span>
-              <span class="badge-tag" style="font-size: 10px;">host_permissions</span>
-            </div>
-            <div class="hint" style="font-size: 11px; margin: 0 0 6px;">
-              Configure website origins this extension can inspect (<code>tab_read</code>), script, or query:
-            </div>
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; padding: 6px 8px; background: var(--color-card-muted); border-radius: 6px; border: 1px solid var(--color-border);">
-              <input type="checkbox" id="checkAllUrls" checked />
-              <span>Grant access to all websites (<code>&lt;all_urls&gt;</code>)</span>
-            </label>
-            <div style="display: flex; gap: 6px; margin-top: 4px;">
-              <input type="text" id="hostPatternInput" placeholder="e.g. https://*.github.com/*" style="font-family: var(--pib-font-mono); font-size: 11.5px;" />
-              <button id="btnAddHostPattern" class="btn" style="padding: 4px 10px;">+ Add</button>
-            </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px;">
-              <span style="font-size: 10px; color: var(--color-text-muted); align-self: center;">Quick add:</span>
-              <button class="chip-btn" data-host-preset="https://*.github.com/*">GitHub</button>
-              <button class="chip-btn" data-host-preset="https://*.google.com/*">Google</button>
-              <button class="chip-btn" data-host-preset="https://*.youtube.com/*">YouTube</button>
-              <button class="chip-btn" data-host-preset="*://*/*">Any HTTP(S)</button>
-            </div>
-            <div id="hostPermissionsList" class="attachment-chips" style="margin-top: 4px;"></div>
-          </div>
-
-          <!-- Extension Shell UI Card -->
-          <div class="card">
-            <div class="card-title">
-              <span>Shell UI</span>
-            </div>
-            <div class="hint" style="font-size: 11px; margin: 0 0 6px;">Configure built-in surfaces and telemetry visible to users:</div>
-            <div id="shellUiOptionsList" style="display: grid; grid-template-columns: 1fr; gap: 6px; font-size: 11.5px;">
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowAgentUI" checked />
-                <span>Show Agent UI in Popup (<code>showAgentUI</code>)</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowPopupHeader" checked />
-                <span>Show Popup Header &amp; Brand</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowStatusCard" checked />
-                <span>Show Agent Status Card</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowViewSwitcher" checked />
-                <span>Show Dashboard / Classic View Switcher</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowCosts" checked />
-                <span>Show Token &amp; Cost Telemetry</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowHistory" checked />
-                <span>Show Run History &amp; Audit Log</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiAllowSidePanel" checked />
-                <span>Enable Side Panel Surface</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiAllowArtifacts" checked />
-                <span>Enable Artifacts Browser</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                <input type="checkbox" id="uiShowScheduleSummary" checked />
-                <span>Show Schedule &amp; Alarms Bar</span>
-              </label>
+              <div id="iconAiProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--studio-accent); font-family: var(--pib-font-mono);"></div>
             </div>
           </div>
 
-          <!-- Export Policy Card -->
-          <div class="card">
-            <div class="card-title">
-              <span>Packaging</span>
+          <!-- Panel 3: Permissions & URL Access -->
+          <div class="drawer-panel" data-drawer-panel="permissions">
+            <div class="card">
+              <div class="card-title">
+                <span>Chrome Permissions</span>
+                <button type="button" id="btnInferPermissions" class="chip-btn" title="Infer required Chrome permissions from prompt.md">Infer from prompt</button>
+              </div>
+              <div id="inferredPermissionsBanner" style="display: none; padding: 8px 10px; background: var(--studio-accent-tint); border: 1px solid var(--studio-accent-ring); border-radius: 7px; font-size: 11.5px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px;">
+                  <span style="font-weight: 600; color: var(--studio-accent); font-size: 11px;">Missing inferred permissions</span>
+                  <button type="button" id="btnApplyInferredPerms" class="btn btn-primary" style="height: 22px; font-size: 10.5px; padding: 0 8px;">Apply All</button>
+                </div>
+                <div id="inferredMissingBadges" style="display: flex; flex-wrap: wrap; gap: 4px;"></div>
+              </div>
+              <div id="permissionsCheckboxList" style="display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto;"></div>
             </div>
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
-              <input type="checkbox" id="checkIncludeStudio" />
-              <span>Include Studio in exported package (disabled = dedicated consumer extension)</span>
-            </label>
-            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
-              <input type="checkbox" id="checkLockProvider" />
-              <span>Lock default provider in exported extension</span>
-            </label>
+
+            <div class="card">
+              <div class="card-title">
+                <span>URL Access</span>
+                <span class="badge-tag">host_permissions</span>
+              </div>
+              <label style="display: flex; align-items: center; gap: 7px; font-weight: 600; cursor: pointer; padding: 7px 9px; background: var(--studio-surface); border-radius: 7px; border: 1px solid var(--studio-border); margin: 0;">
+                <input type="checkbox" id="checkAllUrls" checked style="width: auto;" />
+                <span>All websites (<code>&lt;all_urls&gt;</code>)</span>
+              </label>
+              <div style="display: flex; gap: 6px;">
+                <input type="text" id="hostPatternInput" placeholder="https://*.github.com/*" style="font-family: var(--pib-font-mono); font-size: 11.5px;" />
+                <button type="button" id="btnAddHostPattern" class="btn">Add</button>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                <button type="button" class="chip-btn" data-host-preset="https://*.github.com/*">GitHub</button>
+                <button type="button" class="chip-btn" data-host-preset="https://*.google.com/*">Google</button>
+                <button type="button" class="chip-btn" data-host-preset="https://*.youtube.com/*">YouTube</button>
+                <button type="button" class="chip-btn" data-host-preset="*://*/*">Any HTTP(S)</button>
+              </div>
+              <div id="hostPermissionsList" class="attachment-chips"></div>
+            </div>
           </div>
         </div>
       </aside>
 
-      <!-- ─── Center Column: Tabbed Editor & Snippets ────────────────── -->
-      <section class="studio-pane">
-        <div class="tab-bar" role="tablist" aria-label="Editor files">
-          <div id="tabPrompt" class="editor-tab active" data-tab="prompt" role="tab" tabindex="0" aria-selected="true">prompt.md</div>
-          <div id="tabManifest" class="editor-tab" data-tab="manifest" role="tab" tabindex="0" aria-selected="false">manifest.json</div>
-          <div id="tabConfig" class="editor-tab" data-tab="config" role="tab" tabindex="0" aria-selected="false">config.json</div>
-          <div id="tabTools" class="editor-tab" data-tab="tools" role="tab" tabindex="0" aria-selected="false">Tools</div>
-        </div>
-
-        <!-- Snippet Bar (shown for prompt.md) -->
-        <div id="snippetBar" class="snippet-bar">
-          <div style="display: flex; align-items: center; gap: 4px; margin-right: 6px;">
-            <button id="btnEditorUndo" class="chip-btn" title="Undo (Cmd+Z / Ctrl+Z)" disabled>Undo</button>
-            <button id="btnEditorRedo" class="chip-btn" title="Redo (Cmd+Shift+Z / Ctrl+Y)" disabled>Redo</button>
+      <!-- ─── 2-Pane Split Canvas ─────────────────────────────────── -->
+      <main class="studio-split">
+        <!-- Left Main Pane: Editor + Docked Unified AI Composer -->
+        <section class="editor-pane">
+          <div id="snippetBar" class="editor-toolbar">
+            <div class="editor-toolbar-group">
+              <button type="button" id="btnEditorUndo" class="chip-btn" title="Undo (Cmd+Z)" disabled>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 14 4 9 9 4"></polyline>
+                  <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+                </svg>
+                Undo
+              </button>
+              <button type="button" id="btnEditorRedo" class="chip-btn" title="Redo (Cmd+Shift+Z)" disabled>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 14 20 9 15 4"></polyline>
+                  <path d="M4 20v-7a4 4 0 0 1 4-4h12"></path>
+                </svg>
+                Redo
+              </button>
+              <button type="button" id="btnInsertMenu" class="chip-btn" popovertarget="insertSnippetPopover" title="Insert prompt snippets or infer capabilities">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                Insert
+              </button>
+            </div>
+            <div class="editor-toolbar-group">
+              <button type="button" class="chip-btn" data-snippet="format-ui" title="Pretty-print embedded UI JSON">Format JSON</button>
+            </div>
           </div>
-          <button class="chip-btn" id="btnGenerateUiSkeleton" data-snippet="ui-skeleton" title="Generate rich UI skeleton from prompt.md and config.json" style="border-color: rgba(99, 102, 241, 0.45); color: var(--color-accent); font-weight: 600;">⚡ UI Skeleton</button>
-          <button class="chip-btn" id="btnInferPermsSnippet" title="Infer permissions from prompt.md">🔑 Infer Perms</button>
-          <button class="chip-btn" data-snippet="ui-block">+ UI Block</button>
-          <button class="chip-btn" data-snippet="code-mode">+ code_mode</button>
-          <button class="chip-btn" data-snippet="undo-toast">+ Toast</button>
-          <button class="chip-btn" data-snippet="action-history">+ History</button>
-          <button class="chip-btn" data-snippet="multi-window">+ Multi-Window</button>
-          <button class="chip-btn" data-snippet="lifecycle">+ Lifecycle</button>
-          <button class="chip-btn" data-snippet="format-ui" style="margin-left: auto;">Format JSON</button>
-        </div>
 
-        <div class="editor-container">
-          <textarea id="codeEditor" class="code-textarea" spellcheck="false" autocomplete="off"></textarea>
-          
-          <!-- Read-only Reference View (when tab is tools) -->
-          <div id="toolsRefView" style="display: none; flex: 1; overflow-y: auto; padding: 14px 18px; font-size: 12px; line-height: 1.5;"></div>
-        </div>
-
-        <div class="editor-statusbar">
-          <div style="display: flex; align-items: center; gap: 12px;">
-            <span id="uiValidationStatus" role="status" aria-live="polite">UI: No block</span>
-            <span id="codeModeStatus">code_mode: Unchecked</span>
-            <span id="permSyncStatus" role="button" tabindex="0" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Click to sync permissions inferred from prompt.md">Permissions: ✓ Synced</span>
+          <!-- Insert Snippet Popover -->
+          <div id="insertSnippetPopover" popover class="studio-popover">
+            <div class="popover-menu-list">
+              <div class="popover-section-label">Smart Actions</div>
+              <button type="button" class="popover-item" id="btnGenerateUiSkeleton" data-snippet="ui-skeleton">Generate UI Skeleton</button>
+              <button type="button" class="popover-item" id="btnInferPermsSnippet">Infer &amp; Sync Permissions</button>
+              <div class="popover-sep"></div>
+              <div class="popover-section-label">Prompt Blocks</div>
+              <button type="button" class="popover-item" data-snippet="ui-block">Declarative UI Block (```ui)</button>
+              <button type="button" class="popover-item" data-snippet="code-mode">High-Speed code_mode Rules</button>
+              <button type="button" class="popover-item" data-snippet="undo-toast">Undo Toast Confirmation</button>
+              <button type="button" class="popover-item" data-snippet="action-history">Action History Section</button>
+              <button type="button" class="popover-item" data-snippet="multi-window">Multi-Window Rules</button>
+              <button type="button" class="popover-item" data-snippet="lifecycle">Lifecycle / Bootstrap Hooks</button>
+            </div>
           </div>
-          <div>
+
+          <div class="editor-container">
+            <textarea id="codeEditor" class="code-textarea" spellcheck="false" autocomplete="off" aria-label="Extension source editor"></textarea>
+            <div id="toolsRefView" style="display: none; flex: 1; overflow-y: auto; padding: 16px 20px; font-size: 12px; line-height: 1.55;"></div>
+          </div>
+
+          <div class="editor-statusbar">
+            <div class="statusbar-left">
+              <span id="uiValidationStatus" role="status" aria-live="polite">UI: No block</span>
+              <span class="statusbar-sep">·</span>
+              <span id="codeModeStatus">code_mode: Unchecked</span>
+              <span class="statusbar-sep">·</span>
+              <span id="permSyncStatus" class="statusbar-action" role="button" tabindex="0" title="Click to sync permissions inferred from prompt.md">Permissions: Synced</span>
+            </div>
             <span id="charCount">0 chars</span>
           </div>
-        </div>
-      </section>
 
-      <!-- ─── Right Column: Interactive UI Preview & Test Console ───── -->
-      <aside class="studio-pane">
-        <div class="right-view-switcher" role="tablist" aria-label="Studio preview and tools">
-          <div id="tabPreview" class="subview-tab active" role="tab" tabindex="0" aria-selected="true">Preview</div>
-          <div id="tabRunner" class="subview-tab" role="tab" tabindex="0" aria-selected="false">Test Runner</div>
-          <div id="tabChat" class="subview-tab" role="tab" tabindex="0" aria-selected="false">Chat</div>
-        </div>
+          <!-- Docked Unified AI Composer -->
+          <div class="ai-composer-wrap">
+            <div id="aiComposerBox" class="ai-composer">
+              <div id="attachmentChips" class="attachment-chips"></div>
+              <textarea
+                id="aiPromptInput"
+                placeholder="Describe an extension to generate, drop a mockup, or ask AI to refine..."
+                aria-label="AI extension generator and refiner prompt"
+              ></textarea>
+              <div class="ai-composer-bar">
+                <div class="ai-composer-left">
+                  <button
+                    type="button"
+                    id="dropzone"
+                    class="btn btn-ghost btn-icon"
+                    style="width: 28px; height: 28px;"
+                    title="Attach inspiration images, mockups, or specs"
+                    aria-label="Attach inspiration images, mockups, or specs"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                    </svg>
+                  </button>
+                  <input type="file" id="fileInput" multiple accept="image/*,.svg,.pdf,.md,.txt,.json" style="display: none;" />
+                  <label class="composer-check" title="Also synthesize a matching icon when generating a new blueprint">
+                    <input type="checkbox" id="iconAutoGenOnBlueprint" checked />
+                    <span>With icon</span>
+                  </label>
+                  <span id="aiProgressText" class="composer-progress" role="status" aria-live="polite" style="display: none;"></span>
+                </div>
 
-        <!-- Subview A: Live Interactive UI Preview -->
-        <div id="previewContainer" class="preview-body">
-          <!-- Compact Dashboard UI Configurator -->
-          <div id="uiConfigToolbar" class="card" style="margin-bottom: 12px; padding: 8px 10px; gap: 8px;">
-            <!-- Top Controls Row -->
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;">
-              <select id="uiThemeSelect" style="flex: 1.2; padding: 4px 6px; font-size: 11px;">
+                <div class="ai-composer-right">
+                  <select id="aiModelSelect" class="model-pill-select" aria-label="AI model">
+                    <optgroup label="Google (Gemini)">
+                      <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                      <option value="gemini-4-neon">gemini-4-neon</option>
+                      <option value="gemini-4-carbon">gemini-4-carbon</option>
+                      <option value="gemini-4-argon">gemini-4-argon</option>
+                      <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                    </optgroup>
+                    <optgroup label="Anthropic (Claude)">
+                      <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
+                      <option value="claude-opus-5-5">claude-opus-5-5</option>
+                      <option value="claude-fable-5-2">claude-fable-5-2</option>
+                      <option value="claude-haiku-5-5">claude-haiku-5-5</option>
+                    </optgroup>
+                    <optgroup label="OpenAI (GPT)">
+                      <option value="gpt-6.2-sol">gpt-6.2-sol</option>
+                      <option value="gpt-6.2-astra">gpt-6.2-astra</option>
+                      <option value="gpt-6.1-sol">gpt-6.1-sol</option>
+                      <option value="gpt-6.1-terra">gpt-6.1-terra</option>
+                    </optgroup>
+                  </select>
+                  <button type="button" id="btnAiRefine" class="btn btn-secondary" style="height: 28px; padding: 0 10px;" title="Refine the current prompt with your instructions">Refine</button>
+                  <button type="button" id="btnAiGenerate" class="btn btn-primary" style="height: 28px; padding: 0 11px;" title="Generate a complete extension blueprint">Generate</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Main Pane: Dot-Grid Preview Stage + Test Runner + Chat -->
+        <aside class="stage-pane">
+          <div class="stage-header">
+            <div class="right-view-switcher" role="tablist" aria-label="Studio stage views">
+              <button type="button" id="tabPreview" class="subview-tab active" role="tab" aria-selected="true">Preview</button>
+              <button type="button" id="tabRunner" class="subview-tab" role="tab" aria-selected="false">Test Runner</button>
+              <button type="button" id="tabChat" class="subview-tab" role="tab" aria-selected="false">Chat</button>
+            </div>
+
+            <div id="previewStageActions" class="stage-actions">
+              <button type="button" id="btnAddComponentMenu" class="chip-btn" popovertarget="componentPalettePopover">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                Component
+              </button>
+              <button type="button" id="btnStyleMenu" class="chip-btn" popovertarget="stylePopover">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"></path>
+                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                </svg>
+                Style
+              </button>
+              <button type="button" id="btnAiUiSkeleton" class="chip-btn" title="Synthesize a bespoke declarative UI with AI">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"></path>
+                </svg>
+                AI UI
+              </button>
+            </div>
+          </div>
+
+          <!-- Component Palette Popover -->
+          <div id="componentPalettePopover" popover class="studio-popover popover-panel">
+            <div class="popover-section-label">Controls &amp; Inputs</div>
+            <div class="popover-chips">
+              <button type="button" class="chip-btn" data-add-ui-comp="select">+ Select</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="switch">+ Switch</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="radio">+ Radio</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="checkbox">+ Checkbox</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="textarea">+ Textarea</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="password">+ Password</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="date-time">+ Date/Time</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="file">+ File</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="slider">+ Slider</button>
+            </div>
+            <div class="popover-section-label">Agent &amp; Display</div>
+            <div class="popover-chips" style="padding-bottom: 2px;">
+              <button type="button" class="chip-btn" data-add-ui-comp="chat">+ Chat</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="task-list">+ Tasks</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="summary">+ Summary</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="button">+ Button</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="action-history">+ History</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="card">+ Card</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="carousel">+ Carousel</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="metrics">+ Metrics</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="table">+ Table</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="dialog">+ Dialog</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="menu">+ Menu</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="alert">+ Alert</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="icon">+ Icon</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="run-progress">+ Progress</button>
+              <button type="button" class="chip-btn" data-add-ui-comp="console">+ Console</button>
+            </div>
+          </div>
+
+          <!-- Title & AI Style Popover -->
+          <div id="stylePopover" popover class="studio-popover popover-panel">
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div>
+                <label for="uiTitleInput">Dashboard Title</label>
+                <input type="text" id="uiTitleInput" placeholder="Dashboard Title..." />
+              </div>
+              <div>
+                <label for="uiThemeInspirationInput">AI Style Direction</label>
+                <input type="text" id="uiThemeInspirationInput" placeholder="e.g. minimalist slate, warm paper..." />
+              </div>
+              <button type="button" id="btnAiStyleUi" class="btn btn-primary" style="width: 100%;">Apply AI Style</button>
+            </div>
+          </div>
+
+          <!-- Subview A: Dot-Grid Chrome Extension Preview Stage -->
+          <div id="previewContainer" class="preview-stage">
+            <div class="chrome-stage-shell">
+              <!-- Realistic Chrome Browser Toolbar Slice -->
+              <div class="chrome-toolbar-mockup" aria-hidden="true">
+                <div class="chrome-tab-strip">
+                  <div class="chrome-dots">
+                    <span style="background: #ff5f57;"></span>
+                    <span style="background: #febc2e;"></span>
+                    <span style="background: #28c840;"></span>
+                  </div>
+                  <div class="chrome-tab-chip">
+                    <span id="chromePreviewTabTitle">Sorting Hat Tab Organizer</span>
+                  </div>
+                </div>
+                <div class="chrome-address-row">
+                  <div id="chromePreviewUrl" class="chrome-url-pill">chrome-extension://sorting-hat/popup.html</div>
+                  <div class="chrome-ext-btn" title="Extension toolbar icon">
+                    <canvas id="chromePreviewIconCanvas" width="32" height="32" style="width: 16px; height: 16px; border-radius: 4px;"></canvas>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Live Extension Popup Frame -->
+              <div class="preview-popup-frame">
+                <div id="renderedDynamicUi"></div>
+              </div>
+            </div>
+
+            <!-- Floating Bottom Stage Pill -->
+            <div id="uiConfigToolbar" class="stage-floating-pill">
+              <select id="uiThemeSelect" aria-label="Popup theme">
                 <option value="compact">Compact</option>
                 <option value="warm-paper">Warm Paper</option>
                 <option value="dark">Dark</option>
                 <option value="default">Light</option>
               </select>
-              <select id="uiLayoutModeSelect" style="flex: 1.2; padding: 4px 6px; font-size: 11px;">
+              <select id="uiLayoutModeSelect" aria-label="Popup layout">
                 <option value="bento-grid">Bento Grid</option>
                 <option value="stack">Stack</option>
                 <option value="two-column">Two Column</option>
@@ -1216,170 +2026,109 @@
                 <option value="chat-first">Chat First</option>
                 <option value="compact-feed">Compact Feed</option>
               </select>
-              <input type="color" id="uiAccentColorInput" value="#2563eb" title="Accent Color" style="width: 28px; height: 26px; padding: 1px 2px; border-radius: 4px; cursor: pointer; border: 1px solid var(--color-border-strong);" />
-              <button id="btnSuggestUiLayout" class="btn" style="padding: 4px 8px; font-size: 11px; white-space: nowrap;" title="Generate a tailored UI skeleton from prompt.md & config.json">
-                ⚡ UI Skeleton
+              <input type="color" id="uiAccentColorInput" class="swatch-input" value="#2563eb" title="Accent color" aria-label="Accent color" />
+              <span class="pill-divider"></span>
+              <button type="button" id="btnSuggestUiLayout" class="chip-btn" style="border: none; background: transparent;" title="Auto-build UI skeleton from prompt.md and config.json">
+                Skeleton
               </button>
-              <button id="btnAiUiSkeleton" class="btn" style="padding: 4px 8px; font-size: 11px; white-space: nowrap;" title="Synthesize bespoke UI skeleton with AI">
-                ✨ AI UI
-              </button>
-            </div>
-
-            <!-- Collapsible Drawers Row -->
-            <div style="display: flex; gap: 6px;">
-              <details class="ui-drawer" style="flex: 1;">
-                <summary class="ui-drawer-summary">+ Add Component</summary>
-                <div class="ui-drawer-content">
-                  <div style="font-size: 10px; font-weight: 700; color: var(--color-text-muted); text-transform: uppercase; margin-bottom: 4px;">Controls &amp; Inputs</div>
-                  <div style="display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px;">
-                    <button class="chip-btn" data-add-ui-comp="select">+ Select</button>
-                    <button class="chip-btn" data-add-ui-comp="switch">+ Switch</button>
-                    <button class="chip-btn" data-add-ui-comp="radio">+ Radio</button>
-                    <button class="chip-btn" data-add-ui-comp="checkbox">+ Checkbox</button>
-                    <button class="chip-btn" data-add-ui-comp="textarea">+ Textarea</button>
-                    <button class="chip-btn" data-add-ui-comp="password">+ Password</button>
-                    <button class="chip-btn" data-add-ui-comp="date-time">+ Date/Time</button>
-                    <button class="chip-btn" data-add-ui-comp="file">+ File</button>
-                    <button class="chip-btn" data-add-ui-comp="slider">+ Slider</button>
-                  </div>
-                  <div style="font-size: 10px; font-weight: 700; color: var(--color-text-muted); text-transform: uppercase; margin-bottom: 4px;">Agent &amp; Display</div>
-                  <div style="display: flex; flex-wrap: wrap; gap: 3px;">
-                    <button class="chip-btn" data-add-ui-comp="chat">+ Chat</button>
-                    <button class="chip-btn" data-add-ui-comp="task-list">+ Tasks</button>
-                    <button class="chip-btn" data-add-ui-comp="summary">+ Summary</button>
-                    <button class="chip-btn" data-add-ui-comp="button">+ Button</button>
-                    <button class="chip-btn" data-add-ui-comp="action-history">+ History</button>
-                    <button class="chip-btn" data-add-ui-comp="card">+ Card</button>
-                    <button class="chip-btn" data-add-ui-comp="carousel">+ Carousel</button>
-                    <button class="chip-btn" data-add-ui-comp="metrics">+ Metrics</button>
-                    <button class="chip-btn" data-add-ui-comp="table">+ Table</button>
-                    <button class="chip-btn" data-add-ui-comp="dialog">+ Dialog</button>
-                    <button class="chip-btn" data-add-ui-comp="menu">+ Menu</button>
-                    <button class="chip-btn" data-add-ui-comp="alert">+ Alert</button>
-                    <button class="chip-btn" data-add-ui-comp="icon">+ Icon</button>
-                    <button class="chip-btn" data-add-ui-comp="run-progress">+ Progress</button>
-                    <button class="chip-btn" data-add-ui-comp="console">+ Console</button>
-                  </div>
-                </div>
-              </details>
-
-              <details class="ui-drawer" style="flex: 1;">
-                <summary class="ui-drawer-summary">Title &amp; Style</summary>
-                <div class="ui-drawer-content" style="display: flex; flex-direction: column; gap: 6px;">
-                  <div>
-                    <label for="uiTitleInput" style="font-size: 10px; margin-bottom: 2px;">Title</label>
-                    <input type="text" id="uiTitleInput" placeholder="Dashboard Title..." style="padding: 4px 6px; font-size: 11px;" />
-                  </div>
-                  <div>
-                    <label for="uiThemeInspirationInput" style="font-size: 10px; margin-bottom: 2px;">Style Prompt</label>
-                    <input type="text" id="uiThemeInspirationInput" placeholder="e.g. minimalist slate, terracotta accents..." style="padding: 4px 6px; font-size: 11px;" />
-                  </div>
-                  <button id="btnAiStyleUi" class="btn btn-primary" style="padding: 4px 8px; font-size: 11px; justify-content: center;">
-                    Apply Style
-                  </button>
-                </div>
-              </details>
             </div>
           </div>
 
-          <div class="preview-popup-frame">
-            <div id="renderedDynamicUi"></div>
-          </div>
-        </div>
-
-        <!-- Subview B: Live Agent Test Runner & Console -->
-        <div id="runnerContainer" style="display: none; flex: 1; flex-direction: column; overflow: hidden;">
-          <div style="padding: 10px 14px; background: var(--color-card-base); border-bottom: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 8px;">
-            <div class="field-row">
+          <!-- Subview B: Live Agent Test Runner -->
+          <div id="runnerContainer" style="display: none; flex: 1; flex-direction: column; overflow: hidden;">
+            <div style="padding: 12px 14px; background: var(--studio-surface); border-bottom: 1px solid var(--studio-border); display: flex; flex-direction: column; gap: 8px;">
+              <div class="field-row">
+                <div>
+                  <label for="runnerTriggerSelect">Simulated Trigger</label>
+                  <select id="runnerTriggerSelect">
+                    <option value="manual">manual (User clicks Run)</option>
+                    <option value="install">install (First installed)</option>
+                    <option value="update">update (Extension updated)</option>
+                    <option value="startup">startup (Browser launched)</option>
+                    <option value="alarm">alarm (Periodic tick)</option>
+                    <option value="ui-opened">ui-opened (Popup/Sidepanel)</option>
+                  </select>
+                </div>
+                <div style="display: flex; align-items: flex-end;">
+                  <button type="button" id="btnRunLiveTest" class="btn btn-primary" style="width: 100%;">Run Live Test</button>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <label class="composer-check" title="Simulate mutating Chrome API calls without modifying real tabs, bookmarks, rules, or cookies">
+                  <input type="checkbox" id="runnerDryRunToggle" />
+                  <span>Dry-run (safe mock)</span>
+                </label>
+                <span id="runnerDryRunBadge" class="dry-run-badge" style="display: none;">DRY-RUN</span>
+              </div>
               <div>
-                <label for="runnerTriggerSelect">Simulated Trigger</label>
-                <select id="runnerTriggerSelect">
-                  <option value="manual">manual (User clicks Run)</option>
-                  <option value="install">install (Extension first installed)</option>
-                  <option value="update">update (Extension updated)</option>
-                  <option value="startup">startup (Browser launched)</option>
-                  <option value="alarm">alarm (Scheduled periodic tick)</option>
-                  <option value="ui-opened">ui-opened (Popup or Sidepanel opened)</option>
+                <label for="runnerCustomMessage">Optional Custom Input</label>
+                <input type="text" id="runnerCustomMessage" placeholder="Leave empty for trigger default, or enter a test instruction..." />
+              </div>
+            </div>
+
+            <div style="padding: 6px 12px; background: var(--studio-bg); border-bottom: 1px solid var(--studio-border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;">
+              <div style="display: flex; align-items: center; gap: 6px; flex: 1;">
+                <select id="logFilterSelect" style="width: auto; padding: 3px 8px; font-size: 11px;">
+                  <option value="all">All Logs</option>
+                  <option value="error">Errors Only</option>
+                  <option value="tools">Tool Calls &amp; Results</option>
+                  <option value="steps">Steps &amp; Output</option>
                 </select>
+                <input type="text" id="logSearchInput" placeholder="Filter logs..." style="padding: 3px 8px; font-size: 11px; flex: 1; min-width: 80px;" />
               </div>
-              <div style="display: flex; align-items: flex-end;">
-                <button id="btnRunLiveTest" class="btn btn-primary" style="width: 100%; justify-content: center;">
-                  Run Live Test
-                </button>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <button type="button" id="btnExpandAllLogs" class="chip-btn">Expand</button>
+                <button type="button" id="btnCollapseAllLogs" class="chip-btn">Collapse</button>
+                <button type="button" id="btnCopyAllLogs" class="chip-btn">Copy</button>
+                <button type="button" id="btnClearLogs" class="chip-btn">Clear</button>
               </div>
             </div>
-            <div>
-              <label for="runnerCustomMessage">Optional Custom User Input</label>
-              <input type="text" id="runnerCustomMessage" placeholder="Leave empty for trigger default, or type specific task..." />
+
+            <div id="runnerConsole" class="runner-console">
+              <div style="color: #64748b; font-style: italic;">Live agent telemetry ready. Click "Run Live Test" to execute against live browser tabs &amp; tools.</div>
             </div>
           </div>
 
-          <!-- Structured Log Controls Toolbar -->
-          <div style="padding: 6px 12px; background: var(--color-card-muted); border-bottom: 1px solid var(--color-border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;">
-            <div style="display: flex; align-items: center; gap: 6px; flex: 1;">
-              <select id="logFilterSelect" style="width: auto; padding: 2px 6px; font-size: 11px;">
-                <option value="all">All Logs</option>
-                <option value="error">Errors Only</option>
-                <option value="tools">Tool Calls &amp; Results</option>
-                <option value="steps">Steps &amp; Output</option>
-              </select>
-              <input type="text" id="logSearchInput" placeholder="Filter logs..." style="padding: 2px 8px; font-size: 11px; flex: 1; min-width: 80px;" />
+          <!-- Subview C: Interactive AI Refinement Chat -->
+          <div id="chatContainer" class="chat-container" style="display: none;">
+            <div class="chat-header-bar">
+              <div style="display: flex; align-items: center; gap: 7px;">
+                <span style="font-weight: 700; color: var(--studio-accent);">Prompt Assistant</span>
+                <span id="chatActiveProjectName" class="badge-tag">Current Project</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <label class="composer-check">
+                  <input type="checkbox" id="chatIncludeLogs" checked />
+                  <span>Attach test logs</span>
+                </label>
+                <button type="button" id="btnClearChat" class="chip-btn">Clear</button>
+              </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 4px;">
-              <button id="btnExpandAllLogs" class="chip-btn" title="Expand all JSON trees">Expand</button>
-              <button id="btnCollapseAllLogs" class="chip-btn" title="Collapse all JSON trees">Collapse</button>
-              <button id="btnCopyAllLogs" class="chip-btn" title="Copy all logs formatted">Copy</button>
-              <button id="btnClearLogs" class="chip-btn" title="Clear console">Clear</button>
-            </div>
-          </div>
 
-          <div id="runnerConsole" class="runner-console">
-            <div style="color: #71717a; font-style: italic;">Live agent telemetry console ready. Click "Run Live Test" to simulate execution against real browser tabs &amp; tools.</div>
-          </div>
-        </div>
+            <div id="chatMessagesList" class="chat-messages">
+              <div class="chat-bubble assistant">
+                <div><strong>Prompt Assistant</strong></div>
+                <div>Ask me to debug test errors, speed up runs with <code>code_mode</code> batching, add UI components, or adjust permissions.</div>
+              </div>
+            </div>
 
-        <!-- Subview C: Interactive AI Refinement Chat -->
-        <div id="chatContainer" class="chat-container" style="display: none;">
-          <div class="chat-header-bar">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-weight: 700; color: var(--color-accent);">Prompt Assistant</span>
-              <span id="chatActiveProjectName" class="badge-tag">Current Project</span>
-            </div>
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <label style="display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--color-text-muted); cursor: pointer; margin: 0;">
-                <input type="checkbox" id="chatIncludeLogs" checked />
-                <span>Attach test logs</span>
-              </label>
-              <button id="btnClearChat" class="chip-btn" title="Clear conversation history">Clear</button>
-            </div>
-          </div>
-
-          <div id="chatMessagesList" class="chat-messages">
-            <div class="chat-bubble assistant">
-              <div><strong>Welcome to Prompt Assistant!</strong></div>
-              <div>I can help you debug errors, optimize prompts for high-speed <code>code_mode</code> batching, add UI components, or configure host permissions.</div>
-              <div style="font-size: 11px; color: var(--color-text-muted);">Try asking: <em>"I get a timeout error on tabs, please optimize with code_mode"</em> or <em>"Grant access to all URLs and add an undo toast"</em>.</div>
+            <div class="chat-input-bar">
+              <div class="chat-quick-chips">
+                <button type="button" class="chip-btn" data-chat-suggest="Fix latest error from Test Runner">Fix Test Error</button>
+                <button type="button" class="chip-btn" data-chat-suggest="Speed up execution with code_mode parallel batching">Optimize with code_mode</button>
+                <button type="button" class="chip-btn" data-chat-suggest="Add tab.canScript check to avoid restricted pages">Add canScript guard</button>
+                <button type="button" class="chip-btn" data-chat-suggest="Grant <all_urls> and add undo button">Add Undo &amp; URL access</button>
+              </div>
+              <div style="display: flex; gap: 6px; align-items: flex-end;">
+                <textarea id="chatInput" placeholder="Ask to refine, fix an error, or improve this extension..." style="min-height: 44px; max-height: 110px; font-size: 12.5px; padding: 8px 10px;"></textarea>
+                <button type="button" id="btnChatSend" class="btn btn-primary" style="height: 44px; padding: 0 14px;">Send</button>
+              </div>
+              <div id="chatProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--studio-accent); font-family: var(--pib-font-mono);"></div>
             </div>
           </div>
-
-          <div class="chat-input-bar">
-            <div class="chat-quick-chips">
-              <button class="chip-btn" data-chat-suggest="Fix latest error from Test Runner">Fix Test Error</button>
-              <button class="chip-btn" data-chat-suggest="Speed up execution with code_mode parallel batching">Speed up with code_mode</button>
-              <button class="chip-btn" data-chat-suggest="Add tab.canScript check to avoid restricted pages">Add canScript guard</button>
-              <button class="chip-btn" data-chat-suggest="Grant <all_urls> and add undo button">Grant all_urls &amp; Undo</button>
-            </div>
-            <div style="display: flex; gap: 6px; align-items: flex-end;">
-              <textarea id="chatInput" placeholder="Ask to refine, fix an error, or improve this extension..." style="min-height: 48px; max-height: 120px; font-size: 12px; padding: 6px 10px;"></textarea>
-              <button id="btnChatSend" class="btn btn-primary" style="padding: 8px 14px; height: 48px;">
-                Send
-              </button>
-            </div>
-            <div id="chatProgressText" role="status" aria-live="polite" style="display: none; font-size: 10.5px; color: var(--color-accent); font-family: var(--pib-font-mono);"></div>
-          </div>
-        </div>
-      </aside>
-    </main>
+        </aside>
+      </main>
+    </div>
 
     <!-- Toast Feedback -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>

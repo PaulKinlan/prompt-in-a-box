@@ -37,6 +37,84 @@ function readingListApi(): ReadingListApi | undefined {
   return (chrome as unknown as { readingList?: ReadingListApi }).readingList;
 }
 
+interface WebRequestDetails {
+  requestId?: string;
+  tabId?: number;
+  url?: string;
+  method?: string;
+  type?: string;
+  statusCode?: number;
+  fromCache?: boolean;
+  error?: string;
+  timeStamp?: number;
+}
+interface WebRequestEvent {
+  addListener(cb: (details: WebRequestDetails) => void, filter: { urls: string[] }): void;
+  removeListener(cb: (details: WebRequestDetails) => void): void;
+}
+interface WebRequestApi {
+  onCompleted?: WebRequestEvent;
+  onErrorOccurred?: WebRequestEvent;
+}
+function webRequestApi(): WebRequestApi | undefined {
+  return (chrome as unknown as { webRequest?: WebRequestApi }).webRequest;
+}
+
+interface DnrMatchedRuleInfo {
+  rule?: { ruleId?: number; rulesetId?: string };
+  request?: {
+    requestId?: string;
+    tabId?: number;
+    url?: string;
+    method?: string;
+    type?: string;
+  };
+}
+interface DnrApi {
+  onRuleMatchedDebug?: {
+    addListener(cb: (info: DnrMatchedRuleInfo) => void): void;
+    removeListener(cb: (info: DnrMatchedRuleInfo) => void): void;
+  };
+}
+function declarativeNetRequestApi(): DnrApi | undefined {
+  return (chrome as unknown as { declarativeNetRequest?: DnrApi }).declarativeNetRequest;
+}
+
+function boundEventValue(value: unknown, maxChars = 4096): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean' || typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    return value.length > maxChars ? `${value.slice(0, maxChars)}…` : value;
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) return null;
+    if (serialized.length <= maxChars) {
+      return JSON.parse(serialized);
+    }
+    return { truncated: true, preview: `${serialized.slice(0, maxChars)}…` };
+  } catch {
+    return String(value).slice(0, maxChars);
+  }
+}
+
+function filterSyncStorageChanges(
+  changes: Record<string, chrome.storage.StorageChange> | undefined,
+): Record<string, { oldValue?: unknown; newValue?: unknown }> | null {
+  if (!changes || typeof changes !== 'object') return null;
+  const filtered: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
+  let count = 0;
+  for (const [key, change] of Object.entries(changes)) {
+    if (key.startsWith('__pib_') || key.startsWith('state:__pib_')) continue;
+    filtered[key] = {
+      ...(change && 'oldValue' in change ? { oldValue: boundEventValue(change.oldValue, 1024) } : {}),
+      ...(change && 'newValue' in change ? { newValue: boundEventValue(change.newValue, 1024) } : {}),
+    };
+    count++;
+  }
+  return count > 0 ? filtered : null;
+}
+
 export interface EventSource {
   id: string;
   permission: string | null;
@@ -166,6 +244,75 @@ export const IMMEDIATE_SOURCES: EventSource[] = [
       };
     },
   ),
+  source(
+    'omnibox.onInputChanged',
+    null,
+    true,
+    () => (chrome as unknown as { omnibox?: typeof chrome.omnibox }).omnibox?.onInputChanged,
+    (emit) => {
+      const api = (chrome as unknown as { omnibox?: typeof chrome.omnibox }).omnibox;
+      if (!api?.onInputChanged) return () => {};
+      const h = (text: string) => {
+        try {
+          emit({ text: typeof text === 'string' ? text.slice(0, 500) : '' });
+        } catch {}
+      };
+      api.onInputChanged.addListener(h);
+      return () => {
+        try {
+          api.onInputChanged?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  // Note: action.onClicked only fires when no default popup is set or popup is cleared via chrome.action.setPopup({ popup: '' }).
+  source(
+    'action.onClicked',
+    null,
+    true,
+    () => chrome.action?.onClicked,
+    (emit) => {
+      const api = chrome.action;
+      if (!api?.onClicked) return () => {};
+      const h = (tab: chrome.tabs.Tab) =>
+        emit({
+          tab: tab
+            ? { id: tab.id, url: tab.url, title: tab.title, windowId: tab.windowId }
+            : null,
+        });
+      api.onClicked.addListener(h);
+      return () => {
+        try {
+          api.onClicked?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'runtime.onMessageExternal',
+    null,
+    true,
+    () => chrome.runtime?.onMessageExternal,
+    (emit) => {
+      const api = chrome.runtime;
+      if (!api?.onMessageExternal) return () => {};
+      const h = (message: unknown, sender: chrome.runtime.MessageSender) => {
+        try {
+          emit({
+            senderId: sender?.id ?? null,
+            url: sender?.url ?? sender?.tab?.url ?? null,
+            message: boundEventValue(message, 4096),
+          });
+        } catch {}
+      };
+      api.onMessageExternal.addListener(h);
+      return () => {
+        try {
+          api.onMessageExternal?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
 ];
 
 // ─── Queued sources ────────────────────────────────────────────────
@@ -239,6 +386,54 @@ export const QUEUED_SOURCES: EventSource[] = [
       return () => {
         try {
           chrome.tabs?.onActivated?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'tabs.onAttached',
+    'tabs',
+    false,
+    () => chrome.tabs?.onAttached,
+    (emit) => {
+      const h = (tabId: number, info: chrome.tabs.OnAttachedInfo) =>
+        emit({ tabId, newWindowId: info.newWindowId, newPosition: info.newPosition });
+      chrome.tabs?.onAttached?.addListener(h);
+      return () => {
+        try {
+          chrome.tabs?.onAttached?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'tabs.onDetached',
+    'tabs',
+    false,
+    () => chrome.tabs?.onDetached,
+    (emit) => {
+      const h = (tabId: number, info: chrome.tabs.OnDetachedInfo) =>
+        emit({ tabId, oldWindowId: info.oldWindowId, oldPosition: info.oldPosition });
+      chrome.tabs?.onDetached?.addListener(h);
+      return () => {
+        try {
+          chrome.tabs?.onDetached?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'tabs.onMoved',
+    'tabs',
+    false,
+    () => chrome.tabs?.onMoved,
+    (emit) => {
+      const h = (tabId: number, info: chrome.tabs.OnMovedInfo) =>
+        emit({ tabId, windowId: info.windowId, fromIndex: info.fromIndex, toIndex: info.toIndex });
+      chrome.tabs?.onMoved?.addListener(h);
+      return () => {
+        try {
+          chrome.tabs?.onMoved?.removeListener(h);
         } catch {}
       };
     },
@@ -415,6 +610,29 @@ export const QUEUED_SOURCES: EventSource[] = [
     },
   ),
   source(
+    'windows.onBoundsChanged',
+    null,
+    false,
+    () => chrome.windows?.onBoundsChanged,
+    (emit) => {
+      const h = (w: chrome.windows.Window) =>
+        emit({
+          windowId: w.id,
+          state: w.state,
+          left: w.left,
+          top: w.top,
+          width: w.width,
+          height: w.height,
+        });
+      chrome.windows?.onBoundsChanged?.addListener(h);
+      return () => {
+        try {
+          chrome.windows?.onBoundsChanged?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
     'webNavigation.onCompleted',
     'webNavigation',
     false,
@@ -561,6 +779,267 @@ export const QUEUED_SOURCES: EventSource[] = [
       return () => {
         try {
           api.onRemoved?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'cookies.onChanged',
+    'cookies',
+    false,
+    () => (chrome as unknown as { cookies?: typeof chrome.cookies }).cookies?.onChanged,
+    (emit) => {
+      const api = (chrome as unknown as { cookies?: typeof chrome.cookies }).cookies;
+      if (!api?.onChanged) return () => {};
+      const h = (changeInfo: chrome.cookies.CookieChangeInfo) => {
+        const c = changeInfo?.cookie;
+        // Never emit raw cookie.value to avoid exposing session tokens in event logs
+        emit({
+          removed: Boolean(changeInfo?.removed),
+          cause: changeInfo?.cause ?? null,
+          cookie: c
+            ? {
+                name: c.name,
+                domain: c.domain,
+                path: c.path,
+                secure: c.secure,
+                httpOnly: c.httpOnly,
+                sameSite: c.sameSite,
+              }
+            : null,
+        });
+      };
+      api.onChanged.addListener(h);
+      return () => {
+        try {
+          api.onChanged?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'storage.sync.onChanged',
+    null,
+    false,
+    () => chrome.storage?.sync?.onChanged ?? chrome.storage?.onChanged,
+    (emit) => {
+      const syncOnChanged = chrome.storage?.sync?.onChanged;
+      if (syncOnChanged && typeof syncOnChanged.addListener === 'function') {
+        const h = (changes: Record<string, chrome.storage.StorageChange>) => {
+          const filtered = filterSyncStorageChanges(changes);
+          if (!filtered) return;
+          emit({ areaName: 'sync', keys: Object.keys(filtered), changes: filtered });
+        };
+        syncOnChanged.addListener(h);
+        return () => {
+          try {
+            syncOnChanged.removeListener(h);
+          } catch {}
+        };
+      }
+      const globalOnChanged = chrome.storage?.onChanged;
+      if (!globalOnChanged || typeof globalOnChanged.addListener !== 'function') {
+        return () => {};
+      }
+      const h = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+        if (areaName !== 'sync') return;
+        const filtered = filterSyncStorageChanges(changes);
+        if (!filtered) return;
+        emit({ areaName: 'sync', keys: Object.keys(filtered), changes: filtered });
+      };
+      globalOnChanged.addListener(h);
+      return () => {
+        try {
+          globalOnChanged.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'webRequest.onCompleted',
+    'webRequest',
+    false,
+    () => webRequestApi()?.onCompleted,
+    (emit) => {
+      const ev = webRequestApi()?.onCompleted;
+      if (!ev) return () => {};
+      const h = (d: WebRequestDetails) =>
+        emit({
+          requestId: d.requestId,
+          tabId: d.tabId,
+          url: d.url,
+          method: d.method,
+          type: d.type,
+          statusCode: d.statusCode,
+          fromCache: d.fromCache,
+          timeStamp: d.timeStamp,
+        });
+      try {
+        ev.addListener(h, { urls: ['<all_urls>'] });
+      } catch {
+        return () => {};
+      }
+      return () => {
+        try {
+          ev.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'webRequest.onErrorOccurred',
+    'webRequest',
+    false,
+    () => webRequestApi()?.onErrorOccurred,
+    (emit) => {
+      const ev = webRequestApi()?.onErrorOccurred;
+      if (!ev) return () => {};
+      const h = (d: WebRequestDetails) =>
+        emit({
+          requestId: d.requestId,
+          tabId: d.tabId,
+          url: d.url,
+          method: d.method,
+          type: d.type,
+          error: d.error,
+          fromCache: d.fromCache,
+          timeStamp: d.timeStamp,
+        });
+      try {
+        ev.addListener(h, { urls: ['<all_urls>'] });
+      } catch {
+        return () => {};
+      }
+      return () => {
+        try {
+          ev.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'declarativeNetRequest.onRuleMatchedDebug',
+    'declarativeNetRequestFeedback',
+    false,
+    () => declarativeNetRequestApi()?.onRuleMatchedDebug,
+    (emit) => {
+      const ev = declarativeNetRequestApi()?.onRuleMatchedDebug;
+      if (!ev) return () => {};
+      const h = (info: DnrMatchedRuleInfo) =>
+        emit({
+          rule: info?.rule
+            ? { ruleId: info.rule.ruleId, rulesetId: info.rule.rulesetId }
+            : null,
+          request: info?.request
+            ? {
+                requestId: info.request.requestId,
+                tabId: info.request.tabId,
+                url: info.request.url,
+                method: info.request.method,
+                type: info.request.type,
+              }
+            : null,
+        });
+      try {
+        ev.addListener(h);
+      } catch {
+        return () => {};
+      }
+      return () => {
+        try {
+          ev.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'management.onEnabled',
+    'management',
+    false,
+    () => chrome.management?.onEnabled,
+    (emit) => {
+      const api = chrome.management;
+      if (!api?.onEnabled) return () => {};
+      const h = (info: chrome.management.ExtensionInfo) =>
+        emit({
+          id: info.id,
+          name: info.name,
+          enabled: info.enabled,
+          version: info.version,
+          type: info.type,
+        });
+      api.onEnabled.addListener(h);
+      return () => {
+        try {
+          api.onEnabled?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'management.onDisabled',
+    'management',
+    false,
+    () => chrome.management?.onDisabled,
+    (emit) => {
+      const api = chrome.management;
+      if (!api?.onDisabled) return () => {};
+      const h = (info: chrome.management.ExtensionInfo) =>
+        emit({
+          id: info.id,
+          name: info.name,
+          enabled: info.enabled,
+          version: info.version,
+          type: info.type,
+        });
+      api.onDisabled.addListener(h);
+      return () => {
+        try {
+          api.onDisabled?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'management.onInstalled',
+    'management',
+    false,
+    () => chrome.management?.onInstalled,
+    (emit) => {
+      const api = chrome.management;
+      if (!api?.onInstalled) return () => {};
+      const h = (info: chrome.management.ExtensionInfo) =>
+        emit({
+          id: info.id,
+          name: info.name,
+          enabled: info.enabled,
+          version: info.version,
+          type: info.type,
+        });
+      api.onInstalled.addListener(h);
+      return () => {
+        try {
+          api.onInstalled?.removeListener(h);
+        } catch {}
+      };
+    },
+  ),
+  source(
+    'notifications.onClosed',
+    'notifications',
+    false,
+    () => chrome.notifications?.onClosed,
+    (emit) => {
+      const api = chrome.notifications;
+      if (!api?.onClosed) return () => {};
+      const h = (id: string, byUser: boolean) => {
+        if (typeof id === 'string' && id.startsWith('artifact-')) return;
+        emit({ notificationId: id, byUser });
+      };
+      api.onClosed.addListener(h);
+      return () => {
+        try {
+          api.onClosed?.removeListener(h);
         } catch {}
       };
     },

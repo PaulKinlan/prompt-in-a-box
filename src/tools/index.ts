@@ -92,6 +92,7 @@ import {
   systemDisplayInfo,
 } from './browser-extra';
 import { codeMode, codeScripts } from './code-mode';
+import { chromeDiscover, chromeCall, permissionRequestPrompt } from './chrome-api';
 
 /**
  * Map Chrome permission → tools it unlocks.
@@ -100,6 +101,9 @@ const TOOLS_BY_PERMISSION: Record<string, ToolRegistry> = {
   __always__: {
     code_mode: codeMode,
     code_scripts: codeScripts,
+    chrome_discover: chromeDiscover,
+    chrome_call: chromeCall,
+    permission_request: permissionRequestPrompt,
     storage_get: storageGet,
     storage_set: storageSet,
     opfs_read: opfsRead,
@@ -245,14 +249,177 @@ function isApiAvailable(perm: string): boolean {
   return true;
 }
 
+/**
+ * Compact core tools always exposed in smart-scoped LLM runs.
+ * All other granted Chrome APIs remain accessible via `chrome_discover`,
+ * `chrome_call`, and `code_mode` (which always gets the full tool registry).
+ */
+const CORE_ALWAYS_TOOLS = new Set<string>([
+  'code_mode',
+  'code_scripts',
+  'chrome_discover',
+  'chrome_call',
+  'permission_request',
+  'storage_get',
+  'storage_set',
+  'opfs_read',
+  'opfs_write',
+  'opfs_list',
+  'artifact_create',
+  'ui_update',
+  'action_history',
+  'action_undo',
+]);
+
+const TAB_LIST_SCOPE_RE =
+  /\b(?:tabs?|pages?|urls?|windows?|tab\s*groups?|browsers?|domains?|articles?|browsing)\b|tab_/i;
+
+const TAB_READ_SCOPE_RE =
+  /\b(?:tabs?|pages?|urls?|articles?|scrape|summariz\w*|summaris\w*|extract|sentiment|reading\s+time|page\s+content|selected\s+text|selection|browsing)\b|tab_read|read_page/i;
+
+const TAB_MANAGEMENT_GENERAL_RE =
+  /\b(?:tab\s*(?:manager|organizer|hygiene|cleanup|triage|sorter|sorting)|manage\s*tabs?|organize\s*tabs?|sorting\s*hat|workspace\s*tabs?)\b/i;
+
+const TAB_TOOL_KEYWORDS: Record<string, RegExp> = {
+  tab_close:
+    /\b(?:close\s+(?:the\s+|all\s+|non-pinned\s+|stale\s+|duplicate\s+|distract\w*\s+|idle\s+)?tabs?|closing\s+tabs?|dedupe\s+tabs?|stale\s+tabs?|distraction\s+domain|prune\s+tabs?)\b|tab_close/i,
+  tab_open:
+    /\b(?:open\s+(?:a\s+|the\s+)?(?:new\s+)?tab|new\s+tab|create\s+(?:a\s+)?tab|reopen\s+tab|launch\s+tab)\b|tab_open/i,
+  tab_focus:
+    /\b(?:focus\s+(?:a\s+|the\s+)?tab|switch\s+(?:to\s+)?(?:a\s+|the\s+)?tab|activate\s+(?:a\s+|the\s+)?tab|bring\s+tab\s+to\s+front)\b|tab_focus/i,
+  tab_navigate:
+    /\b(?:navigate\s+(?:a\s+|the\s+)?tab|redirect\s+(?:a\s+|the\s+)?tab|load\s+url\s+in\s+tab)\b|tab_navigate/i,
+  tab_duplicate: /\b(?:duplicate\s+(?:a\s+|the\s+)?tab|clone\s+tab)\b|tab_duplicate/i,
+  tab_move:
+    /\b(?:move\s+(?:a\s+|the\s+)?tabs?|reorder\s+tabs?|rearrange\s+tabs?|sort\s+tabs?)\b|tab_move/i,
+  tab_mute: /\b(?:mute|unmute)\s+(?:a\s+|the\s+)?tabs?\b|tab_mute/i,
+  tab_pin:
+    /\b(?:auto[- ]?pin|pin(?:ned|ning)?\s+(?:a\s+|the\s+|favorite\s+|favourite\s+)?tabs?|unpin\s+tabs?|automatically\s+pinned|manage\s+pins)\b|tab_pin/i,
+};
+
+const CAPTURE_PAGE_RE =
+  /\b(?:full\s+page\s+html|raw\s+html|page\s+html\s+snapshot|chrome\.scripting)\b|capture_page/i;
+
+const TAB_SCREENSHOT_RE =
+  /\b(?:screenshots?|screen\s*shots?|photo\s+album|captureVisibleTab)\b|tab_screenshot/i;
+
+const PAGE_ACTION_DOM_TOOLS = new Set<string>([
+  'find_elements',
+  'click_element',
+  'type_text',
+  'select_option',
+  'scroll_page',
+  'wait_for',
+  'extract_tables',
+]);
+
+const PAGE_ACTION_DOM_RE =
+  /\b(?:click\s+(?:the|a|on)|fill\s+(?:in|out)|type\s+(?:text|into)|select\s+option|scroll\s+(?:the\s+)?page|css\s+selector|queryselector|dom\s+elements?|extract\s+tables?|web\s+form|submit\s+(?:the\s+)?form|page\s+elements?|interact\s+with\s+(?:the\s+)?page)\b|find_elements|click_element|type_text|select_option|scroll_page|wait_for|extract_tables/i;
+
+const WINDOW_TOOLS_RE =
+  /\b(?:browser\s+windows?|multi-window|new\s+window|resize\s+window|popup\s+window|windowid|all\s+windows|across\s+windows)\b|window_(?:list|create|close|focus|resize)/i;
+
+const BUCKET_SCOPE_PATTERNS: Record<string, RegExp> = {
+  tabGroups:
+    /\b(?:tab\s*groups?|tabgroups?|ungroup|group\s+(?:open\s+|related\s+)?tabs?|group\s+tabs?\s+by|tab\s+clusters?|sorting\s*hat)\b|tab_group/i,
+  idle: /\b(?:user\s+is\s+idle|idle\s+for|idle\s+state|idle\.onStateChanged|chrome\.idle|inactivity|afk)\b|idle_query|`idle`/i,
+  notifications:
+    /\b(?:notif\w*|desktop\s+alert|show\s+an?\s+alert|remind\s+the\s+user)\b|notification_show|`notifications`/i,
+  bookmarks: /\b(?:bookmarks?|bookmarked|bookmarking|bookmarks\s+bar)\b|bookmark_|`bookmarks`/i,
+  history:
+    /\b(?:browsing\s+history|browser\s+history|visit(?:ed)?\s+history|recently\s+visited|daily\s+summary|chrome\.history)\b|history_search|`history`/i,
+  alarms:
+    /\b(?:set\s+an?\s+alarm|create\s+an?\s+alarm|clear\s+(?:an?\s+)?alarm|one-shot\s+alarm|chrome\.alarms|snooze|timers?)\b|alarm_(?:set|list|clear)/i,
+  downloads: /\b(?:downloads?|downloaded|downloading|downloads\.onCreated)\b|download_|`downloads`/i,
+  contextMenus:
+    /\b(?:context\s*menus?|contextmenus?|right[- ]click|menu\s*item|contextMenus\.onClicked)\b|context_menu_|`contextMenus`/i,
+  readingList:
+    /\b(?:reading\s*list|readinglist|read\s*(?:it\s*)?later)\b|reading_list_|`readingList`/i,
+  clipboardWrite: /\b(?:clipboard|copy\s+(?:to|the|it)|copied\s+to\s+clipboard|paste)\b|clipboard_write|`clipboardWrite`/i,
+  sessions:
+    /\b(?:recently\s+closed|restore\s+(?:tab|session|from)|reopen\s+(?:closed|tab)|chrome\.sessions)\b|sessions_|`sessions`/i,
+  topSites: /\b(?:top\s*sites?|topsites|most\s*visited|frequently\s*visited)\b|top_sites|`topSites`/i,
+  cookies: /\b(?:cookies?|auth\s*cookie|session\s*cookie|chrome\.cookies)\b|cookies_|`cookies`/i,
+  browsingData:
+    /\b(?:browsing\s*data|browsingdata|clear\s*cache|clear\s*history|clear\s*cookies|wipe\s+browsing)\b|browsing_data_|`browsingData`/i,
+  pageCapture:
+    /\b(?:mhtml|page\s*capture|pagecapture|archive\s*page|save\s*page\s*as)\b|page_capture_|`pageCapture`/i,
+  search: /\b(?:browser\s*search|default\s*search|search\s*engine|chrome\.search)\b|browser_search|`search`/i,
+  tts: /\b(?:tts|text[- ]to[- ]speech|speak\s+aloud|read\s*aloud|chrome\.tts)\b|tts_|`tts`/i,
+  power: /\b(?:keep\s*awake|prevent\s*sleep|display\s*awake|chrome\.power)\b|power_keep_awake|`power`/i,
+  management:
+    /\b(?:extensions?\s*list|installed\s*extensions?|chrome\.management)\b|extensions_list|`management`/i,
+  webNavigation:
+    /\b(?:webnavigation|web\s*navigation|subframes?|iframes?|chrome\.webNavigation)\b|web_navigation_|`webNavigation`/i,
+  'system.cpu': /\b(?:system\.cpu|cpu\s+usage|cpu\s+info|processor\s+info)\b|system_cpu_info|`system\.cpu`/i,
+  'system.memory': /\b(?:system\.memory|ram\s+usage|available\s+memory|system\s+memory)\b|system_memory_info|`system\.memory`/i,
+  'system.storage':
+    /\b(?:system\.storage|storage\s+devices?|attached\s+drives?|disk\s+space)\b|system_storage_info|`system\.storage`/i,
+  'system.display':
+    /\b(?:system\.display|monitor\s+layout|display\s+info|screen\s+resolution)\b|system_display_info|`system\.display`/i,
+};
+
+function shouldIncludeToolInScopedSet(
+  perm: string,
+  toolName: string,
+  promptLower: string,
+): boolean {
+  if (CORE_ALWAYS_TOOLS.has(toolName)) return true;
+  if (toolName === 'action_toast') return true;
+  if (promptLower.includes(toolName.toLowerCase())) return true;
+  if (perm !== '__always__' && promptLower.includes(`chrome.${perm.toLowerCase()}`)) return true;
+
+  if (perm === '__always__') {
+    // Remaining __always__ tools are window_* tools
+    return WINDOW_TOOLS_RE.test(promptLower);
+  }
+
+  if (perm === 'tabs') {
+    if (toolName === 'tab_list') {
+      return TAB_LIST_SCOPE_RE.test(promptLower);
+    }
+    if (TAB_MANAGEMENT_GENERAL_RE.test(promptLower)) {
+      return true;
+    }
+    const kwRe = TAB_TOOL_KEYWORDS[toolName];
+    return Boolean(kwRe && kwRe.test(promptLower));
+  }
+
+  if (perm === 'scripting') {
+    if (toolName === 'tab_read') {
+      return TAB_READ_SCOPE_RE.test(promptLower);
+    }
+    if (toolName === 'capture_page') {
+      return CAPTURE_PAGE_RE.test(promptLower);
+    }
+    if (toolName === 'tab_screenshot') {
+      return TAB_SCREENSHOT_RE.test(promptLower);
+    }
+    if (PAGE_ACTION_DOM_TOOLS.has(toolName)) {
+      return PAGE_ACTION_DOM_RE.test(promptLower);
+    }
+  }
+
+  const bucketRe = BUCKET_SCOPE_PATTERNS[perm];
+  return Boolean(bucketRe && bucketRe.test(promptLower));
+}
+
+export interface BuildToolSetOptions {
+  scope?: 'auto' | 'full';
+}
+
 export { toPiAgentTools, type ToolDefinition, type ToolRegistry };
 
-export async function buildToolSet(promptText?: string): Promise<ToolRegistry> {
+export async function buildToolSet(
+  promptText?: string,
+  options?: BuildToolSetOptions,
+): Promise<ToolRegistry> {
   const granted = new Set(await listGrantedPermissions());
   const staticCfg = await getStaticConfig().catch(() => null);
   const blockedPerms = new Set(staticCfg?.permissions?.blocked || []);
   const allowedPerms = staticCfg?.permissions?.allowed ? new Set(staticCfg.permissions.allowed) : null;
-  const promptLower = (promptText || '').toLowerCase();
+  const promptLower = (promptText || '').trim().toLowerCase();
+  const useScopedTools = options?.scope !== 'full' && promptLower.length > 0;
 
   const tools: ToolRegistry = {};
 
@@ -263,6 +430,9 @@ export async function buildToolSet(promptText?: string): Promise<ToolRegistry> {
 
     for (const [toolName, toolObj] of Object.entries(bucket)) {
       if (isGranted && isAvailable) {
+        if (useScopedTools && !shouldIncludeToolInScopedSet(perm, toolName, promptLower)) {
+          continue;
+        }
         tools[toolName] = {
           ...toolObj,
           execute: async (args, options) => {
@@ -296,6 +466,15 @@ export async function buildToolSet(promptText?: string): Promise<ToolRegistry> {
     }
   }
   return tools;
+}
+
+/**
+ * Builds the full, unscoped set of granted tools for `code_mode` scripts and
+ * saved `code_scripts` routines so `tools.<name>` always works regardless of
+ * LLM-level tool schema scoping.
+ */
+export async function buildCodeModeToolSet(promptText?: string): Promise<ToolRegistry> {
+  return await buildToolSet(promptText, { scope: 'full' });
 }
 
 async function listGrantedPermissions(): Promise<string[]> {

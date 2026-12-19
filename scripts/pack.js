@@ -247,9 +247,15 @@ if (exampleName) {
     cpSync(f, join(STAGING_DIR, f));
   }
 
-  // Copy dist files
+  // Copy dist files (including shared ESM chunks & runtime-manifest.json)
   for (const f of REQUIRED_DIST) {
     cpSync(f, join(STAGING_DIR, f));
+  }
+  if (existsSync('dist/chunks')) {
+    cpSync('dist/chunks', join(STAGING_DIR, 'dist/chunks'), { recursive: true });
+  }
+  if (existsSync('dist/runtime-manifest.json')) {
+    cpSync('dist/runtime-manifest.json', join(STAGING_DIR, 'dist/runtime-manifest.json'));
   }
 
   console.log('\n📦 Zipping default extension into root ZIP...');

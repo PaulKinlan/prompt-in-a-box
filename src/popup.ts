@@ -16,6 +16,7 @@ import {
   escapeHtml,
   renderAgentSettingsCard,
   bindUndoToastBanner,
+  renderPermissionRequestBanner,
   buildDiagnosticLogBundle,
   downloadDiagnosticLogBundle,
 } from './ui-shared';
@@ -170,11 +171,52 @@ async function checkUndoToast(): Promise<void> {
   });
 }
 
-// Live update Undo Toast banner when tabs are grouped
+function ensurePermissionRequestHost(): HTMLElement {
+  let host = document.getElementById('permissionRequestHost');
+  if (host) return host;
+  host = document.createElement('div');
+  host.id = 'permissionRequestHost';
+  host.style.display = 'none';
+  host.style.margin = '10px 16px 0';
+
+  const undoBanner = document.getElementById('undoToastBanner');
+  const viewSwitcherEl = document.getElementById('viewSwitcher');
+  const stdPopup = document.getElementById('standardPopup');
+  const mainEl = document.querySelector('main');
+
+  if (undoBanner && undoBanner.parentElement) {
+    undoBanner.parentElement.insertBefore(host, undoBanner.nextSibling);
+  } else if (viewSwitcherEl && viewSwitcherEl.parentElement) {
+    viewSwitcherEl.parentElement.insertBefore(host, viewSwitcherEl);
+  } else if (stdPopup && stdPopup.parentElement) {
+    stdPopup.parentElement.insertBefore(host, stdPopup);
+  } else if (mainEl) {
+    mainEl.prepend(host);
+  } else {
+    document.body.prepend(host);
+  }
+  return host;
+}
+
+async function checkPermissionRequest(): Promise<void> {
+  const host = ensurePermissionRequestHost();
+  await renderPermissionRequestBanner(host, {
+    onStatus: (text, kind) => showStatus(text, kind),
+    onGranted: () => {
+      setRunButtonState(true, 'Retrying with new permissions…');
+    },
+  });
+}
+
+// Live update Undo Toast & Permission Request banners
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'local' && (changes.activeUndoToast || changes.lastSortSnapshot)) {
+    if (areaName !== 'local') return;
+    if (changes.activeUndoToast || changes.lastSortSnapshot) {
       void checkUndoToast();
+    }
+    if (changes.activePermissionRequest) {
+      void checkPermissionRequest();
     }
   });
 }
@@ -476,6 +518,8 @@ dynamicTab.addEventListener('click', (e) => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'ui-state-updated') {
     void checkDynamicUI();
+  } else if (msg?.type === 'permission-request-updated') {
+    void checkPermissionRequest();
   } else if (msg?.type === 'agent-log' && msg.event) {
     if (msg.status?.active) {
       showStatus(msg.status.statusText, 'info');
@@ -505,5 +549,6 @@ void (async () => {
 })();
 
 void loadSummary();
+void checkPermissionRequest();
 void loadArtifacts();
 void checkDynamicUI();

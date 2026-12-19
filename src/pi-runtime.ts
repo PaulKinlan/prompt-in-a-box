@@ -27,6 +27,10 @@ import {
   type OnGoogleNativeData,
 } from './provider-tools';
 
+declare const __PIB_ENABLE_GOOGLE__: boolean | undefined;
+declare const __PIB_ENABLE_ANTHROPIC__: boolean | undefined;
+declare const __PIB_ENABLE_OPENAI__: boolean | undefined;
+
 /**
  * Fallback USD pricing per 1M tokens for ad-hoc / custom model IDs whose
  * `usage.cost.total` is 0 (not found in Pi's built-in catalog).
@@ -122,15 +126,23 @@ export function createExtensionModels(options?: ExtensionModelsOptions): Mutable
   const getEnabledTools = options?.getEnabledProviderTools ?? (() => new Set<string>());
   const onGoogleNativeData = options?.onGoogleNativeData;
 
-  models.setProvider(
-    wrapProviderWithNativeTools(googleProvider(), getEnabledTools, onGoogleNativeData),
-  );
-  models.setProvider(
-    wrapProviderWithNativeTools(anthropicProvider(), getEnabledTools, onGoogleNativeData),
-  );
-  models.setProvider(
-    wrapProviderWithNativeTools(openaiProvider(), getEnabledTools, onGoogleNativeData),
-  );
+  // Keep the typeof guard inline so esbuild statically dead-code eliminates
+  // unused provider SDKs in both dev and --prod builds when __PIB_ENABLE_*__ is false.
+  if (typeof __PIB_ENABLE_GOOGLE__ === 'undefined' || __PIB_ENABLE_GOOGLE__) {
+    models.setProvider(
+      wrapProviderWithNativeTools(googleProvider(), getEnabledTools, onGoogleNativeData),
+    );
+  }
+  if (typeof __PIB_ENABLE_ANTHROPIC__ === 'undefined' || __PIB_ENABLE_ANTHROPIC__) {
+    models.setProvider(
+      wrapProviderWithNativeTools(anthropicProvider(), getEnabledTools, onGoogleNativeData),
+    );
+  }
+  if (typeof __PIB_ENABLE_OPENAI__ === 'undefined' || __PIB_ENABLE_OPENAI__) {
+    models.setProvider(
+      wrapProviderWithNativeTools(openaiProvider(), getEnabledTools, onGoogleNativeData),
+    );
+  }
 
   return models;
 }
@@ -319,6 +331,9 @@ export async function runPiAgentLoop(
       models.streamSimple(m, ctx, {
         ...opts,
         apiKey,
+        ...(m.provider === 'anthropic' && opts?.cacheRetention === undefined
+          ? { cacheRetention: 'short' as const }
+          : {}),
       }),
     onPayload,
     beforeToolCall: async (ctx) => {

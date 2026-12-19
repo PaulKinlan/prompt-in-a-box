@@ -46,6 +46,51 @@ export function isAuthorizedExtensionSender(
   return true;
 }
 
+const CONTENT_SCRIPT_CHANNEL_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
+
+/**
+ * Verifies that an incoming runtime message from an injected content script
+ * is strictly limited to an explicit `content-script-event` envelope with a
+ * validated channel name, originating from a tab owned by this extension.
+ *
+ * This never authorizes privileged extension RPCs — those remain gated by
+ * `isAuthorizedExtensionSender`.
+ */
+export function isAllowedContentScriptMessage(
+  sender: SenderLike | undefined | null,
+  extensionId: string,
+  msg: unknown,
+): boolean {
+  if (!sender || !extensionId) return false;
+  if (sender.id !== extensionId) return false;
+  if (
+    !sender.tab ||
+    sender.tab.id === undefined ||
+    typeof sender.tab.id !== 'number' ||
+    !Number.isFinite(sender.tab.id)
+  ) {
+    return false;
+  }
+
+  if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(msg);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+
+  const record = msg as Record<string, unknown>;
+  if (record.type !== 'content-script-event') {
+    return false;
+  }
+  if (typeof record.channel !== 'string' || !CONTENT_SCRIPT_CHANNEL_RE.test(record.channel)) {
+    return false;
+  }
+
+  return true;
+}
+
 export interface PolicyCheckResult {
   allowed: boolean;
   error?: string;

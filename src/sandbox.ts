@@ -220,6 +220,52 @@ window.addEventListener('message', async (event) => {
       });
     };
 
+    const callChromeApi = (api: string, args: unknown[] = []): Promise<unknown> => {
+      return new Promise((resolve, reject) => {
+        const callId = `chrome_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        pendingToolCalls.set(callId, { resolve, reject });
+
+        postToHost({
+          type: 'pib:code-chrome-call',
+          callId,
+          api: String(api),
+          args: Array.isArray(args) ? args : [args],
+        });
+      });
+    };
+
+    // Recursive callable Proxy exposing chrome.<namespace>.<method>(...args)
+    const makeChromeProxy = (path: string[] = []): unknown => {
+      const callableTarget = function () {};
+      return new Proxy(callableTarget, {
+        get(_target, prop) {
+          if (typeof prop === 'symbol') {
+            if (prop === Symbol.toStringTag) return undefined;
+            return undefined;
+          }
+          if (
+            prop === 'then' ||
+            prop === 'catch' ||
+            prop === 'finally' ||
+            prop === 'toJSON'
+          ) {
+            return undefined;
+          }
+          return makeChromeProxy([...path, prop]);
+        },
+        apply(_target, _thisArg, argArray) {
+          if (path.length < 2) {
+            return Promise.reject(
+              new Error(`Invalid chrome API call: chrome${path.length ? '.' + path.join('.') : ''}`),
+            );
+          }
+          return callChromeApi(path.join('.'), argArray);
+        },
+      });
+    };
+
+    const chromeProxy = makeChromeProxy();
+
     // Build the dynamic `tools` proxy supporting snake_case and camelCase
     const toolsProxy = new Proxy({} as Record<string, (args?: unknown) => Promise<unknown>>, {
       get(_target, prop) {
@@ -239,10 +285,12 @@ window.addEventListener('message', async (event) => {
       });
     };
 
-    // Scope object providing tools, callTool, input, log
+    // Scope object providing tools, callTool, chrome, chromeDiscover, input, log
     const scope: Record<string, unknown> = {
       tools: toolsProxy,
       callTool,
+      chrome: chromeProxy,
+      chromeDiscover: (opts?: unknown) => callTool('chrome_discover', opts),
       input: input ?? {},
       log: customLog,
       console: {
@@ -252,6 +300,16 @@ window.addEventListener('message', async (event) => {
         error: customLog,
       },
     };
+
+    let installedWindowChrome = false;
+    try {
+      if (!(window as any).chrome) {
+        (window as any).chrome = chromeProxy;
+        installedWindowChrome = true;
+      }
+    } catch {
+      // ignore
+    }
 
     // Bind convenience global tool identifiers (both snake_case and camelCase)
     if (Array.isArray(toolNames)) {
@@ -296,6 +354,13 @@ window.addEventListener('message', async (event) => {
       });
     } finally {
       window.removeEventListener('message', onToolResult);
+      if (installedWindowChrome) {
+        try {
+          delete (window as any).chrome;
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 });

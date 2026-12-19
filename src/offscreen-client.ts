@@ -30,7 +30,14 @@ async function hasOffscreen(): Promise<boolean> {
 
 export interface OffscreenMessage {
   target: 'offscreen';
-  kind: 'clipboard-write-text' | 'parse-html' | 'execute-sandbox-code' | 'cancel-sandbox-code';
+  kind:
+    | 'clipboard-write-text'
+    | 'clipboard-read-text'
+    | 'parse-html'
+    | 'execute-sandbox-code'
+    | 'cancel-sandbox-code'
+    | 'play-audio-tone'
+    | 'builtin-ai-invoke';
   [key: string]: unknown;
 }
 
@@ -41,6 +48,11 @@ function reasonForKind(kind: OffscreenMessage['kind']): chrome.offscreen.Reason 
       return chrome.offscreen.Reason.IFRAME_SCRIPTING;
     case 'parse-html':
       return chrome.offscreen.Reason.DOM_PARSER;
+    case 'play-audio-tone':
+      return chrome.offscreen.Reason.AUDIO_PLAYBACK;
+    case 'builtin-ai-invoke':
+      return chrome.offscreen.Reason.DOM_SCRAPING;
+    case 'clipboard-read-text':
     case 'clipboard-write-text':
     default:
       return chrome.offscreen.Reason.CLIPBOARD;

@@ -187,7 +187,12 @@ describe('src/provider-tools (withNativeProviderTools & extractGoogleChunkNative
       'google-generative-ai',
       'gemini-3.5-flash',
       allEnabled,
-    ) as { config: { tools: Array<Record<string, unknown>> } };
+    ) as {
+      config: {
+        tools: Array<Record<string, unknown>>;
+        toolConfig?: { includeServerSideToolInvocations?: boolean };
+      };
+    };
 
     // Does not mutate basePayload
     assert.equal(basePayload.config.tools.length, 1);
@@ -195,6 +200,7 @@ describe('src/provider-tools (withNativeProviderTools & extractGoogleChunkNative
     assert.ok(injected.config.tools.some((t) => 'googleSearch' in t));
     assert.ok(injected.config.tools.some((t) => 'urlContext' in t));
     assert.ok(injected.config.tools.some((t) => 'codeExecution' in t));
+    assert.equal(injected.config.toolConfig?.includeServerSideToolInvocations, true);
 
     const partial = getEnabledProviderToolNames('google', ['url_context', 'code_execution']);
     const filtered = withNativeProviderTools(

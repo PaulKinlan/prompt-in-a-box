@@ -60,7 +60,20 @@
     "management",
     "power",
     "search",
-    "clipboardWrite"
+    "clipboardWrite",
+    "clipboardRead",
+    "declarativeContent",
+    "webRequest",
+    "contentSettings",
+    "fontSettings",
+    "privacy",
+    "identity",
+    "accessibilityFeatures.read",
+    "accessibilityFeatures.modify",
+    "tabCapture",
+    "desktopCapture",
+    "userScripts",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>",

@@ -10,12 +10,25 @@
  * Standalone example builds go to dist/examples/<example-name>/ (source files
  * under examples/<example-name>/ are never overwritten in place).
  */
-import { build, context } from 'esbuild';
-import { cpSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { build, context, transform } from 'esbuild';
+import { cpSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { syncVersionOnPack } from './scripts/version.js';
 import { mergeExampleManifest } from './scripts/lib/manifest-merge.js';
+
+/**
+ * Browser-native fetch shims that replace the heavy Node/JS provider SDKs
+ * (`@google/genai`, `openai`, `@anthropic-ai/sdk` + `standardwebhooks`)
+ * at bundle time — saving ~1 MB minified (~2.65 MB unminified) with zero
+ * runtime dependency on those SDKs inside the Chrome extension.
+ */
+export const SDK_SHIM_ALIASES = {
+  '@google/genai': resolve('src/sdk-shims/google-genai.ts'),
+  openai: resolve('src/sdk-shims/openai.ts'),
+  '@anthropic-ai/sdk': resolve('src/sdk-shims/anthropic.ts'),
+};
 
 /**
  * Extracts backtick-quoted Chrome permissions declared under a
@@ -183,6 +196,100 @@ export function generateExamplesCatalog() {
 
 export { mergeExampleManifest };
 
+const VALID_PROVIDERS = ['google', 'anthropic', 'openai'];
+
+/**
+ * Resolves esbuild compile-time provider pruning flags (`__PIB_ENABLE_*__`)
+ * from an example's `config.json`. When `providers.lockProvider === true`
+ * with a valid `providers.default`, or when `providers.allowed` is a
+ * non-empty subset, unused provider SDKs are disabled so esbuild
+ * dead-code eliminates them completely.
+ */
+export function resolveProviderDefines(config) {
+  const providersCfg = config?.providers;
+  let enabled = [...VALID_PROVIDERS];
+
+  if (providersCfg && typeof providersCfg === 'object') {
+    if (
+      providersCfg.lockProvider === true &&
+      typeof providersCfg.default === 'string' &&
+      VALID_PROVIDERS.includes(providersCfg.default)
+    ) {
+      enabled = [providersCfg.default];
+    } else if (Array.isArray(providersCfg.allowed) && providersCfg.allowed.length > 0) {
+      const filtered = providersCfg.allowed.filter(
+        (p) => typeof p === 'string' && VALID_PROVIDERS.includes(p),
+      );
+      if (filtered.length > 0) {
+        enabled = filtered;
+      }
+    }
+  }
+
+  return {
+    __PIB_ENABLE_GOOGLE__: enabled.includes('google') ? 'true' : 'false',
+    __PIB_ENABLE_ANTHROPIC__: enabled.includes('anthropic') ? 'true' : 'false',
+    __PIB_ENABLE_OPENAI__: enabled.includes('openai') ? 'true' : 'false',
+  };
+}
+
+/**
+ * Recursively collects all runtime files inside `outDir` (excluding source maps
+ * and `runtime-manifest.json`) and writes `outDir/runtime-manifest.json` so
+ * Studio's in-browser compiler (`src/compiler.ts`) packages every shared ESM
+ * chunk from `dist/chunks/*` when exporting standalone extensions.
+ */
+export function writeRuntimeManifest(outDir, { includeStudio = true } = {}) {
+  const studioSet = new Set(['studio.html', 'studio.js']);
+  const files = [];
+  const chunks = [];
+  const studioFiles = [];
+
+  function walk(dir, prefix = '') {
+    if (!existsSync(dir)) return;
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        // Avoid walking nested dist/examples/* when outDir === 'dist'
+        if (!prefix && entry.name === 'examples') continue;
+        walk(fullPath, rel);
+      } else if (entry.isFile()) {
+        if (entry.name.endsWith('.map') || rel === 'runtime-manifest.json') continue;
+        const distPath = `dist/${rel}`;
+        if (studioSet.has(rel)) {
+          if (includeStudio) {
+            studioFiles.push(distPath);
+          }
+          continue;
+        }
+        files.push(distPath);
+        if (rel.startsWith('chunks/') && entry.name.endsWith('.js')) {
+          chunks.push(distPath);
+        }
+      }
+    }
+  }
+
+  walk(outDir);
+  if (includeStudio) {
+    studioFiles.push('dist/runtime-manifest.json');
+  }
+
+  const manifest = {
+    version: 1,
+    files: files.sort(),
+    chunks: chunks.sort(),
+    studioFiles: studioFiles.sort(),
+  };
+
+  writeFileSync(join(outDir, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  return manifest;
+}
+
 function assembleExampleDirectory(exampleName, exampleBuildRoot) {
   const exampleDir = join('examples', exampleName);
   const sourcePromptPath = join(exampleDir, 'prompt.md');
@@ -251,10 +358,98 @@ function assembleExampleDirectory(exampleName, exampleBuildRoot) {
   }
 }
 
+async function copyAndOptimizeStaticAssets(outDir, { includeStudio, prod }) {
+  const htmlAssets = [
+    'popup.html',
+    'sidepanel.html',
+    'options.html',
+    'offscreen.html',
+    'artifacts.html',
+    'sandbox.html',
+    ...(includeStudio ? ['studio.html'] : []),
+  ];
+
+  // CSS
+  const cssSrc = readFileSync('src/ui-renderer.css', 'utf8');
+  if (prod) {
+    const minCss = await transform(cssSrc, { loader: 'css', minify: true, legalComments: 'none' });
+    writeFileSync(join(outDir, 'ui-renderer.css'), minCss.code, 'utf8');
+  } else {
+    cpSync('src/ui-renderer.css', join(outDir, 'ui-renderer.css'));
+  }
+
+  // HTML (minify inline <style> blocks and strip HTML comments in --prod)
+  for (const name of htmlAssets) {
+    const srcPath = join('src', name);
+    const destPath = join(outDir, name);
+    if (!prod) {
+      cpSync(srcPath, destPath);
+      continue;
+    }
+    let html = readFileSync(srcPath, 'utf8');
+    // Minify inline <style> blocks with esbuild CSS minifier
+    const styleMatches = [...html.matchAll(/<style(\b[^>]*)>([\s\S]*?)<\/style>/gi)];
+    for (const m of styleMatches) {
+      const attrs = m[1] || '';
+      const rawCss = m[2] || '';
+      const min = await transform(rawCss, { loader: 'css', minify: true, legalComments: 'none' });
+      html = html.replace(m[0], `<style${attrs}>${min.code.trim()}</style>`);
+    }
+    // Strip HTML comments safely
+    html = html.replace(/<!--[\s\S]*?-->/g, '');
+    writeFileSync(destPath, html, 'utf8');
+  }
+
+  if (!includeStudio) {
+    rmSync(join(outDir, 'studio.html'), { force: true });
+    rmSync(join(outDir, 'studio.js'), { force: true });
+    rmSync(join(outDir, 'studio.js.map'), { force: true });
+  }
+}
+
+function summarizeDistSize(dir) {
+  let jsBytes = 0;
+  let cssBytes = 0;
+  let htmlBytes = 0;
+  let mapBytes = 0;
+  let otherBytes = 0;
+  let fileCount = 0;
+  let chunkCount = 0;
+
+  function walk(cur) {
+    if (!existsSync(cur)) return;
+    for (const entry of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'examples') continue;
+        walk(full);
+      } else {
+        fileCount++;
+        const sz = statSync(full).size;
+        if (entry.name.endsWith('.map')) mapBytes += sz;
+        else if (entry.name.endsWith('.js')) {
+          jsBytes += sz;
+          if (full.includes(`${join('chunks', '')}`)) chunkCount++;
+        } else if (entry.name.endsWith('.css')) cssBytes += sz;
+        else if (entry.name.endsWith('.html')) htmlBytes += sz;
+        else otherBytes += sz;
+      }
+    }
+  }
+  walk(dir);
+  return { jsBytes, cssBytes, htmlBytes, mapBytes, otherBytes, fileCount, chunkCount };
+}
+
+function formatKb(bytes) {
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
 async function runCli() {
   const args = process.argv.slice(2);
   const watch = args.includes('--watch');
+  const devFlag = args.includes('--dev');
   const prod = args.includes('--prod');
+  const fullSdks = args.includes('--full-sdks');
   const allExamples = args.includes('--all-examples') || args.includes('--all');
   const noBump = args.includes('--no-bump') || Boolean(process.env.PIB_NO_BUMP);
   const bump = args.includes('--bump') && !noBump;
@@ -306,122 +501,213 @@ async function runCli() {
     console.log('🔨 Building default workspace extension → dist/...');
   }
 
-  const common = {
+  let providerDefines = {
+    __PIB_ENABLE_GOOGLE__: 'true',
+    __PIB_ENABLE_ANTHROPIC__: 'true',
+    __PIB_ENABLE_OPENAI__: 'true',
+  };
+
+  if (exampleName && !allExamples) {
+    const sourceConfigPath = join('examples', exampleName, 'config.json');
+    if (existsSync(sourceConfigPath)) {
+      try {
+        const exampleConfig = JSON.parse(readFileSync(sourceConfigPath, 'utf8'));
+        providerDefines = resolveProviderDefines(exampleConfig);
+        const enabledNames = VALID_PROVIDERS.filter(
+          (p) => providerDefines[`__PIB_ENABLE_${p.toUpperCase()}__`] === 'true',
+        );
+        if (enabledNames.length < VALID_PROVIDERS.length) {
+          console.log(
+            `🌳 Provider pruning active for "${exampleName}": bundling only [${enabledNames.join(', ')}]`,
+          );
+        }
+      } catch (err) {
+        console.warn(`Warning: Could not parse config.json for "${exampleName}":`, err.message);
+      }
+    }
+  }
+
+  const sdkAliases = fullSdks ? {} : SDK_SHIM_ALIASES;
+
+  const makeCommonOptions = (isProd, defines) => ({
     bundle: true,
     format: 'esm',
     platform: 'browser',
     target: ['chrome120'],
-    sourcemap: prod ? false : 'linked',
-    minify: prod,
+    sourcemap: isProd ? false : 'linked',
+    minify: isProd,
+    treeShaking: true,
+    legalComments: isProd ? 'none' : 'eof',
+    drop: isProd ? ['debugger'] : [],
     logLevel: 'info',
+    alias: sdkAliases,
     define: {
       'import.meta.vitest': 'undefined',
+      ...defines,
     },
-  };
+  });
+
+  const common = makeCommonOptions(prod, providerDefines);
 
   const includeStudioInExamples = args.includes('--with-studio');
   const includeStudio = !exampleName || includeStudioInExamples;
 
-  const entries = [
-    { in: 'src/background.ts', out: join(outDir, 'background.js') },
-    { in: 'src/popup.ts', out: join(outDir, 'popup.js') },
-    { in: 'src/sidepanel.ts', out: join(outDir, 'sidepanel.js') },
-    { in: 'src/options.ts', out: join(outDir, 'options.js') },
-    { in: 'src/offscreen.ts', out: join(outDir, 'offscreen.js') },
-    { in: 'src/artifacts-browser.ts', out: join(outDir, 'artifacts-browser.js') },
-    { in: 'src/sandbox.ts', out: join(outDir, 'sandbox.js') },
+  // All ES module entrypoints share chunks via esbuild splitting (eliminating duplicate runtime
+  // between background.js and studio.js). sandbox.ts is built separately without splitting because
+  // src/sandbox.html loads <script src="sandbox.js"></script> as a classic script.
+  const baseModuleEntryPoints = [
+    'src/background.ts',
+    'src/popup.ts',
+    'src/sidepanel.ts',
+    'src/options.ts',
+    'src/offscreen.ts',
+    'src/artifacts-browser.ts',
   ];
+  const moduleEntryPoints = includeStudio
+    ? [...baseModuleEntryPoints, 'src/studio.ts']
+    : [...baseModuleEntryPoints];
 
-  if (includeStudio) {
-    entries.push({ in: 'src/studio.ts', out: join(outDir, 'studio.js') });
-  }
+  const sandboxEntry = 'src/sandbox.ts';
 
   generateExamplesCatalog();
   mkdirSync(outDir, { recursive: true });
-  // Copy static assets that aren't TS sources.
-  cpSync('src/popup.html', join(outDir, 'popup.html'));
-  cpSync('src/sidepanel.html', join(outDir, 'sidepanel.html'));
-  cpSync('src/ui-renderer.css', join(outDir, 'ui-renderer.css'));
-  cpSync('src/options.html', join(outDir, 'options.html'));
-  cpSync('src/offscreen.html', join(outDir, 'offscreen.html'));
-  cpSync('src/artifacts.html', join(outDir, 'artifacts.html'));
-  cpSync('src/sandbox.html', join(outDir, 'sandbox.html'));
-
-  if (includeStudio) {
-    cpSync('src/studio.html', join(outDir, 'studio.html'));
-  } else {
-    rmSync(join(outDir, 'studio.html'), { force: true });
-    rmSync(join(outDir, 'studio.js'), { force: true });
-    rmSync(join(outDir, 'studio.js.map'), { force: true });
+  // Remove stale hashed chunks from previous builds (and stale source maps on --prod)
+  rmSync(join(outDir, 'chunks'), { recursive: true, force: true });
+  if (prod) {
+    for (const f of readdirSync(outDir)) {
+      if (f.endsWith('.map')) {
+        rmSync(join(outDir, f), { force: true });
+      }
+    }
   }
 
+  await copyAndOptimizeStaticAssets(outDir, { includeStudio, prod });
+
   if (watch) {
-    for (const e of entries) {
-      const ctx = await context({
-        ...common,
-        entryPoints: [e.in],
-        outfile: e.out,
-      });
-      await ctx.watch();
-      console.log(`watching ${e.in} → ${e.out}`);
-    }
+    const manifestPlugin = {
+      name: 'pib-runtime-manifest',
+      setup(pluginBuild) {
+        pluginBuild.onEnd((result) => {
+          if (result.errors.length === 0) {
+            writeRuntimeManifest(outDir, { includeStudio });
+          }
+        });
+      },
+    };
+    const moduleCtx = await context({
+      ...common,
+      entryPoints: moduleEntryPoints,
+      outdir: outDir,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
+      plugins: [manifestPlugin],
+    });
+    const sandboxCtx = await context({
+      ...common,
+      entryPoints: [sandboxEntry],
+      outfile: join(outDir, 'sandbox.js'),
+    });
+    await moduleCtx.watch();
+    await sandboxCtx.watch();
+    console.log(`watching ${moduleEntryPoints.length} ESM entries (+ sandbox.ts) → ${outDir}/`);
     return;
   }
 
-  for (const e of entries) {
-    await build({ ...common, entryPoints: [e.in], outfile: e.out });
-  }
+  await build({
+    ...common,
+    entryPoints: moduleEntryPoints,
+    outdir: outDir,
+    splitting: true,
+    chunkNames: 'chunks/[name]-[hash]',
+  });
+  await build({
+    ...common,
+    entryPoints: [sandboxEntry],
+    outfile: join(outDir, 'sandbox.js'),
+  });
+
+  writeRuntimeManifest(outDir, { includeStudio });
+
+  const rootStats = summarizeDistSize(outDir);
+  console.log(
+    `📊 Dist summary (${outDir}/): JS ${formatKb(rootStats.jsBytes)} (${rootStats.chunkCount} shared chunks), CSS ${formatKb(rootStats.cssBytes)}, HTML ${formatKb(rootStats.htmlBytes)}${rootStats.mapBytes > 0 ? `, Maps ${formatKb(rootStats.mapBytes)}` : ' (no maps)'}`,
+  );
 
   if (allExamples) {
-    const runtimeFiles = [
-      'background.js',
-      'popup.js',
-      'sidepanel.js',
-      'options.js',
-      'offscreen.js',
-      'artifacts-browser.js',
-      'sandbox.js',
-      'popup.html',
-      'sidepanel.html',
-      'ui-renderer.css',
-      'options.html',
-      'offscreen.html',
-      'artifacts.html',
-      'sandbox.html',
-      ...(prod
-        ? []
-        : [
-            'background.js.map',
-            'popup.js.map',
-            'sidepanel.js.map',
-            'options.js.map',
-            'offscreen.js.map',
-            'artifacts-browser.js.map',
-            'sandbox.js.map',
-          ]),
-      ...(includeStudioInExamples
-        ? ['studio.html', 'studio.js', ...(prod ? [] : ['studio.js.map'])]
-        : []),
-    ];
+    // Standalone examples default to optimized production bundles (no Studio, no .map bloat)
+    // unless `--dev` is explicitly passed. Group by provider-pruning signature so locked
+    // single-provider examples automatically tree-shake unused providers too.
+    const examplesProd = !devFlag;
+    const standaloneEntries = includeStudioInExamples
+      ? [...baseModuleEntryPoints, 'src/studio.ts']
+      : [...baseModuleEntryPoints];
 
+    const groups = new Map();
     for (const slug of availableExamples) {
-      const targetRoot = join('dist', 'examples', slug);
-      const targetDist = join(targetRoot, 'dist');
-      assembleExampleDirectory(slug, targetRoot);
-      mkdirSync(targetDist, { recursive: true });
-      for (const f of runtimeFiles) {
-        const srcFile = join(outDir, f);
-        if (existsSync(srcFile)) {
-          cpSync(srcFile, join(targetDist, f));
+      const cfgPath = join('examples', slug, 'config.json');
+      let defines = {
+        __PIB_ENABLE_GOOGLE__: 'true',
+        __PIB_ENABLE_ANTHROPIC__: 'true',
+        __PIB_ENABLE_OPENAI__: 'true',
+      };
+      if (existsSync(cfgPath)) {
+        try {
+          defines = resolveProviderDefines(JSON.parse(readFileSync(cfgPath, 'utf8')));
+        } catch {
+          // fallback to all providers
         }
       }
-      if (!includeStudioInExamples) {
-        rmSync(join(targetDist, 'studio.html'), { force: true });
-        rmSync(join(targetDist, 'studio.js'), { force: true });
-        rmSync(join(targetDist, 'studio.js.map'), { force: true });
-      }
+      const key = `${defines.__PIB_ENABLE_GOOGLE__}:${defines.__PIB_ENABLE_ANTHROPIC__}:${defines.__PIB_ENABLE_OPENAI__}`;
+      if (!groups.has(key)) groups.set(key, { defines, slugs: [] });
+      groups.get(key).slugs.push(slug);
     }
-    console.log(`📂 Built all ${availableExamples.length} standalone unpacked extensions → ${resolve('dist/examples')}/`);
+
+    const stageRoot = join(tmpdir(), `pib-examples-stage-${Date.now()}`);
+    try {
+      let groupIdx = 0;
+      for (const [, group] of groups) {
+        const stageDir = join(stageRoot, `g${groupIdx++}`);
+        mkdirSync(stageDir, { recursive: true });
+        const exCommon = makeCommonOptions(examplesProd, group.defines);
+        await build({
+          ...exCommon,
+          logLevel: 'warning',
+          entryPoints: standaloneEntries,
+          outdir: stageDir,
+          splitting: true,
+          chunkNames: 'chunks/[name]-[hash]',
+        });
+        await build({
+          ...exCommon,
+          logLevel: 'warning',
+          entryPoints: [sandboxEntry],
+          outfile: join(stageDir, 'sandbox.js'),
+        });
+        await copyAndOptimizeStaticAssets(stageDir, {
+          includeStudio: includeStudioInExamples,
+          prod: examplesProd,
+        });
+        writeRuntimeManifest(stageDir, { includeStudio: includeStudioInExamples });
+
+        for (const slug of group.slugs) {
+          const targetRoot = join('dist', 'examples', slug);
+          const targetDist = join(targetRoot, 'dist');
+          assembleExampleDirectory(slug, targetRoot);
+          rmSync(targetDist, { recursive: true, force: true });
+          cpSync(stageDir, targetDist, { recursive: true });
+        }
+      }
+    } finally {
+      rmSync(stageRoot, { recursive: true, force: true });
+    }
+
+    const sampleEx = availableExamples[0];
+    if (sampleEx) {
+      const exStats = summarizeDistSize(join('dist', 'examples', sampleEx, 'dist'));
+      console.log(
+        `📂 Built all ${availableExamples.length} standalone ${examplesProd ? 'production ' : ''}unpacked extensions → ${resolve('dist/examples')}/ (sample ${sampleEx}: JS ${formatKb(exStats.jsBytes)}, CSS ${formatKb(exStats.cssBytes)}, HTML ${formatKb(exStats.htmlBytes)})`,
+      );
+    }
   }
 
   console.log('build complete');

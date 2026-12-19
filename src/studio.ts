@@ -13,7 +13,7 @@ import {
   type Config,
   type Provider,
 } from './config';
-import { CAPABILITIES, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
+import { CAPABILITIES, CAPABILITY_GROUPS, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
 import { UIRenderer, extractUIBlockFromPrompt, sanitizeJsonStringLiterals, normalizeThemeName } from './ui-renderer';
 import generatedExamples from './generated-examples.json';
 import {
@@ -429,6 +429,7 @@ async function initStudio(): Promise<void> {
   updateActiveOverrideButton();
   setupEventListeners();
   setupDragAndDrop();
+  setupStudioChromeAndDrawers();
   renderToolsReference();
   updateLiveUiPreview();
   renderIcons();
@@ -439,6 +440,18 @@ async function initStudio(): Promise<void> {
 }
 
 // ─── Permissions List Rendering ────────────────────────────────────────
+
+function createTierPillElement(tier: unknown): HTMLElement | null {
+  if (tier !== 'elevated' && tier !== 'privileged') return null;
+  const pill = document.createElement('span');
+  pill.className = `tier-pill tier-pill-${tier}`;
+  pill.textContent = tier === 'privileged' ? 'Privileged' : 'Elevated';
+  pill.title =
+    tier === 'privileged'
+      ? 'Privileged permission: grants deep browser, network, or debugging access — review carefully'
+      : 'Elevated permission: accesses or modifies page content, cookies, downloads, or browsing state';
+  return pill;
+}
 
 function setupPermissionsList(): void {
   const container = $('permissionsCheckboxList');
@@ -464,7 +477,20 @@ function setupPermissionsList(): void {
 
     const info = document.createElement('div');
     info.style.flex = '1';
-    info.innerHTML = `<strong>${cap.label}</strong> <span style="font-size: 10px; color: var(--color-text-muted);">(\`${cap.permissions.join(', ')}\`)</span>`;
+
+    const labelStrong = document.createElement('strong');
+    labelStrong.textContent = cap.label;
+    info.appendChild(labelStrong);
+
+    const tierPill = createTierPillElement((cap as any).tier);
+    if (tierPill) {
+      info.appendChild(tierPill);
+    }
+
+    const permsSpan = document.createElement('span');
+    permsSpan.style.cssText = 'font-size: 10px; color: var(--color-text-muted); margin-left: 4px;';
+    permsSpan.textContent = `(${cap.permissions.join(', ')})`;
+    info.appendChild(permsSpan);
 
     row.appendChild(cb);
     row.appendChild(info);
@@ -562,15 +588,19 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
     }
   }
 
-  // Update Status Bar #permSyncStatus
+  // Update Status Bar #permSyncStatus & Left Rail badge dot
+  const totalMissingPerms = res.missingPermissions.length + res.missingHostPermissions.length;
+  const railDot = $('railPermDot');
+  if (railDot) {
+    railDot.classList.toggle('visible', totalMissingPerms > 0);
+  }
   const statusEl = $('permSyncStatus');
   if (statusEl) {
-    const totalMissing = res.missingPermissions.length + res.missingHostPermissions.length;
-    if (totalMissing > 0) {
-      statusEl.textContent = `Permissions: ⚠️ +${totalMissing} missing (click to sync)`;
+    if (totalMissingPerms > 0) {
+      statusEl.textContent = `Permissions: +${totalMissingPerms} missing (click to sync)`;
       statusEl.style.color = 'var(--color-warning, #f59e0b)';
     } else {
-      statusEl.textContent = `Permissions: ✓ Synced (${res.permissions.length})`;
+      statusEl.textContent = `Permissions: Synced (${res.permissions.length})`;
       statusEl.style.color = 'var(--color-success, #10b981)';
     }
   }
@@ -764,11 +794,23 @@ function loadProjectIntoUI(p: ExtensionProjectData): void {
   renderHostPermissionsUI();
   renderCodeEditor();
   renderIcons();
+  updateChromePreviewHeader();
   updateLiveUiPreview();
   updatePermissionInferenceUI(false);
   checkOverrideStatus();
   if ($('chatActiveProjectName')) {
     $('chatActiveProjectName').textContent = p.name || 'Current Project';
+  }
+}
+
+function updateChromePreviewHeader(): void {
+  const tabTitle = $('chromePreviewTabTitle');
+  if (tabTitle) {
+    tabTitle.textContent = currentProject.name || 'Untitled Extension';
+  }
+  const urlEl = $('chromePreviewUrl');
+  if (urlEl) {
+    urlEl.textContent = `chrome-extension://${currentProject.slug || 'my-extension'}/popup.html`;
   }
 }
 
@@ -897,11 +939,11 @@ function updateActiveOverrideButton(): void {
   const btn = $('btnActivateLive');
   const text = $('activateLiveText');
   if (activeStudioOverride) {
-    btn.classList.add('active');
+    btn.classList.add('active', 'is-active');
     text.textContent = 'Active (Live)';
     btn.title = 'Click to deactivate live override and restore bundled prompt.md';
   } else {
-    btn.classList.remove('active');
+    btn.classList.remove('active', 'is-active');
     text.textContent = 'Activate';
     btn.title = 'Click to run this project as the active prompt in the extension popup & background loop';
   }
@@ -1193,10 +1235,11 @@ function renderIcons(): void {
 
   const dpr = window.devicePixelRatio || 1;
   const canvasConfigs = [
-    { id: 'iconCanvas512', size: 512, displaySize: 56 },
-    { id: 'iconCanvas128', size: 128, displaySize: 44 },
-    { id: 'iconCanvas48', size: 48, displaySize: 32 },
+    { id: 'iconCanvas512', size: 512, displaySize: 48 },
+    { id: 'iconCanvas128', size: 128, displaySize: 38 },
+    { id: 'iconCanvas48', size: 48, displaySize: 28 },
     { id: 'iconCanvas16', size: 16, displaySize: 16 },
+    { id: 'chromePreviewIconCanvas', size: 32, displaySize: 16 },
   ];
 
   for (const { id, size, displaySize } of canvasConfigs) {
@@ -1329,24 +1372,172 @@ function mutatePromptUiBlock(
 
 function renderToolsReference(): void {
   const container = $('toolsRefView');
-  let html = `<h3 style="margin-top: 0; font-size: 14px;">Extension Tools &amp; Permissions Catalog</h3>`;
-  html += `<p style="color: var(--color-text-muted); font-size: 12px;">These real Chrome APIs and tools are mapped dynamically to manifest permissions.</p>`;
+  if (!container) return;
+  container.replaceChildren();
 
-  for (const cap of CAPABILITIES) {
-    html += `
-      <div style="background: var(--color-card-base); border: 1px solid var(--color-border); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-          <strong style="color: var(--color-accent);">${cap.label}</strong>
-          <code style="font-size: 11px; background: var(--color-card-muted); padding: 1px 5px; border-radius: 4px;">${cap.permissions.join(', ')}</code>
-        </div>
-        <div style="font-size: 11.5px; color: var(--color-text-secondary); margin-bottom: 6px;">${cap.hint}</div>
-        <div style="font-size: 11px; font-family: var(--pib-font-mono); color: var(--color-text-muted); background: var(--color-bg-base); padding: 5px 8px; border-radius: 4px;">
-          ${cap.gates}
-        </div>
-      </div>
-    `;
+  const heading = document.createElement('h3');
+  heading.style.cssText = 'margin-top: 0; margin-bottom: 4px; font-size: 14px;';
+  heading.textContent = 'Extension Tools & Permissions Catalog';
+  container.appendChild(heading);
+
+  const subtitle = document.createElement('p');
+  subtitle.style.cssText = 'color: var(--color-text-muted); font-size: 12px; margin-top: 0; margin-bottom: 12px;';
+  subtitle.textContent = 'Real Chrome MV3 APIs and agent tools mapped dynamically to manifest permissions.';
+  container.appendChild(subtitle);
+
+  // Compact top callout card for the Universal chrome.* API Bridge
+  const bridgeCard = document.createElement('div');
+  bridgeCard.style.cssText = [
+    'background: var(--studio-accent-tint)',
+    'border: 1px solid var(--studio-accent-ring)',
+    'border-radius: 8px',
+    'padding: 11px 13px',
+    'margin-bottom: 16px',
+    'display: flex',
+    'flex-direction: column',
+    'gap: 6px',
+  ].join('; ');
+
+  const bridgeHeader = document.createElement('div');
+  bridgeHeader.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px;';
+  const bridgeTitle = document.createElement('strong');
+  bridgeTitle.style.cssText = 'font-size: 12.5px; color: var(--studio-accent);';
+  bridgeTitle.textContent = 'Universal chrome.* API Bridge';
+  const bridgeTag = document.createElement('span');
+  bridgeTag.className = 'badge-tag';
+  bridgeTag.textContent = 'MV3 Runtime Bridge';
+  bridgeHeader.appendChild(bridgeTitle);
+  bridgeHeader.appendChild(bridgeTag);
+  bridgeCard.appendChild(bridgeHeader);
+
+  const bridgeDesc = document.createElement('div');
+  bridgeDesc.style.cssText = 'font-size: 11.5px; color: var(--color-text-secondary); line-height: 1.45;';
+  bridgeDesc.textContent =
+    'Beyond built-in tools, agents can inspect and invoke any granted Chrome MV3 API directly — with automatic dry-run mocking and reversible undo tracking for supported mutations:';
+  bridgeCard.appendChild(bridgeDesc);
+
+  const bridgeList = document.createElement('div');
+  bridgeList.style.cssText = [
+    'display: flex',
+    'flex-direction: column',
+    'gap: 4px',
+    'font-size: 11px',
+    'font-family: var(--pib-font-mono)',
+    'background: var(--color-bg-base)',
+    'border: 1px solid var(--color-border)',
+    'border-radius: 6px',
+    'padding: 7px 9px',
+    'color: var(--color-text-primary)',
+  ].join('; ');
+
+  const bridgeItems: Array<[string, string]> = [
+    ['chrome_discover', 'List available chrome.<namespace> APIs and methods under granted permissions.'],
+    ['chrome_call', 'Invoke any permitted chrome.<namespace>.<method>(...args) dynamically.'],
+    ['code_mode', 'Call await chrome.<namespace>.<method>(...) directly inside sandboxed JS scripts.'],
+    ['permission_request', 'Request optional Chrome permissions with one-click grant in Popup / Side Panel.'],
+  ];
+
+  for (const [cmd, desc] of bridgeItems) {
+    const line = document.createElement('div');
+    line.style.cssText = 'display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;';
+    const code = document.createElement('code');
+    code.style.cssText = 'font-weight: 700; color: var(--studio-accent);';
+    code.textContent = cmd;
+    const sep = document.createElement('span');
+    sep.style.cssText = 'font-family: var(--pib-font); color: var(--color-text-secondary);';
+    sep.textContent = `— ${desc}`;
+    line.appendChild(code);
+    line.appendChild(sep);
+    bridgeList.appendChild(line);
   }
-  container.innerHTML = html;
+  bridgeCard.appendChild(bridgeList);
+  container.appendChild(bridgeCard);
+
+  // Group capabilities by CAPABILITY_GROUPS (preserving forward-compatibility for any extra group IDs)
+  const grouped = new Map<string, typeof CAPABILITIES>();
+  const knownGroupIds = new Set<string>();
+  for (const g of CAPABILITY_GROUPS) {
+    knownGroupIds.add(g.id);
+    grouped.set(g.id, []);
+  }
+  for (const cap of CAPABILITIES) {
+    const gid = String(cap.group || 'other');
+    if (!grouped.has(gid)) {
+      grouped.set(gid, []);
+    }
+    grouped.get(gid)!.push(cap);
+  }
+
+  const orderedGroups: Array<{ id: string; label: string; hint: string }> = [
+    ...CAPABILITY_GROUPS.map((g) => ({ id: String(g.id), label: g.label, hint: g.hint })),
+    ...Array.from(grouped.keys())
+      .filter((gid) => !knownGroupIds.has(gid))
+      .map((gid) => ({
+        id: gid,
+        label: gid.charAt(0).toUpperCase() + gid.slice(1),
+        hint: 'Additional Chrome API capabilities.',
+      })),
+  ];
+
+  for (const group of orderedGroups) {
+    const caps = grouped.get(group.id) || [];
+    if (caps.length === 0) continue;
+
+    const groupHeader = document.createElement('div');
+    groupHeader.style.cssText = 'margin: 14px 0 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--color-border); padding-bottom: 4px;';
+
+    const groupTitle = document.createElement('h4');
+    groupTitle.style.cssText = 'margin: 0; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-primary);';
+    groupTitle.textContent = group.label;
+    groupHeader.appendChild(groupTitle);
+
+    const groupHint = document.createElement('span');
+    groupHint.style.cssText = 'font-size: 10.5px; color: var(--color-text-muted);';
+    groupHint.textContent = group.hint;
+    groupHeader.appendChild(groupHint);
+
+    container.appendChild(groupHeader);
+
+    for (const cap of caps) {
+      const card = document.createElement('div');
+      card.style.cssText = 'background: var(--color-card-base); border: 1px solid var(--color-border); border-radius: 6px; padding: 10px 12px; margin-bottom: 8px;';
+
+      const topRow = document.createElement('div');
+      topRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;';
+
+      const leftTitle = document.createElement('div');
+      leftTitle.style.cssText = 'display: flex; align-items: center; flex-wrap: wrap; gap: 4px;';
+      const strong = document.createElement('strong');
+      strong.style.color = 'var(--color-accent)';
+      strong.textContent = cap.label;
+      leftTitle.appendChild(strong);
+
+      const tierPill = createTierPillElement((cap as any).tier);
+      if (tierPill) {
+        leftTitle.appendChild(tierPill);
+      }
+
+      const permCode = document.createElement('code');
+      permCode.style.cssText = 'font-size: 11px; background: var(--color-card-muted); padding: 1px 5px; border-radius: 4px;';
+      permCode.textContent = cap.permissions.join(', ');
+
+      topRow.appendChild(leftTitle);
+      topRow.appendChild(permCode);
+      card.appendChild(topRow);
+
+      const hintDiv = document.createElement('div');
+      hintDiv.style.cssText = 'font-size: 11.5px; color: var(--color-text-secondary); margin-bottom: 6px;';
+      hintDiv.textContent = cap.hint;
+      card.appendChild(hintDiv);
+
+      const gatesDiv = document.createElement('div');
+      gatesDiv.style.cssText = 'font-size: 11px; font-family: var(--pib-font-mono); color: var(--color-text-muted); background: var(--color-bg-base); padding: 5px 8px; border-radius: 4px;';
+      gatesDiv.textContent = cap.gates;
+      card.appendChild(gatesDiv);
+
+      container.appendChild(card);
+    }
+  }
 }
 
 // ─── Snippets ──────────────────────────────────────────────────────────
@@ -1419,6 +1610,7 @@ function formatUiBlock(): void {
 
 function setupDragAndDrop(): void {
   const dropzone = $('dropzone');
+  const composerBox = $('aiComposerBox');
   const fileInput = $('fileInput') as HTMLInputElement;
 
   dropzone.addEventListener('click', () => fileInput.click());
@@ -1429,26 +1621,33 @@ function setupDragAndDrop(): void {
     }
   });
 
-  dropzone.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dropzone.classList.add('dragover');
-  });
+  const dropTargets = [dropzone, composerBox].filter((el): el is HTMLElement => Boolean(el));
+  for (const target of dropTargets) {
+    target.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      (composerBox || target).classList.add('dragover');
+    });
 
-  dropzone.addEventListener('dragleave', () => {
-    dropzone.classList.remove('dragover');
-  });
+    target.addEventListener('dragleave', (e) => {
+      if (composerBox && e.relatedTarget instanceof Node && composerBox.contains(e.relatedTarget)) {
+        return;
+      }
+      (composerBox || target).classList.remove('dragover');
+    });
 
-  dropzone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropzone.classList.remove('dragover');
-    if (e.dataTransfer?.files?.length) {
-      handleFiles(Array.from(e.dataTransfer.files));
-    }
-  });
+    target.addEventListener('drop', (e) => {
+      e.preventDefault();
+      (composerBox || target).classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) {
+        handleFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+  }
 
   fileInput.addEventListener('change', () => {
     if (fileInput.files?.length) {
       handleFiles(Array.from(fileInput.files));
+      fileInput.value = '';
     }
   });
 
@@ -1467,6 +1666,151 @@ function setupDragAndDrop(): void {
       handleFiles(pastedFiles);
       showToast(`Pasted ${pastedFiles.length} inspiration file(s)`, 'ok');
     }
+  });
+}
+
+// ─── Collapsible Rail Drawer & Anchored Native Popovers ───────────────
+
+function setupStudioChromeAndDrawers(): void {
+  const drawer = $('studioDrawer');
+  const drawerTitle = $('drawerTitle');
+  const drawerCloseBtn = $('drawerCloseBtn');
+  const railButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.rail-btn[data-rail]'));
+  const drawerPanels = Array.from(document.querySelectorAll<HTMLElement>('.drawer-panel[data-drawer-panel]'));
+
+  const PANEL_TITLES: Record<string, string> = {
+    blueprint: 'Blueprint & Packaging',
+    icon: 'Icon Designer',
+    permissions: 'Permissions & URL Access',
+  };
+
+  let activeRail: string | null = null;
+
+  const setActiveRail = (panelId: string | null) => {
+    activeRail = panelId;
+    if (!drawer) return;
+    const isOpen = Boolean(panelId);
+    drawer.classList.toggle('collapsed', !isOpen);
+
+    if (panelId && drawerTitle) {
+      drawerTitle.textContent = PANEL_TITLES[panelId] || panelId;
+    }
+
+    for (const btn of railButtons) {
+      const isSelected = btn.getAttribute('data-rail') === panelId;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-expanded', isSelected ? 'true' : 'false');
+    }
+
+    for (const panel of drawerPanels) {
+      const isSelected = panel.getAttribute('data-drawer-panel') === panelId;
+      panel.classList.toggle('active', isSelected);
+    }
+
+    if (panelId === 'icon') {
+      renderIcons();
+    }
+  };
+
+  for (const btn of railButtons) {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-rail');
+      if (!target) return;
+      setActiveRail(activeRail === target ? null : target);
+    });
+  }
+
+  drawerCloseBtn?.addEventListener('click', () => setActiveRail(null));
+
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && activeRail) {
+      const anyOpenPopover = document.querySelector('[popover]:popover-open');
+      if (!anyOpenPopover) {
+        setActiveRail(null);
+      }
+    }
+  });
+
+  // Position native [popover] menus cleanly below their trigger button
+  const triggerToPopover = new Map<HTMLElement, HTMLElement>();
+  const popoverToTrigger = new Map<HTMLElement, HTMLElement>();
+
+  document.querySelectorAll<HTMLElement>('[popovertarget]').forEach((trigger) => {
+    const targetId = trigger.getAttribute('popovertarget');
+    if (!targetId) return;
+    const pop = document.getElementById(targetId);
+    if (!pop) return;
+    triggerToPopover.set(trigger, pop);
+    popoverToTrigger.set(pop, trigger);
+
+    const positionPopover = () => {
+      const triggerRect = trigger.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 8;
+
+      let left = triggerRect.left;
+      if (left + popRect.width > vw - margin) {
+        left = Math.max(margin, triggerRect.right - popRect.width);
+      }
+      left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+
+      let top = triggerRect.bottom + 6;
+      if (top + popRect.height > vh - margin && triggerRect.top - popRect.height - 6 >= margin) {
+        top = triggerRect.top - popRect.height - 6;
+      }
+      top = Math.max(margin, Math.min(top, vh - popRect.height - margin));
+
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    };
+
+    pop.addEventListener('toggle', (ev: Event) => {
+      const toggleEv = ev as Event & { newState?: string };
+      if (toggleEv.newState === 'open') {
+        requestAnimationFrame(positionPopover);
+      }
+    });
+  });
+
+  window.addEventListener('resize', () => {
+    popoverToTrigger.forEach((trigger, pop) => {
+      if (pop.matches(':popover-open')) {
+        const triggerRect = trigger.getBoundingClientRect();
+        const popRect = pop.getBoundingClientRect();
+        const margin = 8;
+        let left = triggerRect.left;
+        if (left + popRect.width > window.innerWidth - margin) {
+          left = Math.max(margin, triggerRect.right - popRect.width);
+        }
+        pop.style.left = `${Math.round(Math.max(margin, left))}px`;
+        pop.style.top = `${Math.round(Math.max(margin, triggerRect.bottom + 6))}px`;
+      }
+    });
+  });
+
+  // Auto-close action popovers after choosing an item
+  const autoCloseIds = [
+    'projectActionsMenu',
+    'exportMenu',
+    'insertSnippetPopover',
+    'componentPalettePopover',
+  ];
+  for (const id of autoCloseIds) {
+    const pop = $(id) as (HTMLElement & { hidePopover?: () => void }) | null;
+    if (!pop) continue;
+    pop.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button')) {
+        pop.hidePopover?.();
+      }
+    });
+  }
+
+  $('btnAiStyleUi')?.addEventListener('click', () => {
+    const pop = $('stylePopover') as (HTMLElement & { hidePopover?: () => void }) | null;
+    pop?.hidePopover?.();
   });
 }
 
@@ -1700,6 +2044,7 @@ async function handleExportFolder(): Promise<void> {
 async function runLiveTest(): Promise<void> {
   const trigger = $select('runnerTriggerSelect').value;
   const customUserMessage = $input('runnerCustomMessage').value.trim() || undefined;
+  const dryRun = Boolean($input('runnerDryRunToggle')?.checked);
 
   // Make sure live override is active so background executes this project's prompt
   await applyLiveOverride(true);
@@ -1713,7 +2058,9 @@ async function runLiveTest(): Promise<void> {
     runId: 'test-run',
     timestamp: Date.now(),
     channel: 'step-start',
-    title: `Triggering live run (${trigger})...`,
+    title: dryRun
+      ? `[DRY-RUN] Triggering safe mock run (${trigger}) — mutating Chrome API calls will be simulated...`
+      : `Triggering live run (${trigger})...`,
   });
 
   try {
@@ -1721,15 +2068,17 @@ async function runLiveTest(): Promise<void> {
       type: 'studio-test-run',
       trigger,
       customUserMessage,
+      dryRun,
     });
 
+    const prefix = dryRun ? '[DRY-RUN] ' : '';
     if (res?.error) {
       appendRunnerLog({
         id: `log-${Date.now()}`,
         runId: 'test-run',
         timestamp: Date.now(),
         channel: 'error',
-        title: `Run Error: ${res.error}`,
+        title: `${prefix}Run Error: ${res.error}`,
       });
     } else {
       appendRunnerLog({
@@ -1738,7 +2087,7 @@ async function runLiveTest(): Promise<void> {
         timestamp: Date.now(),
         channel: 'run-complete',
         step: res.steps || 1,
-        title: `Run complete (${res.status}) in ${res.steps || 1} steps: ${res.summary || ''}`,
+        title: `${prefix}Run complete (${res.status}) in ${res.steps || 1} steps: ${res.summary || ''}`,
         data: res,
       });
       if (res.tokens?.estimatedCost) {
@@ -1747,7 +2096,7 @@ async function runLiveTest(): Promise<void> {
           runId: 'test-run',
           timestamp: Date.now(),
           channel: 'usage',
-          title: `Cost: $${res.tokens.estimatedCost.toFixed(4)} | Tokens: ${res.tokens.input} in / ${res.tokens.output} out`,
+          title: `${prefix}Cost: $${res.tokens.estimatedCost.toFixed(4)} | Tokens: ${res.tokens.input} in / ${res.tokens.output} out`,
           data: res.tokens,
         });
       }
@@ -1758,7 +2107,7 @@ async function runLiveTest(): Promise<void> {
       runId: 'test-run',
       timestamp: Date.now(),
       channel: 'error',
-      title: `Failed to execute: ${(err as Error).message}`,
+      title: `${dryRun ? '[DRY-RUN] ' : ''}Failed to execute: ${(err as Error).message}`,
     });
   } finally {
     $btn('btnRunLiveTest').disabled = false;
@@ -1934,6 +2283,13 @@ function renderRunnerLogs(): void {
     badge.className = `log-badge badge-${log.channel || 'step-start'}`;
     badge.textContent = log.channel || 'LOG';
     meta.appendChild(badge);
+
+    if (typeof log.title === 'string' && log.title.includes('[DRY-RUN]')) {
+      const dryBadge = document.createElement('span');
+      dryBadge.className = 'dry-run-badge';
+      dryBadge.textContent = 'DRY-RUN';
+      meta.appendChild(dryBadge);
+    }
 
     if (log.step !== undefined) {
       const stepBadge = document.createElement('span');
@@ -2759,6 +3115,7 @@ function setupEventListeners(): void {
   $input('extSlugInput').addEventListener('input', () => {
     slugManuallyEdited = true;
     currentProject.slug = $input('extSlugInput').value.trim() || 'untitled-extension';
+    updateChromePreviewHeader();
     saveProject();
     if (activeEditorTab === 'manifest') renderCodeEditor();
   });
@@ -2771,6 +3128,7 @@ function setupEventListeners(): void {
       $input('extSlugInput').value = slugVal;
       currentProject.slug = slugVal;
     }
+    updateChromePreviewHeader();
     const activeOpt = $select('projectSelect').querySelector<HTMLOptionElement>(`option[value="${currentProject.id}"]`);
     if (activeOpt) {
       activeOpt.textContent = `${currentProject.name} (v${currentProject.version || '1.0.0'})`;
@@ -3371,8 +3729,8 @@ function setupEventListeners(): void {
     saveProject();
   });
 
-  // Snippet buttons
-  const snippetButtons = document.querySelectorAll('.chip-btn');
+  // Snippet buttons (toolbar + Insert popover)
+  const snippetButtons = document.querySelectorAll('[data-snippet]');
   snippetButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const snip = btn.getAttribute('data-snippet');
@@ -3392,7 +3750,11 @@ function setupEventListeners(): void {
       tabMap[k].classList.toggle('active', active);
       tabMap[k].setAttribute('aria-selected', active ? 'true' : 'false');
     });
-    $('previewContainer').style.display = view === 'preview' ? 'block' : 'none';
+    $('previewContainer').style.display = view === 'preview' ? 'flex' : 'none';
+    const stageActions = $('previewStageActions');
+    if (stageActions) {
+      stageActions.style.display = view === 'preview' ? 'flex' : 'none';
+    }
     $('runnerContainer').style.display = view === 'runner' ? 'flex' : 'none';
     $('chatContainer').style.display = view === 'chat' ? 'flex' : 'none';
     if (view === 'chat') {
@@ -3482,6 +3844,21 @@ function setupEventListeners(): void {
 
   // Live test runner
   $('btnRunLiveTest').addEventListener('click', runLiveTest);
+
+  const dryRunToggle = $input('runnerDryRunToggle');
+  if (dryRunToggle) {
+    const syncDryRunUi = () => {
+      const isDry = Boolean(dryRunToggle.checked);
+      const dryBadge = $('runnerDryRunBadge');
+      if (dryBadge) dryBadge.style.display = isDry ? 'inline-flex' : 'none';
+      const runBtnEl = $btn('btnRunLiveTest');
+      if (runBtnEl && !runBtnEl.disabled) {
+        runBtnEl.textContent = isDry ? 'Run Dry-Run Test' : 'Run Live Test';
+      }
+    };
+    dryRunToggle.addEventListener('change', syncDryRunUi);
+    syncDryRunUi();
+  }
 
   // Listen for agent logs broadcast from background
   chrome.runtime.onMessage.addListener((msg) => {

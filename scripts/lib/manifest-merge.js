@@ -7,7 +7,9 @@
  *   - Mandatory LLM provider `host_permissions` are always present, while allowing
  *     examples that explicitly specify `host_permissions` (including `[]`) to
  *     intentionally narrow away `<all_urls>`.
- *   - Top-level `commands` and `omnibox` blocks from example manifests are preserved.
+ *   - Top-level MV3 blocks (`commands`, `omnibox`, `declarative_net_request`,
+ *     `user_scripts`, `oauth2`, `content_scripts`, `chrome_url_overrides`,
+ *     `externally_connectable`) from example manifests are preserved.
  *   - Sensitive packaged files (`prompt.md`, `config.json`) are never exposed to
  *     `<all_urls>` via `web_accessible_resources`.
  *   - Non-standard `prompt_in_a_box` manifest keys are stripped.
@@ -26,16 +28,9 @@ export const PROVIDER_HOST_PERMISSIONS = [
   'https://api.openai.com/*',
 ];
 
-export const UNUSED_OPTIONAL_PERMISSIONS = new Set([
-  'fontSettings',
-  'proxy',
-  'declarativeNetRequest',
-  'contentSettings',
-  'privacy',
-  'webRequest',
-  'userScripts',
-  'nativeMessaging',
-]);
+// Previously tool-less optional permissions are now accessible via the universal
+// `chrome_call` / `chrome.*` bridge, so none are stripped as unused by default.
+export const UNUSED_OPTIONAL_PERMISSIONS = new Set();
 
 const SENSITIVE_WEB_RESOURCES = new Set(['prompt.md', 'config.json']);
 const GLOBSTAR_SENTINEL = '__GLOBSTAR_SLASH__';
@@ -144,12 +139,56 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
       merged.side_panel = { ...(merged.side_panel || {}), ...exampleManifest.side_panel };
     }
 
-    // Preserve commands and omnibox blocks (#16)
+    // Preserve commands, omnibox, and advanced MV3 top-level blocks (#16)
     if (exampleManifest.commands && typeof exampleManifest.commands === 'object') {
       merged.commands = JSON.parse(JSON.stringify(exampleManifest.commands));
     }
     if (exampleManifest.omnibox && typeof exampleManifest.omnibox === 'object') {
       merged.omnibox = JSON.parse(JSON.stringify(exampleManifest.omnibox));
+    }
+    if (
+      exampleManifest.declarative_net_request &&
+      typeof exampleManifest.declarative_net_request === 'object' &&
+      !Array.isArray(exampleManifest.declarative_net_request)
+    ) {
+      merged.declarative_net_request = JSON.parse(
+        JSON.stringify(exampleManifest.declarative_net_request),
+      );
+    }
+    if (
+      exampleManifest.user_scripts &&
+      typeof exampleManifest.user_scripts === 'object' &&
+      !Array.isArray(exampleManifest.user_scripts)
+    ) {
+      merged.user_scripts = JSON.parse(JSON.stringify(exampleManifest.user_scripts));
+    }
+    if (
+      exampleManifest.oauth2 &&
+      typeof exampleManifest.oauth2 === 'object' &&
+      !Array.isArray(exampleManifest.oauth2)
+    ) {
+      merged.oauth2 = JSON.parse(JSON.stringify(exampleManifest.oauth2));
+    }
+    if (Array.isArray(exampleManifest.content_scripts)) {
+      merged.content_scripts = JSON.parse(JSON.stringify(exampleManifest.content_scripts));
+    }
+    if (
+      exampleManifest.chrome_url_overrides &&
+      typeof exampleManifest.chrome_url_overrides === 'object' &&
+      !Array.isArray(exampleManifest.chrome_url_overrides)
+    ) {
+      merged.chrome_url_overrides = JSON.parse(
+        JSON.stringify(exampleManifest.chrome_url_overrides),
+      );
+    }
+    if (
+      exampleManifest.externally_connectable &&
+      typeof exampleManifest.externally_connectable === 'object' &&
+      !Array.isArray(exampleManifest.externally_connectable)
+    ) {
+      merged.externally_connectable = JSON.parse(
+        JSON.stringify(exampleManifest.externally_connectable),
+      );
     }
 
     // Preserve explicitly provided web_accessible_resources only after sanitizing sensitive files

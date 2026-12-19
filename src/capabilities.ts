@@ -3,8 +3,10 @@
  * Modeled on chrome-agent-platform/extension/lib/capabilities.js
  */
 
+export type CapabilityRiskTier = 'standard' | 'elevated' | 'privileged';
+
 export interface CapabilityGroup {
-  id: 'browsing' | 'content' | 'system';
+  id: 'browsing' | 'content' | 'network' | 'system' | 'advanced';
   label: string;
   hint: string;
 }
@@ -12,16 +14,19 @@ export interface CapabilityGroup {
 export const CAPABILITY_GROUPS: CapabilityGroup[] = [
   { id: 'browsing', label: 'Browsing', hint: 'Tabs, tab groups, history, bookmarks, and navigation.' },
   { id: 'content', label: 'Content', hint: 'Page reading, DOM inspection, automation, and cookies.' },
-  { id: 'system', label: 'System', hint: 'Notifications, idle detection, downloads, and system hardware status.' },
+  { id: 'network', label: 'Network & Rules', hint: 'Declarative network rules, request inspection, content settings, and proxies.' },
+  { id: 'system', label: 'System', hint: 'Notifications, idle detection, downloads, clipboard, fonts, accessibility, and hardware status.' },
+  { id: 'advanced', label: 'Advanced & Privileged', hint: 'Debugger, media capture, user scripts, identity, privacy, and native messaging.' },
 ];
 
 export interface Capability {
   id: string;
-  group: 'browsing' | 'content' | 'system';
+  group: CapabilityGroup['id'];
   permissions: string[];
   label: string;
   hint: string;
   gates: string;
+  tier?: CapabilityRiskTier;
 }
 
 export const CAPABILITIES: Capability[] = [
@@ -32,7 +37,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['tabs'],
     label: 'Tabs',
     hint: 'List, navigate, close, focus, and duplicate browser tabs.',
-    gates: 'Gates: tab_list, tab_open, tab_close, tab_focus, tab_navigate, tab_duplicate, tab_move, tab_pin, action_toast.',
+    gates: 'Gates: tab_list, tab_open, tab_close, tab_focus, tab_navigate, tab_duplicate, tab_move, tab_pin, action_toast, chrome.tabs.*.',
+    tier: 'standard',
   },
   {
     id: 'tabGroups',
@@ -40,7 +46,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['tabGroups'],
     label: 'Tab Groups',
     hint: 'Create, query, update, collapse, and ungroup browser tab groups.',
-    gates: 'Gates: tab_group, tab_group_list, tab_ungroup.',
+    gates: 'Gates: tab_group, tab_group_list, tab_ungroup, chrome.tabGroups.*.',
+    tier: 'standard',
   },
   {
     id: 'bookmarks',
@@ -48,7 +55,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['bookmarks'],
     label: 'Bookmarks',
     hint: 'Read, search, create, and organize browser bookmarks.',
-    gates: 'Gates: bookmark_search, bookmark_add, bookmark_list, bookmark_remove.',
+    gates: 'Gates: bookmark_search, bookmark_add, bookmark_list, bookmark_remove, chrome.bookmarks.*.',
+    tier: 'standard',
   },
   {
     id: 'history',
@@ -56,7 +64,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['history'],
     label: 'History',
     hint: 'Search browsing history and recently visited pages.',
-    gates: 'Gates: history_search.',
+    gates: 'Gates: history_search, chrome.history.*.',
+    tier: 'standard',
   },
   {
     id: 'sessions',
@@ -64,7 +73,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['sessions'],
     label: 'Recently Closed Sessions',
     hint: 'List and restore recently closed tabs and browser windows.',
-    gates: 'Gates: sessions_recent, sessions_restore.',
+    gates: 'Gates: sessions_recent, sessions_restore, chrome.sessions.*.',
+    tier: 'standard',
   },
   {
     id: 'topSites',
@@ -72,7 +82,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['topSites'],
     label: 'Top Sites',
     hint: 'Access user most frequently visited websites.',
-    gates: 'Gates: top_sites.',
+    gates: 'Gates: top_sites, chrome.topSites.*.',
+    tier: 'standard',
   },
   {
     id: 'readingList',
@@ -80,7 +91,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['readingList'],
     label: 'Reading List',
     hint: 'Read and manage entries in the Chrome reading list.',
-    gates: 'Gates: reading_list_query, reading_list_add.',
+    gates: 'Gates: reading_list_query, reading_list_add, chrome.readingList.*.',
+    tier: 'standard',
   },
   {
     id: 'webNavigation',
@@ -88,7 +100,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['webNavigation'],
     label: 'Web Navigation',
     hint: 'Inspect frames and navigation state across tabs.',
-    gates: 'Gates: web_navigation_frames.',
+    gates: 'Gates: web_navigation_frames, chrome.webNavigation.*.',
+    tier: 'standard',
   },
   {
     id: 'contextMenus',
@@ -96,7 +109,17 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['contextMenus'],
     label: 'Context Menus',
     hint: 'Create right-click context menu options for quick agent actions.',
-    gates: 'Gates: context_menu_create, context_menu_list, context_menu_remove.',
+    gates: 'Gates: context_menu_create, context_menu_list, context_menu_remove, chrome.contextMenus.*.',
+    tier: 'standard',
+  },
+  {
+    id: 'declarativeContent',
+    group: 'browsing',
+    permissions: ['declarativeContent'],
+    label: 'Declarative Content',
+    hint: 'Take toolbar action or match page conditions declaratively without host permissions.',
+    gates: 'Gates: chrome.declarativeContent.* via chrome_call / code_mode.',
+    tier: 'standard',
   },
 
   // Content Group
@@ -106,7 +129,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['scripting'],
     label: 'Page Content & DOM Inspection',
     hint: 'Read page text, metadata, headings, convert to clean Markdown, find elements, click, and type.',
-    gates: 'Gates: tab_read, read_page, capture_page, find_elements, click_element, type_text, select_option, scroll_page, wait_for, extract_tables.',
+    gates: 'Gates: tab_read, read_page, capture_page, find_elements, click_element, type_text, select_option, scroll_page, wait_for, extract_tables, chrome.scripting.*.',
+    tier: 'elevated',
   },
   {
     id: 'cookies',
@@ -114,7 +138,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['cookies'],
     label: 'Cookies',
     hint: 'Inspect and manage cookies for authorized origins.',
-    gates: 'Gates: cookies_get, cookies_set, cookies_remove.',
+    gates: 'Gates: cookies_get, cookies_set, cookies_remove, chrome.cookies.*.',
+    tier: 'elevated',
   },
   {
     id: 'browsingData',
@@ -122,7 +147,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['browsingData'],
     label: 'Browsing Data',
     hint: 'Clear cache, cookies, downloads, and history upon request.',
-    gates: 'Gates: browsing_data_remove.',
+    gates: 'Gates: browsing_data_remove, chrome.browsingData.*.',
+    tier: 'elevated',
   },
   {
     id: 'pageCapture',
@@ -130,7 +156,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['pageCapture'],
     label: 'Page Capture (MHTML)',
     hint: 'Save complete web pages as offline MHTML archives.',
-    gates: 'Gates: page_capture_mhtml.',
+    gates: 'Gates: page_capture_mhtml, chrome.pageCapture.*.',
+    tier: 'standard',
   },
   {
     id: 'search',
@@ -138,7 +165,46 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['search'],
     label: 'Browser Search',
     hint: 'Execute queries using the default browser search provider.',
-    gates: 'Gates: browser_search.',
+    gates: 'Gates: browser_search, chrome.search.*.',
+    tier: 'standard',
+  },
+
+  // Network & Rules Group
+  {
+    id: 'declarativeNetRequest',
+    group: 'network',
+    permissions: ['declarativeNetRequest'],
+    label: 'Declarative Net Request',
+    hint: 'Block, redirect, or modify network requests declaratively using dynamic and session rules.',
+    gates: 'Gates: chrome.declarativeNetRequest.* via chrome_call / code_mode.',
+    tier: 'elevated',
+  },
+  {
+    id: 'webRequest',
+    group: 'network',
+    permissions: ['webRequest'],
+    label: 'Web Request Observation',
+    hint: 'Observe network request completions and errors across browser tabs.',
+    gates: 'Gates: webRequest.onCompleted, webRequest.onErrorOccurred, chrome.webRequest.*.',
+    tier: 'elevated',
+  },
+  {
+    id: 'contentSettings',
+    group: 'network',
+    permissions: ['contentSettings'],
+    label: 'Site Content Settings',
+    hint: 'Read and configure per-site permissions such as JavaScript, notifications, cookies, and popups.',
+    gates: 'Gates: chrome.contentSettings.* via chrome_call / code_mode.',
+    tier: 'elevated',
+  },
+  {
+    id: 'proxy',
+    group: 'network',
+    permissions: ['proxy'],
+    label: 'Proxy Configuration',
+    hint: 'Manage Chrome proxy settings and PAC scripts.',
+    gates: 'Gates: chrome.proxy.* via chrome_call / code_mode.',
+    tier: 'privileged',
   },
 
   // System Group
@@ -148,7 +214,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['idle'],
     label: 'Idle Detection',
     hint: 'Detect when the user is away or browser is idle to run background tasks safely.',
-    gates: 'Gates: idle_query, idle.onStateChanged auto-wake.',
+    gates: 'Gates: idle_query, idle.onStateChanged auto-wake, chrome.idle.*.',
+    tier: 'standard',
   },
   {
     id: 'notifications',
@@ -156,7 +223,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['notifications'],
     label: 'Notifications',
     hint: 'Display desktop system notifications to the user.',
-    gates: 'Gates: notification_show, notify.',
+    gates: 'Gates: notification_show, notify, chrome.notifications.*.',
+    tier: 'standard',
   },
   {
     id: 'alarms',
@@ -164,7 +232,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['alarms'],
     label: 'Alarms & Scheduling',
     hint: 'Schedule periodic or one-off timers and recurring wake-ups.',
-    gates: 'Gates: alarm_set, alarm_list, alarm_clear.',
+    gates: 'Gates: alarm_set, alarm_list, alarm_clear, chrome.alarms.*.',
+    tier: 'standard',
   },
   {
     id: 'downloads',
@@ -172,7 +241,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['downloads'],
     label: 'Downloads',
     hint: 'List and initiate file downloads.',
-    gates: 'Gates: download_list, download_file.',
+    gates: 'Gates: download_list, download_file, chrome.downloads.*.',
+    tier: 'standard',
   },
   {
     id: 'tts',
@@ -180,7 +250,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['tts'],
     label: 'Text to Speech',
     hint: 'Synthesize speech aloud through the Chrome TTS engine.',
-    gates: 'Gates: tts_speak, tts_stop.',
+    gates: 'Gates: tts_speak, tts_stop, chrome.tts.*.',
+    tier: 'standard',
   },
   {
     id: 'power',
@@ -188,15 +259,17 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['power'],
     label: 'Power Management',
     hint: 'Request display or system remain awake during critical tasks.',
-    gates: 'Gates: power_keep_awake.',
+    gates: 'Gates: power_keep_awake, chrome.power.*.',
+    tier: 'standard',
   },
   {
     id: 'management',
     group: 'system',
     permissions: ['management'],
     label: 'Extension Management',
-    hint: 'List installed extensions and apps.',
-    gates: 'Gates: extensions_list.',
+    hint: 'List and manage installed extensions and apps.',
+    gates: 'Gates: extensions_list, management.onEnabled/onDisabled/onInstalled, chrome.management.*.',
+    tier: 'elevated',
   },
   {
     id: 'system.cpu',
@@ -204,7 +277,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['system.cpu'],
     label: 'System CPU Info',
     hint: 'Inspect CPU processor model and core utilization.',
-    gates: 'Gates: system_cpu_info.',
+    gates: 'Gates: system_cpu_info, chrome.system.cpu.*.',
+    tier: 'standard',
   },
   {
     id: 'system.memory',
@@ -212,7 +286,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['system.memory'],
     label: 'System Memory Info',
     hint: 'Inspect available physical RAM capacity.',
-    gates: 'Gates: system_memory_info.',
+    gates: 'Gates: system_memory_info, chrome.system.memory.*.',
+    tier: 'standard',
   },
   {
     id: 'system.storage',
@@ -220,7 +295,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['system.storage'],
     label: 'Storage Devices',
     hint: 'Inspect mounted storage devices and disk capacity.',
-    gates: 'Gates: system_storage_info.',
+    gates: 'Gates: system_storage_info, chrome.system.storage.*.',
+    tier: 'standard',
   },
   {
     id: 'system.display',
@@ -228,7 +304,8 @@ export const CAPABILITIES: Capability[] = [
     permissions: ['system.display'],
     label: 'Display Monitors',
     hint: 'Inspect connected monitors, primary display, and resolution.',
-    gates: 'Gates: system_display_info.',
+    gates: 'Gates: system_display_info, chrome.system.display.*.',
+    tier: 'standard',
   },
   {
     id: 'clipboardWrite',
@@ -237,6 +314,99 @@ export const CAPABILITIES: Capability[] = [
     label: 'Clipboard Write',
     hint: 'Copy text to the system clipboard upon agent command.',
     gates: 'Gates: clipboard_write.',
+    tier: 'standard',
+  },
+  {
+    id: 'clipboardRead',
+    group: 'system',
+    permissions: ['clipboardRead'],
+    label: 'Clipboard Read',
+    hint: 'Read text from the system clipboard when authorized.',
+    gates: 'Gates: clipboard read operations via offscreen / chrome_call.',
+    tier: 'elevated',
+  },
+  {
+    id: 'fontSettings',
+    group: 'system',
+    permissions: ['fontSettings'],
+    label: 'Font Settings',
+    hint: 'Read and configure Chrome default fonts and font sizes.',
+    gates: 'Gates: chrome.fontSettings.* via chrome_call / code_mode.',
+    tier: 'standard',
+  },
+  {
+    id: 'accessibilityFeatures',
+    group: 'system',
+    permissions: ['accessibilityFeatures.read', 'accessibilityFeatures.modify'],
+    label: 'Accessibility Features',
+    hint: 'Read and configure Chrome accessibility settings.',
+    gates: 'Gates: chrome.accessibilityFeatures.* via chrome_call / code_mode.',
+    tier: 'standard',
+  },
+
+  // Advanced & Privileged Group
+  {
+    id: 'identity',
+    group: 'advanced',
+    permissions: ['identity'],
+    label: 'Identity & OAuth2',
+    hint: 'Authenticate users and launch OAuth2 web auth flows.',
+    gates: 'Gates: chrome.identity.* via chrome_call / code_mode.',
+    tier: 'elevated',
+  },
+  {
+    id: 'userScripts',
+    group: 'advanced',
+    permissions: ['userScripts'],
+    label: 'User Scripts',
+    hint: 'Register and manage custom user scripts in isolated USER_SCRIPT worlds.',
+    gates: 'Gates: chrome.userScripts.* via chrome_call / code_mode.',
+    tier: 'elevated',
+  },
+  {
+    id: 'privacy',
+    group: 'advanced',
+    permissions: ['privacy'],
+    label: 'Privacy Settings',
+    hint: 'Control Chrome privacy-related settings such as network prediction and WebRTC policies.',
+    gates: 'Gates: chrome.privacy.* via chrome_call / code_mode.',
+    tier: 'privileged',
+  },
+  {
+    id: 'debugger',
+    group: 'advanced',
+    permissions: ['debugger'],
+    label: 'Chrome DevTools Protocol (Debugger)',
+    hint: 'Attach the Chrome DevTools Protocol to tabs for deep inspection, profiling, and automation.',
+    gates: 'Gates: chrome.debugger.* via chrome_call / code_mode.',
+    tier: 'privileged',
+  },
+  {
+    id: 'tabCapture',
+    group: 'advanced',
+    permissions: ['tabCapture'],
+    label: 'Tab Media Capture',
+    hint: 'Capture audio and video media streams from browser tabs.',
+    gates: 'Gates: chrome.tabCapture.* via chrome_call / code_mode.',
+    tier: 'privileged',
+  },
+  {
+    id: 'desktopCapture',
+    group: 'advanced',
+    permissions: ['desktopCapture'],
+    label: 'Desktop Screen Capture',
+    hint: 'Prompt the user to share screen, window, or tab media streams.',
+    gates: 'Gates: chrome.desktopCapture.* via chrome_call / code_mode.',
+    tier: 'privileged',
+  },
+  {
+    id: 'nativeMessaging',
+    group: 'advanced',
+    permissions: ['nativeMessaging'],
+    label: 'Native Messaging',
+    hint: 'Exchange messages with registered native applications on the host computer.',
+    gates: 'Gates: chrome.runtime.sendNativeMessage / connectNative via chrome_call / code_mode.',
+    tier: 'privileged',
   },
 ];
 
@@ -463,7 +633,7 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
 
   // 2. Chrome Event triggers detection in prompt
   const eventTriggers: Array<{ pattern: RegExp; capId: string; name: string }> = [
-    { pattern: /tabs\.(onCreated|onUpdated|onRemoved|onActivated|onMoved|onHighlighted)/i, capId: 'tabs', name: 'tabs events' },
+    { pattern: /tabs\.(onCreated|onUpdated|onRemoved|onActivated|onMoved|onHighlighted|onAttached|onDetached)/i, capId: 'tabs', name: 'tabs events' },
     { pattern: /tabGroups\.(onCreated|onUpdated|onRemoved|onMoved)/i, capId: 'tabGroups', name: 'tabGroups events' },
     { pattern: /bookmarks\.(onCreated|onRemoved|onChanged|onMoved)/i, capId: 'bookmarks', name: 'bookmarks events' },
     { pattern: /history\.(onVisited|onVisitRemoved)/i, capId: 'history', name: 'history events' },
@@ -473,6 +643,10 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
     { pattern: /cookies\.(onChanged)/i, capId: 'cookies', name: 'cookies events' },
     { pattern: /management\.(onInstalled|onUninstalled|onEnabled|onDisabled)/i, capId: 'management', name: 'management events' },
     { pattern: /alarms\.(onAlarm)/i, capId: 'alarms', name: 'alarms events' },
+    { pattern: /notifications\.(onClicked|onButtonClicked|onClosed)/i, capId: 'notifications', name: 'notifications events' },
+    { pattern: /webNavigation\.(onCompleted|onCommitted|onBeforeNavigate)/i, capId: 'webNavigation', name: 'webNavigation events' },
+    { pattern: /webRequest\.(onCompleted|onErrorOccurred|onBeforeRequest)/i, capId: 'webRequest', name: 'webRequest events' },
+    { pattern: /declarativeNetRequest\.(onRuleMatchedDebug)/i, capId: 'declarativeNetRequest', name: 'declarativeNetRequest events' },
   ];
 
   for (const ev of eventTriggers) {
@@ -482,6 +656,143 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
         addReason('tabs', 'Tab group workflows require tab access');
       }
     }
+  }
+
+  // 2b. Direct `chrome.<namespace>` and `chrome_call` / `api: "<namespace>.<method>"` scanning
+  const ALWAYS_AVAILABLE_CHROME_NAMESPACES = new Set([
+    'action',
+    'runtime',
+    'i18n',
+    'windows',
+    'commands',
+    'omnibox',
+    'permissions',
+    'sidePanel',
+    'storage',
+    'ai',
+  ]);
+
+  const CHROME_NAMESPACE_TO_PERMISSION: Record<string, string> = {
+    declarativeNetRequest: 'declarativeNetRequest',
+    declarativeContent: 'declarativeContent',
+    scripting: 'scripting',
+    tabs: 'tabs',
+    tabGroups: 'tabGroups',
+    bookmarks: 'bookmarks',
+    history: 'history',
+    sessions: 'sessions',
+    topSites: 'topSites',
+    readingList: 'readingList',
+    webNavigation: 'webNavigation',
+    webRequest: 'webRequest',
+    contextMenus: 'contextMenus',
+    cookies: 'cookies',
+    browsingData: 'browsingData',
+    pageCapture: 'pageCapture',
+    search: 'search',
+    idle: 'idle',
+    notifications: 'notifications',
+    alarms: 'alarms',
+    downloads: 'downloads',
+    tts: 'tts',
+    power: 'power',
+    management: 'management',
+    contentSettings: 'contentSettings',
+    fontSettings: 'fontSettings',
+    privacy: 'privacy',
+    proxy: 'proxy',
+    identity: 'identity',
+    userScripts: 'userScripts',
+    debugger: 'debugger',
+    tabCapture: 'tabCapture',
+    desktopCapture: 'desktopCapture',
+    accessibilityFeatures: 'accessibilityFeatures',
+  };
+
+  const CHROME_SYSTEM_SUBNAMESPACE_TO_PERMISSION: Record<string, string> = {
+    cpu: 'system.cpu',
+    memory: 'system.memory',
+    storage: 'system.storage',
+    display: 'system.display',
+  };
+
+  const SCRIPTING_INJECTION_METHODS = new Set([
+    'executeScript',
+    'insertCSS',
+    'registerContentScripts',
+  ]);
+
+  const FILE_EXTENSION_SUBS = new Set([
+    'js',
+    'ts',
+    'mjs',
+    'cjs',
+    'json',
+    'html',
+    'css',
+    'md',
+    'png',
+    'svg',
+    'txt',
+    'jpg',
+    'jpeg',
+    'webp',
+  ]);
+
+  let scriptingInjectMethodUsed = false;
+
+  function recordChromeApiReference(ns: string, sub: string | undefined, sourceLabel: string) {
+    if (!ns) return;
+    if (ns === 'runtime' && (sub === 'connectNative' || sub === 'sendNativeMessage')) {
+      addReason('nativeMessaging', `Uses \`${sourceLabel}\``);
+      return;
+    }
+    if (ALWAYS_AVAILABLE_CHROME_NAMESPACES.has(ns)) {
+      return;
+    }
+    if (ns === 'system' && sub && CHROME_SYSTEM_SUBNAMESPACE_TO_PERMISSION[sub]) {
+      addReason(CHROME_SYSTEM_SUBNAMESPACE_TO_PERMISSION[sub], `Uses \`${sourceLabel}\``);
+      return;
+    }
+    const perm = CHROME_NAMESPACE_TO_PERMISSION[ns];
+    if (perm) {
+      addReason(perm, `Uses \`${sourceLabel}\``);
+      if (ns === 'scripting' && sub && SCRIPTING_INJECTION_METHODS.has(sub)) {
+        scriptingInjectMethodUsed = true;
+      }
+    }
+  }
+
+  // Scan explicit `chrome.<namespace>[.<subnamespace>]` references in code & prose
+  const chromeNsRegex = /\bchrome\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?(?:\.([a-zA-Z]+))?/g;
+  for (const match of combinedText.matchAll(chromeNsRegex)) {
+    const ns = match[1];
+    const sub = match[2];
+    const full = match[0];
+    recordChromeApiReference(ns, sub, full);
+  }
+
+  // Scan `api: "namespace.method"` / `chrome_call` string API targets (e.g. "declarativeNetRequest.updateDynamicRules")
+  const apiFieldRegex = /\bapi\s*[:=]\s*['"`](?:chrome\.)?([a-zA-Z]+)\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?['"`]/g;
+  for (const match of combinedText.matchAll(apiFieldRegex)) {
+    const ns = match[1];
+    const sub = match[2];
+    const third = match[3];
+    const label = third ? `${ns}.${sub}.${third}` : `${ns}.${sub}`;
+    recordChromeApiReference(ns, sub, label);
+  }
+
+  // Scan quoted/backticked Chrome API call strings like "declarativeNetRequest.updateDynamicRules" or `system.cpu.getInfo`
+  const quotedApiRegex = /['"`](?:chrome\.)?([a-zA-Z]+)\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?['"`]/g;
+  for (const match of combinedText.matchAll(quotedApiRegex)) {
+    const ns = match[1];
+    const sub = match[2];
+    const third = match[3];
+    if (!third && FILE_EXTENSION_SUBS.has(sub.toLowerCase())) {
+      continue;
+    }
+    const label = third ? `${ns}.${sub}.${third}` : `${ns}.${sub}`;
+    recordChromeApiReference(ns, sub, label);
   }
 
   // 3. Natural language semantic heuristics
@@ -596,6 +907,10 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
     if (isGeneralBrowsing) {
       addHostReason('<all_urls>', 'Required by page content & scripting tools to inspect and read tabs across origins');
     }
+  }
+
+  if (scriptingInjectMethodUsed && inferredHostPerms.size === 0 && currentHostPermissions.length === 0) {
+    addHostReason('<all_urls>', 'Required by chrome.scripting injection methods when no specific host permissions are present');
   }
 
   // Merge host reasons into reasons object for unified display

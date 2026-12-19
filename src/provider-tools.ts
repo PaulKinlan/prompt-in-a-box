@@ -237,16 +237,145 @@ export function withNativeProviderTools(
     const existing = Array.isArray(config.tools) ? config.tools : [];
     const toAdd = nativeTools.filter((t) => !isDuplicateToolEntry(existing, t, api));
     if (toAdd.length === 0) return payload;
+    const hasFunctionDeclarations = existing.some(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        'functionDeclarations' in (entry as Record<string, unknown>),
+    );
+    const existingToolConfig =
+      config.toolConfig && typeof config.toolConfig === 'object' && !Array.isArray(config.toolConfig)
+        ? (config.toolConfig as Record<string, unknown>)
+        : {};
     return {
       ...record,
       config: {
         ...config,
         tools: [...existing, ...toAdd],
+        ...(hasFunctionDeclarations
+          ? {
+              toolConfig: {
+                ...existingToolConfig,
+                includeServerSideToolInvocations: true,
+              },
+            }
+          : {}),
       },
     };
   }
 
   return payload;
+}
+
+/**
+ * Pure function that attaches Anthropic ephemeral prompt caching breakpoints
+ * (`cache_control: { type: 'ephemeral' }`) to the system prompt and the last
+ * tool definition on an `anthropic-messages` request payload without mutating
+ * the input or exceeding Anthropic's 4-breakpoint limit.
+ */
+export function withAnthropicPromptCaching(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+
+  const record = payload as Record<string, unknown>;
+  let nextSystem: unknown = record.system;
+  let systemChanged = false;
+
+  if (typeof record.system === 'string' && record.system.length > 0) {
+    nextSystem = [
+      {
+        type: 'text',
+        text: record.system,
+        cache_control: { type: 'ephemeral' },
+      },
+    ];
+    systemChanged = true;
+  } else if (Array.isArray(record.system) && record.system.length > 0) {
+    const hasSystemCache = record.system.some(
+      (block) =>
+        Boolean(block) &&
+        typeof block === 'object' &&
+        !Array.isArray(block) &&
+        'cache_control' in (block as Record<string, unknown>),
+    );
+    if (!hasSystemCache) {
+      let lastIdx = -1;
+      for (let i = record.system.length - 1; i >= 0; i--) {
+        const block = record.system[i];
+        if (block && typeof block === 'object' && !Array.isArray(block)) {
+          lastIdx = i;
+          break;
+        }
+      }
+      if (lastIdx >= 0) {
+        nextSystem = record.system.map((block, idx) =>
+          idx === lastIdx
+            ? { ...(block as Record<string, unknown>), cache_control: { type: 'ephemeral' } }
+            : block,
+        );
+        systemChanged = true;
+      }
+    }
+  }
+
+  let nextTools: unknown = record.tools;
+  let toolsChanged = false;
+
+  if (Array.isArray(record.tools) && record.tools.length > 0) {
+    let lastToolIdx = -1;
+    for (let i = record.tools.length - 1; i >= 0; i--) {
+      const entry = record.tools[i];
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        lastToolIdx = i;
+        break;
+      }
+    }
+
+    if (lastToolIdx >= 0) {
+      const lastTool = record.tools[lastToolIdx] as Record<string, unknown>;
+      if (!('cache_control' in lastTool)) {
+        let preservedCacheControl: unknown = { type: 'ephemeral' };
+        for (const entry of record.tools) {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            'cache_control' in (entry as Record<string, unknown>)
+          ) {
+            preservedCacheControl = (entry as Record<string, unknown>).cache_control;
+            break;
+          }
+        }
+
+        nextTools = record.tools.map((entry, idx) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            return entry;
+          }
+          const rec = entry as Record<string, unknown>;
+          if (idx === lastToolIdx) {
+            return { ...rec, cache_control: preservedCacheControl };
+          }
+          if ('cache_control' in rec) {
+            const { cache_control: _removed, ...rest } = rec;
+            return rest;
+          }
+          return entry;
+        });
+        toolsChanged = true;
+      }
+    }
+  }
+
+  if (!systemChanged && !toolsChanged) {
+    return payload;
+  }
+
+  return {
+    ...record,
+    ...(systemChanged ? { system: nextSystem } : {}),
+    ...(toolsChanged ? { tools: nextTools } : {}),
+  };
 }
 
 // ─── Custom Google Native Stream Extraction & Wrapper ──────────────────
@@ -413,9 +542,13 @@ function formatGoogleNativeSupplement(
 function composeOnPayload(
   baseOnPayload: StreamOptions['onPayload'] | undefined,
   enabledTools: ReadonlySet<string>,
+  options?: { cacheRetention?: StreamOptions['cacheRetention'] },
 ): StreamOptions['onPayload'] {
   return async (payload, model) => {
-    const injected = withNativeProviderTools(payload, model.api, model.id, enabledTools);
+    let injected = withNativeProviderTools(payload, model.api, model.id, enabledTools);
+    if (model.api === 'anthropic-messages' && options?.cacheRetention !== 'none') {
+      injected = withAnthropicPromptCaching(injected);
+    }
     if (baseOnPayload) {
       const next = await baseOnPayload(injected, model);
       return next !== undefined ? next : injected;
@@ -661,18 +794,24 @@ export function wrapProviderWithNativeTools<TApi extends Api = Api>(
       if (prop === 'stream') {
         return (model: Model<any>, context: TranscriptContext, options?: StreamOptions) => {
           const enabled = getEnabledTools(target.id as Provider);
+          const cacheRetention =
+            target.id === 'anthropic' ? (options?.cacheRetention ?? 'short') : options?.cacheRetention;
           return target.stream(model, context, {
             ...options,
-            onPayload: composeOnPayload(options?.onPayload, enabled),
+            ...(cacheRetention !== undefined ? { cacheRetention } : {}),
+            onPayload: composeOnPayload(options?.onPayload, enabled, { cacheRetention }),
           } as any);
         };
       }
       if (prop === 'streamSimple') {
         return (model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions) => {
           const enabled = getEnabledTools(target.id as Provider);
+          const cacheRetention =
+            target.id === 'anthropic' ? (options?.cacheRetention ?? 'short') : options?.cacheRetention;
           return target.streamSimple(model, context, {
             ...options,
-            onPayload: composeOnPayload(options?.onPayload, enabled),
+            ...(cacheRetention !== undefined ? { cacheRetention } : {}),
+            onPayload: composeOnPayload(options?.onPayload, enabled, { cacheRetention }),
           });
         };
       }

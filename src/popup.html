@@ -10,11 +10,15 @@
       :root {
         color-scheme: light dark;
       }
-      body {
-        font-family: var(--pib-font);
+      html, body {
         width: 380px;
+        max-width: 380px;
         margin: 0;
         padding: 0;
+        overflow-x: hidden;
+      }
+      body {
+        font-family: var(--pib-font);
         background: var(--color-bg-base);
         color: var(--color-text-primary);
         box-sizing: border-box;
@@ -29,6 +33,7 @@
 
       /* Top Header */
       .popup-header {
+        width: 100%;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -359,19 +364,21 @@
 
       /* Footer links */
       .popup-footer {
-        display: flex;
-        gap: 8px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+        gap: 6px;
         margin-top: 14px;
         padding-top: 12px;
         border-top: 1px solid var(--color-border);
       }
       .footer-link {
-        flex: 1;
-        padding: 7px 8px;
+        min-width: 0;
+        padding: 6px 8px;
         text-align: center;
         font-family: inherit;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
+        white-space: nowrap;
         border: 1px solid var(--color-border);
         border-radius: 6px;
         background: var(--color-card-base);
@@ -383,6 +390,9 @@
         align-items: center;
         justify-content: center;
         gap: 5px;
+      }
+      .footer-link svg {
+        flex-shrink: 0;
       }
       .footer-link:hover {
         background: var(--color-card-muted);

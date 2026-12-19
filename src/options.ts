@@ -74,7 +74,9 @@ async function loadUI(): Promise<void> {
   renderProviderTools();
   renderSchedule();
 
-  await refreshAudit();
+  if (currentConfig.ui?.showAuditLog !== false && staticCfg.features?.showAuditLog !== false) {
+    await refreshAudit();
+  }
   await renderOptionalPermissions();
   wireEventHandlers();
 }
@@ -742,11 +744,21 @@ function collectConfig(): Partial<Config> {
 // ─── Audit ─────────────────────────────────────────────────────────
 
 async function refreshAudit(): Promise<void> {
-  const index = (await chrome.runtime.sendMessage({
-    type: 'get-audit-index',
-  })) as AuditIndexEntry[];
+  if (currentConfig.ui?.showAuditLog === false || staticCfg.features?.showAuditLog === false) {
+    allAuditIndex = [];
+    return;
+  }
 
-  allAuditIndex = index || [];
+  let index: unknown;
+  try {
+    index = await chrome.runtime.sendMessage({
+      type: 'get-audit-index',
+    });
+  } catch {
+    index = [];
+  }
+
+  allAuditIndex = Array.isArray(index) ? (index as AuditIndexEntry[]) : [];
 
   const ok = allAuditIndex.filter((r) => r.status === 'ok').length;
   const toolTotal = allAuditIndex.reduce((n, r) => n + r.toolCallCount, 0);

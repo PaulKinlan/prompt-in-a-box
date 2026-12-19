@@ -17,6 +17,11 @@ const mutatedBookmarkUrls = new Map<string, number>();
 const mutatedDownloads = new Map<number, number>();
 const mutatedDownloadUrls = new Map<string, number>();
 const mutatedWindows = new Map<number, number>();
+const mutatedReadingListUrls = new Map<string, number>();
+const mutatedCookies = new Map<string, number>();
+const mutatedSyncStorageKeys = new Map<string, number>();
+let mutatedSyncStorageClearUntil = 0;
+const mutatedExtensions = new Map<string, number>();
 
 function pruneExpired<K>(map: Map<K, number>, now: number): void {
   for (const [key, expiresAt] of map) {
@@ -135,6 +140,64 @@ export function markAgentWindowMutation(
   recordEntries(mutatedWindows, ids, ttlMs);
 }
 
+export function markAgentReadingListMutation(
+  urls: string | string[],
+  ttlMs: number = DEFAULT_MUTATION_TTL_MS,
+): void {
+  const list = Array.isArray(urls) ? urls : [urls];
+  const norm = toNormalizedUrls(list);
+  recordEntries(mutatedReadingListUrls, norm, ttlMs);
+}
+
+function normalizeCookieDomain(domainOrUrl?: string): string {
+  if (typeof domainOrUrl !== 'string') return '';
+  const trimmed = domainOrUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('://')) {
+    try {
+      return new URL(trimmed).hostname.replace(/^\./, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  return trimmed.replace(/^\./, '').toLowerCase();
+}
+
+function makeCookieGuardKey(domain: string, name: string): string {
+  return `${domain}::${name}`;
+}
+
+export function markAgentCookieMutation(
+  keys: string | string[],
+  ttlMs: number = DEFAULT_MUTATION_TTL_MS,
+): void {
+  const clean = toStringIds(keys);
+  recordEntries(mutatedCookies, clean, ttlMs);
+}
+
+export function markAgentSyncStorageMutation(
+  keys: string | string[] | '*',
+  ttlMs: number = DEFAULT_MUTATION_TTL_MS,
+): void {
+  const now = Date.now();
+  if (keys === '*') {
+    if (Number.isFinite(ttlMs) && ttlMs > 0) {
+      mutatedSyncStorageClearUntil = Math.max(mutatedSyncStorageClearUntil, now + ttlMs);
+    }
+    return;
+  }
+  const clean = toStringIds(keys);
+  recordEntries(mutatedSyncStorageKeys, clean, ttlMs);
+}
+
+export function markAgentManagementMutation(
+  ids: string | string[],
+  ttlMs: number = DEFAULT_MUTATION_TTL_MS,
+): void {
+  const clean = toStringIds(ids);
+  recordEntries(mutatedExtensions, clean, ttlMs);
+}
+
 export function clearMutationGuards(): void {
   mutatedTabs.clear();
   mutatedTabUrls.clear();
@@ -144,6 +207,11 @@ export function clearMutationGuards(): void {
   mutatedDownloads.clear();
   mutatedDownloadUrls.clear();
   mutatedWindows.clear();
+  mutatedReadingListUrls.clear();
+  mutatedCookies.clear();
+  mutatedSyncStorageKeys.clear();
+  mutatedSyncStorageClearUntil = 0;
+  mutatedExtensions.clear();
 }
 
 const READ_ONLY_BROWSER_TOOLS = new Set([
@@ -200,16 +268,358 @@ function collectUrls(val: unknown, target: Set<string>): void {
   }
 }
 
+const CHROME_TABS_MUTATING = new Set([
+  'create',
+  'update',
+  'remove',
+  'move',
+  'duplicate',
+  'reload',
+  'discard',
+  'group',
+  'ungroup',
+  'highlight',
+  'goBack',
+  'goForward',
+]);
+
+const CHROME_TABS_URL_MUTATING = new Set(['create', 'update', 'duplicate']);
+const CHROME_TAB_GROUPS_MUTATING = new Set(['update', 'move']);
+const CHROME_BOOKMARKS_MUTATING = new Set(['create', 'update', 'remove', 'removeTree', 'move']);
+const CHROME_BOOKMARKS_URL_MUTATING = new Set(['create', 'update']);
+const CHROME_DOWNLOADS_MUTATING = new Set(['download', 'pause', 'resume', 'cancel', 'erase', 'removeFile']);
+const CHROME_WINDOWS_MUTATING = new Set(['create', 'update', 'remove']);
+const CHROME_READING_LIST_MUTATING = new Set(['addEntry', 'updateEntry', 'removeEntry']);
+const CHROME_COOKIES_MUTATING = new Set(['set', 'remove']);
+const CHROME_SYNC_STORAGE_MUTATING = new Set(['set', 'remove', 'clear']);
+const CHROME_MANAGEMENT_MUTATING = new Set(['setEnabled', 'uninstall', 'uninstallSelf']);
+
+function recordChromeApiMutation(apiPath: string, callArgs: unknown, result?: unknown): void {
+  let ns = '';
+  let method = '';
+  if (apiPath.startsWith('storage.sync.')) {
+    ns = 'storage.sync';
+    method = apiPath.slice('storage.sync.'.length);
+  } else {
+    const dot = apiPath.indexOf('.');
+    if (dot <= 0) return;
+    ns = apiPath.slice(0, dot);
+    method = apiPath.slice(dot + 1);
+  }
+  if (!ns || !method) return;
+
+  const positional = Array.isArray(callArgs)
+    ? callArgs
+    : callArgs && typeof callArgs === 'object' && Array.isArray((callArgs as Record<string, unknown>).args)
+      ? ((callArgs as Record<string, unknown>).args as unknown[])
+      : callArgs !== undefined
+        ? [callArgs]
+        : [];
+
+  const firstArg = positional[0];
+  const secondArg = positional[1];
+
+  if (ns === 'tabs') {
+    if (!CHROME_TABS_MUTATING.has(method)) return;
+    const tabIds = new Set<number>();
+    const groupIds = new Set<number>();
+    const urls = new Set<string>();
+
+    if (method === 'group') {
+      if (firstArg && typeof firstArg === 'object' && !Array.isArray(firstArg)) {
+        const obj = firstArg as Record<string, unknown>;
+        collectNumber(obj.tabIds, tabIds);
+        collectNumbersFromArray(obj.tabIds, tabIds);
+        collectNumber(obj.groupId, groupIds);
+      }
+      if (typeof result === 'number') {
+        collectNumber(result, groupIds);
+      } else if (result && typeof result === 'object') {
+        const r = result as Record<string, unknown>;
+        collectNumber(r.groupId, groupIds);
+        collectNumber(r.id, groupIds);
+      }
+    } else {
+      if (typeof firstArg === 'number') {
+        collectNumber(firstArg, tabIds);
+      } else if (Array.isArray(firstArg)) {
+        collectNumbersFromArray(firstArg, tabIds);
+      } else if (firstArg && typeof firstArg === 'object') {
+        const obj = firstArg as Record<string, unknown>;
+        collectNumber(obj.tabId, tabIds);
+        collectNumber(obj.id, tabIds);
+        collectNumbersFromArray(obj.tabIds, tabIds);
+        collectUrls(obj.url, urls);
+        collectUrls(obj.urls, urls);
+      }
+      if (secondArg && typeof secondArg === 'object' && !Array.isArray(secondArg)) {
+        const obj = secondArg as Record<string, unknown>;
+        collectUrls(obj.url, urls);
+        collectUrls(obj.urls, urls);
+      }
+      if (typeof result === 'number') {
+        collectNumber(result, tabIds);
+      } else if (Array.isArray(result)) {
+        collectNumbersFromArray(result, tabIds);
+      } else if (result && typeof result === 'object') {
+        const r = result as Record<string, unknown>;
+        collectNumber(r.id, tabIds);
+        collectNumber(r.tabId, tabIds);
+        collectNumber(r.groupId, groupIds);
+        collectUrls(r.url, urls);
+      }
+    }
+
+    const urlMutating = CHROME_TABS_URL_MUTATING.has(method);
+    if (tabIds.size > 0 || (urlMutating && urls.size > 0)) {
+      markAgentTabMutation(
+        Array.from(tabIds),
+        urlMutating && urls.size > 0 ? { urls: Array.from(urls) } : undefined,
+      );
+    }
+    if (groupIds.size > 0) {
+      markAgentGroupMutation(Array.from(groupIds));
+    }
+    return;
+  }
+
+  if (ns === 'tabGroups') {
+    if (!CHROME_TAB_GROUPS_MUTATING.has(method)) return;
+    const groupIds = new Set<number>();
+    if (typeof firstArg === 'number') {
+      collectNumber(firstArg, groupIds);
+    } else if (firstArg && typeof firstArg === 'object') {
+      const obj = firstArg as Record<string, unknown>;
+      collectNumber(obj.groupId, groupIds);
+      collectNumber(obj.id, groupIds);
+    }
+    if (typeof result === 'number') {
+      collectNumber(result, groupIds);
+    } else if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>;
+      collectNumber(r.id, groupIds);
+      collectNumber(r.groupId, groupIds);
+    }
+    if (groupIds.size > 0) {
+      markAgentGroupMutation(Array.from(groupIds));
+    }
+    return;
+  }
+
+  if (ns === 'bookmarks') {
+    if (!CHROME_BOOKMARKS_MUTATING.has(method)) return;
+    const bookmarkIds = new Set<string>();
+    const urls = new Set<string>();
+    if (typeof firstArg === 'string' && firstArg.trim()) {
+      bookmarkIds.add(firstArg.trim());
+    } else if (firstArg && typeof firstArg === 'object') {
+      const obj = firstArg as Record<string, unknown>;
+      if (typeof obj.id === 'string' && obj.id.trim()) bookmarkIds.add(obj.id.trim());
+      if (typeof obj.bookmarkId === 'string' && obj.bookmarkId.trim()) bookmarkIds.add(obj.bookmarkId.trim());
+      collectUrls(obj.url, urls);
+    }
+    if (secondArg && typeof secondArg === 'object') {
+      collectUrls((secondArg as Record<string, unknown>).url, urls);
+    }
+    if (typeof result === 'string' && result.trim()) {
+      bookmarkIds.add(result.trim());
+    } else if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>;
+      if (typeof r.id === 'string' && r.id.trim()) bookmarkIds.add(r.id.trim());
+      if (typeof r.bookmarkId === 'string' && r.bookmarkId.trim()) bookmarkIds.add(r.bookmarkId.trim());
+      collectUrls(r.url, urls);
+    }
+    const urlMutating = CHROME_BOOKMARKS_URL_MUTATING.has(method);
+    if (bookmarkIds.size > 0 || (urlMutating && urls.size > 0)) {
+      markAgentBookmarkMutation(
+        Array.from(bookmarkIds),
+        urlMutating && urls.size > 0 ? { urls: Array.from(urls) } : undefined,
+      );
+    }
+    return;
+  }
+
+  if (ns === 'downloads') {
+    if (!CHROME_DOWNLOADS_MUTATING.has(method)) return;
+    const downloadIds = new Set<number>();
+    const urls = new Set<string>();
+    if (typeof firstArg === 'number') {
+      collectNumber(firstArg, downloadIds);
+    } else if (firstArg && typeof firstArg === 'object') {
+      const obj = firstArg as Record<string, unknown>;
+      collectNumber(obj.downloadId, downloadIds);
+      collectNumber(obj.id, downloadIds);
+      collectUrls(obj.url, urls);
+    }
+    if (typeof result === 'number') {
+      collectNumber(result, downloadIds);
+    } else if (Array.isArray(result)) {
+      collectNumbersFromArray(result, downloadIds);
+    } else if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>;
+      collectNumber(r.downloadId, downloadIds);
+      collectNumber(r.id, downloadIds);
+      collectUrls(r.url, urls);
+    }
+    if (downloadIds.size > 0 || urls.size > 0) {
+      markAgentDownloadMutation(
+        Array.from(downloadIds),
+        urls.size > 0 ? { urls: Array.from(urls) } : undefined,
+      );
+    }
+    return;
+  }
+
+  if (ns === 'windows') {
+    if (!CHROME_WINDOWS_MUTATING.has(method)) return;
+    const windowIds = new Set<number>();
+    const tabIds = new Set<number>();
+    const urls = new Set<string>();
+    if (typeof firstArg === 'number') {
+      collectNumber(firstArg, windowIds);
+    } else if (firstArg && typeof firstArg === 'object') {
+      const obj = firstArg as Record<string, unknown>;
+      collectNumber(obj.windowId, windowIds);
+      collectNumber(obj.id, windowIds);
+      if (method === 'create') {
+        collectUrls(obj.url, urls);
+        collectUrls(obj.urls, urls);
+      }
+    }
+    if (typeof result === 'number') {
+      collectNumber(result, windowIds);
+    } else if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>;
+      collectNumber(r.id, windowIds);
+      collectNumber(r.windowId, windowIds);
+      collectNumbersFromArray(r.tabs, tabIds);
+    }
+    if (windowIds.size > 0) {
+      markAgentWindowMutation(Array.from(windowIds));
+    }
+    if (tabIds.size > 0 || (method === 'create' && urls.size > 0)) {
+      markAgentTabMutation(
+        Array.from(tabIds),
+        method === 'create' && urls.size > 0 ? { urls: Array.from(urls) } : undefined,
+      );
+    }
+    return;
+  }
+
+  if (ns === 'readingList') {
+    if (!CHROME_READING_LIST_MUTATING.has(method)) return;
+    const urls = new Set<string>();
+    if (firstArg && typeof firstArg === 'object') {
+      collectUrls((firstArg as Record<string, unknown>).url, urls);
+    }
+    if (result && typeof result === 'object') {
+      collectUrls((result as Record<string, unknown>).url, urls);
+    }
+    if (urls.size > 0) {
+      markAgentReadingListMutation(Array.from(urls));
+    }
+    return;
+  }
+
+  if (ns === 'cookies') {
+    if (!CHROME_COOKIES_MUTATING.has(method)) return;
+    const cookieKeys = new Set<string>();
+    const extractCookieKeys = (val: unknown) => {
+      if (!val || typeof val !== 'object') return;
+      const obj = val as Record<string, unknown>;
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+      if (!name) return;
+      const domain =
+        normalizeCookieDomain(typeof obj.domain === 'string' ? obj.domain : undefined) ||
+        normalizeCookieDomain(typeof obj.url === 'string' ? obj.url : undefined);
+      cookieKeys.add(makeCookieGuardKey(domain, name));
+    };
+    extractCookieKeys(firstArg);
+    extractCookieKeys(result);
+    if (result && typeof result === 'object' && 'cookie' in result) {
+      extractCookieKeys((result as Record<string, unknown>).cookie);
+    }
+    if (cookieKeys.size > 0) {
+      markAgentCookieMutation(Array.from(cookieKeys));
+    }
+    return;
+  }
+
+  if (ns === 'storage.sync') {
+    if (!CHROME_SYNC_STORAGE_MUTATING.has(method)) return;
+    if (method === 'clear') {
+      markAgentSyncStorageMutation('*');
+      return;
+    }
+    if (method === 'set' && firstArg && typeof firstArg === 'object' && !Array.isArray(firstArg)) {
+      const keys = Object.keys(firstArg as Record<string, unknown>);
+      if (keys.length > 0) {
+        markAgentSyncStorageMutation(keys);
+      }
+      return;
+    }
+    if (method === 'remove') {
+      if (typeof firstArg === 'string' && firstArg.trim()) {
+        markAgentSyncStorageMutation(firstArg.trim());
+      } else if (Array.isArray(firstArg)) {
+        const keys = firstArg.filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+        if (keys.length > 0) {
+          markAgentSyncStorageMutation(keys);
+        }
+      }
+    }
+    return;
+  }
+
+  if (ns === 'management') {
+    if (!CHROME_MANAGEMENT_MUTATING.has(method)) return;
+    const ids = new Set<string>();
+    if (typeof firstArg === 'string' && firstArg.trim()) {
+      ids.add(firstArg.trim());
+    } else if (firstArg && typeof firstArg === 'object') {
+      const id = (firstArg as Record<string, unknown>).id;
+      if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+    }
+    if (result && typeof result === 'object') {
+      const id = (result as Record<string, unknown>).id;
+      if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+    }
+    if (ids.size > 0) {
+      markAgentManagementMutation(Array.from(ids));
+    }
+  }
+}
+
 /**
- * Inspects mutating tool calls (`tab_*`, `window_*`, `bookmark_*`, `download_*`)
- * and extracts IDs and URLs from `args` and `result` (including arrays of results)
- * to automatically mark agent-originated browser mutations.
+ * Inspects mutating tool calls (`tab_*`, `window_*`, `bookmark_*`, `download_*`,
+ * `chrome_call`, `chrome.*`, `code_mode:chrome.*`) and extracts IDs, keys, and URLs
+ * from `args` and `result` (including arrays of results) to automatically mark
+ * agent-originated browser mutations.
  */
 export function recordToolMutationFromCall(
   toolName: string,
   args: unknown,
   result?: unknown,
 ): void {
+  const rawStripped = toolName.replace(/^code_mode:/, '').trim();
+  if (rawStripped === 'chrome_call') {
+    if (args && typeof args === 'object' && !Array.isArray(args)) {
+      const obj = args as Record<string, unknown>;
+      const api = typeof obj.api === 'string' ? obj.api.trim().replace(/^chrome\./, '') : '';
+      if (api) {
+        recordChromeApiMutation(api, 'args' in obj ? obj.args : obj, result);
+      }
+    }
+    return;
+  }
+  if (rawStripped.startsWith('chrome.')) {
+    const api = rawStripped.slice('chrome.'.length).trim();
+    if (api) {
+      recordChromeApiMutation(api, args, result);
+    }
+    return;
+  }
+
   const name = normalizeToolNameForGuard(toolName);
   if (!name || READ_ONLY_BROWSER_TOOLS.has(name)) return;
 
@@ -387,7 +797,10 @@ export function isSelfOriginatedEvent(source: string, payload: unknown): boolean
     }
 
     case 'tabs.onRemoved':
-    case 'tabs.onActivated': {
+    case 'tabs.onActivated':
+    case 'tabs.onMoved':
+    case 'tabs.onAttached':
+    case 'tabs.onDetached': {
       const tabId = typeof p.tabId === 'number' ? p.tabId : typeof p.id === 'number' ? p.id : undefined;
       return tabId !== undefined && hasActiveEntry(mutatedTabs, tabId);
     }
@@ -402,7 +815,8 @@ export function isSelfOriginatedEvent(source: string, payload: unknown): boolean
 
     case 'bookmarks.onCreated':
     case 'bookmarks.onChanged':
-    case 'bookmarks.onRemoved': {
+    case 'bookmarks.onRemoved':
+    case 'bookmarks.onMoved': {
       const id =
         typeof p.id === 'string'
           ? p.id.trim()
@@ -440,7 +854,8 @@ export function isSelfOriginatedEvent(source: string, payload: unknown): boolean
 
     case 'windows.onCreated':
     case 'windows.onRemoved':
-    case 'windows.onFocusChanged': {
+    case 'windows.onFocusChanged':
+    case 'windows.onBoundsChanged': {
       const windowId =
         typeof p.windowId === 'number'
           ? p.windowId
@@ -448,6 +863,68 @@ export function isSelfOriginatedEvent(source: string, payload: unknown): boolean
             ? p.id
             : undefined;
       return windowId !== undefined && hasActiveEntry(mutatedWindows, windowId);
+    }
+
+    case 'readingList.onEntryAdded':
+    case 'readingList.onEntryUpdated':
+    case 'readingList.onEntryRemoved': {
+      const normUrl = extractPayloadUrl(p);
+      return Boolean(normUrl && hasActiveEntry(mutatedReadingListUrls, normUrl));
+    }
+
+    case 'cookies.onChanged': {
+      const cookieObj =
+        p.cookie && typeof p.cookie === 'object' ? (p.cookie as Record<string, unknown>) : p;
+      const name = typeof cookieObj.name === 'string' ? cookieObj.name.trim() : '';
+      if (!name) return false;
+      const domain = normalizeCookieDomain(
+        typeof cookieObj.domain === 'string' ? cookieObj.domain : undefined,
+      );
+      if (hasActiveEntry(mutatedCookies, makeCookieGuardKey(domain, name))) {
+        return true;
+      }
+      const now = Date.now();
+      pruneExpired(mutatedCookies, now);
+      for (const [key, expiresAt] of mutatedCookies) {
+        if (expiresAt <= now) continue;
+        const sep = key.indexOf('::');
+        if (sep < 0) continue;
+        const recDomain = key.slice(0, sep);
+        const recName = key.slice(sep + 2);
+        if (recName !== name) continue;
+        if (
+          !recDomain ||
+          !domain ||
+          recDomain === domain ||
+          recDomain.endsWith(`.${domain}`) ||
+          domain.endsWith(`.${recDomain}`)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    case 'storage.sync.onChanged': {
+      const now = Date.now();
+      if (mutatedSyncStorageClearUntil > now) {
+        return true;
+      }
+      const changedKeys: string[] = Array.isArray(p.keys)
+        ? p.keys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        : p.changes && typeof p.changes === 'object'
+          ? Object.keys(p.changes as Record<string, unknown>)
+          : [];
+      if (changedKeys.length === 0) return false;
+      return changedKeys.every((k) => hasActiveEntry(mutatedSyncStorageKeys, k));
+    }
+
+    case 'management.onEnabled':
+    case 'management.onDisabled':
+    case 'management.onInstalled':
+    case 'management.onUninstalled': {
+      const id = typeof p.id === 'string' ? p.id.trim() : '';
+      return Boolean(id && hasActiveEntry(mutatedExtensions, id));
     }
 
     case 'history.onVisited': {

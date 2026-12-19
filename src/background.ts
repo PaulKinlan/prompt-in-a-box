@@ -16,7 +16,7 @@
  *      (context-menu clicks, bookmark changes, downloads, etc.).
  */
 
-import { buildToolSet } from './tools';
+import { buildToolSet, buildCodeModeToolSet } from './tools';
 import { toPiAgentTools } from './tools/define';
 import { getEnabledProviderToolNames } from './provider-tools';
 import {
@@ -53,7 +53,7 @@ import {
   listArtifacts,
 } from './artifacts';
 import { startEvents } from './events/dispatcher';
-import { drainEventsBatch, MAX_EVENTS_PER_BATCH, peekEventCount } from './events/queue';
+import { drainEventsBatch, enqueueEvent, MAX_EVENTS_PER_BATCH, peekEventCount } from './events/queue';
 import { recordToolMutationFromCall } from './events/mutation-guard';
 import {
   SYSTEM_ALARM_NAME,
@@ -61,7 +61,11 @@ import {
   shouldRecordScheduledRun,
   shouldSkipScheduledAlarm,
 } from './scheduling';
-import { isAuthorizedExtensionSender, checkMessagePolicy } from './security/message-guard';
+import {
+  isAuthorizedExtensionSender,
+  isAllowedContentScriptMessage,
+  checkMessagePolicy,
+} from './security/message-guard';
 import {
   promptNeedsBootstrap,
   promptNeedsStartupRun,
@@ -96,10 +100,12 @@ import {
   setActiveRunToolContext,
   clearActiveRunToolContext,
   handleCodeModeToolCall,
+  handleCodeModeChromeCall,
   handleCodeModeLog,
   buildRuntimeCodeModePrompt,
   tryRunSavedEventScripts,
 } from './code-mode';
+import { setChromeBridgeDryRun } from './chrome-bridge';
 import { removeContextMenuIndex } from './tools/context-menu-list';
 
 const ALARM_NAME = SYSTEM_ALARM_NAME;
@@ -108,6 +114,7 @@ interface QueuedRunRequest {
   trigger: AuditEntry['trigger'];
   customUserMessage?: string;
   alarmName?: string;
+  dryRun?: boolean;
   resolve: (entry: AuditEntry) => void;
   reject: (err: unknown) => void;
 }
@@ -312,7 +319,7 @@ const fastPathEventRunner = async (ev: {
 }) => {
   return await tryRunSavedEventScripts(ev, async () => {
     const basePrompt = await loadPrompt();
-    return await buildToolSet(basePrompt);
+    return await buildCodeModeToolSet(basePrompt);
   });
 };
 
@@ -325,6 +332,37 @@ startEvents(triggerRun, fastPathEventRunner).catch((err) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Ignore messages targeted at the offscreen document.
   if (msg?.target === 'offscreen') return false;
+
+  // Allow prompt-registered content scripts to emit sandboxed untrusted events
+  // through the strict 'content-script-event' allowlist while keeping all
+  // privileged extension RPCs locked to extension pages (#26).
+  if (isAllowedContentScriptMessage(sender, chrome.runtime.id, msg)) {
+    const rawMsg = msg as { channel: string; payload?: unknown; wakeNow?: boolean };
+    const safeChannel = sanitizeUntrustedText(rawMsg.channel, 64);
+    const safePayload = {
+      channel: safeChannel,
+      tabId: sender.tab?.id ?? null,
+      url: sanitizeUntrustedText(sender.tab?.url || sender.url || '', 300),
+      data: rawMsg.payload ?? null,
+    };
+    (async () => {
+      try {
+        await enqueueEvent({
+          at: Date.now(),
+          source: 'contentScript.message',
+          triggersRun: rawMsg.wakeNow === true,
+          payload: safePayload,
+        });
+        if (rawMsg.wakeNow === true) {
+          void triggerRun();
+        }
+        sendResponse({ ok: true, queued: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
 
   // Verify sender originates from this extension's own trusted pages (#26)
   if (
@@ -469,12 +507,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
       } else if (msgType === 'code-mode-tool-call') {
         sendResponse(await handleCodeModeToolCall(msg));
+      } else if (msgType === 'code-mode-chrome-call') {
+        sendResponse(await handleCodeModeChromeCall(msg));
       } else if (msgType === 'code-mode-log') {
         sendResponse(await handleCodeModeLog(msg));
       } else if (msgType === 'studio-test-run') {
         const trigger = (msg.trigger as AuditEntry['trigger']) || 'manual';
         const userMsg = msg.customUserMessage as string | undefined;
-        sendResponse(await run(trigger, userMsg));
+        const dryRun = Boolean(msg.dryRun);
+        sendResponse(await run(trigger, userMsg, undefined, { dryRun }));
       } else {
         sendResponse({ error: `unknown message type: ${msg?.type}` });
       }
@@ -494,7 +535,9 @@ async function processRunQueue(): Promise<void> {
   try {
     while (runQueue.length > 0) {
       const next = runQueue.shift()!;
-      const execPromise = executeRun(next.trigger, next.customUserMessage, next.alarmName);
+      const execPromise = executeRun(next.trigger, next.customUserMessage, next.alarmName, {
+        dryRun: next.dryRun,
+      });
       activeRunEntryPromise = execPromise;
 
       try {
@@ -532,6 +575,7 @@ async function run(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
   alarmName?: string,
+  options?: { dryRun?: boolean },
 ): Promise<AuditEntry> {
   const isNamedAlarm =
     trigger === 'alarm' && Boolean(alarmName) && alarmName !== SYSTEM_ALARM_NAME;
@@ -551,7 +595,14 @@ async function run(
   }
 
   return await new Promise<AuditEntry>((resolve, reject) => {
-    runQueue.push({ trigger, customUserMessage, alarmName, resolve, reject });
+    runQueue.push({
+      trigger,
+      customUserMessage,
+      alarmName,
+      dryRun: options?.dryRun,
+      resolve,
+      reject,
+    });
     void processRunQueue();
   });
 }
@@ -560,7 +611,12 @@ async function executeRun(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
   alarmName?: string,
+  options?: { dryRun?: boolean },
 ): Promise<AuditEntry> {
+  const isDryRun = Boolean(options?.dryRun);
+  if (isDryRun) {
+    setChromeBridgeDryRun(true);
+  }
   const runId = newRunId();
   setCurrentRunId(runId);
   const startedAt = Date.now();
@@ -646,20 +702,25 @@ async function executeRun(
     keepalive = startServiceWorkerKeepalive(abortController);
     const basePrompt = await loadPrompt();
     const customTools = await buildToolSet(basePrompt);
+    const codeModeTools = await buildCodeModeToolSet(basePrompt);
     const agentTools = toPiAgentTools(customTools);
-    const codeModePrompt = await buildRuntimeCodeModePrompt(customTools);
+    const codeModePrompt = await buildRuntimeCodeModePrompt(codeModeTools);
     const prompt = codeModePrompt ? `${basePrompt}\n\n${codeModePrompt}` : basePrompt;
     const pendingByName = new Map<string, Array<{ at: number; args: unknown }>>();
 
     setActiveRunToolContext({
       runId,
-      tools: customTools,
+      tools: codeModeTools,
       recordToolCall: (call) => toolCalls.push(call),
       signal: abortController.signal,
     });
 
     streamLogger = createRunStreamLogger(runId);
-    const { userMessage, contextSummary } = await composeUserMessage(trigger, customUserMessage);
+    const { userMessage, contextSummary } = await composeUserMessage(
+      trigger,
+      customUserMessage,
+      basePrompt,
+    );
     updateActiveRunContext(runToken, contextSummary);
 
     const hooks: PiAgentHooks = {
@@ -760,8 +821,8 @@ async function executeRun(
       },
     };
 
-    const startTitle = `Agent run started (${trigger})`;
-    const startBody = `Model: ${cfg.model} (${cfg.provider})`;
+    const startTitle = `${isDryRun ? '[DRY-RUN] ' : ''}Agent run started (${trigger})`;
+    const startBody = `Model: ${cfg.model} (${cfg.provider})${isDryRun ? ' — Dry-Run mode active (mutating chrome.* calls simulated)' : ''}`;
 
     void emitAgentLog(
       {
@@ -769,7 +830,7 @@ async function executeRun(
         channel: 'run-start',
         title: startTitle,
         body: startBody,
-        data: { trigger, provider: cfg.provider, model: cfg.model, contextSummary },
+        data: { trigger, provider: cfg.provider, model: cfg.model, dryRun: isDryRun, contextSummary },
       },
       startTitle,
     );
@@ -873,6 +934,9 @@ async function executeRun(
     log('run failed:', err);
     return entry;
   } finally {
+    if (isDryRun) {
+      setChromeBridgeDryRun(false);
+    }
     keepalive?.stop();
     unregisterActiveRun(runToken);
     void reconcileStaleRunStatus();
@@ -988,9 +1052,28 @@ async function restoreTabSnapshot(): Promise<{ ok: boolean; restoredTabs: number
   }
 }
 
+function shouldPreInjectTabContext(
+  trigger: AuditEntry['trigger'],
+  basePrompt?: string,
+  customUserMessage?: string,
+): boolean {
+  // Never dump 50-100 tabs during lifecycle install/update bootstrap runs
+  if (trigger === 'install' || trigger === 'update') {
+    return false;
+  }
+  const combined = `${basePrompt || ''}\n${customUserMessage || ''}`;
+  if (!combined.trim()) return true;
+  // Strip ```ui ... ``` blocks so UI labels alone don't force tab dumps
+  const stripped = combined.replace(/```ui[\s\S]*?```/gi, '');
+  return /\b(tab_list|tab_group|tab_read|tab_close|tab_move|tab_pin|tab_mute|tab_open|tab_focus|tab_navigate|tab_screenshot|chrome\.tabs|chrome\.tabGroups|chrome\.windows|open tabs|browser tabs|active tab|tab group|workspace_diagnostic)\b/i.test(
+    stripped,
+  );
+}
+
 async function composeUserMessage(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
+  basePrompt?: string,
 ): Promise<{ userMessage: string; contextSummary: RunContextSummary }> {
   const cfg = await getConfig();
 
@@ -1054,17 +1137,23 @@ async function composeUserMessage(
     // ignore
   }
 
-  if (activePerms.has('tabs') && chrome.tabs?.query) {
+  const injectTabs = shouldPreInjectTabContext(trigger, basePrompt, customUserMessage);
+  if (injectTabs && activePerms.has('tabs') && chrome.tabs?.query) {
     try {
       const allTabs = await chrome.tabs.query({});
+      const trimQueryStrings = allTabs.length > 20;
       const compactTabs = allTabs.map((t) => {
         const urlStr = t.url || t.pendingUrl || '';
         let domain = '';
         let canScript = false;
+        let compactUrl = urlStr;
         try {
           const u = new URL(urlStr);
           domain = u.hostname.toLowerCase().replace(/^www\./i, '');
           canScript = (u.protocol === 'http:' || u.protocol === 'https:') && !domain.includes('chromewebstore') && !t.discarded;
+          if (trimQueryStrings && !t.active && (u.search || u.hash)) {
+            compactUrl = `${u.origin}${u.pathname}`;
+          }
         } catch {}
         return {
           id: t.id,
@@ -1079,12 +1168,15 @@ async function composeUserMessage(
           ...(typeof t.lastAccessed === 'number' ? { lastAccessed: Math.round(t.lastAccessed) } : {}),
           domain,
           title: sanitizeUntrustedText(t.title ?? '', 120),
-          url: sanitizeUntrustedText(urlStr, 200),
+          url: sanitizeUntrustedText(compactUrl, trimQueryStrings ? 140 : 200),
           canScript,
         };
       });
+      const urlTrimNote = trimQueryStrings
+        ? ' (query/hash stripped on inactive tabs to save tokens; use tab_list or chrome.tabs.get for full URLs)'
+        : '';
       const browserStateChunks: string[] = [
-        `Current open browser tabs (${compactTabs.length}):\n\`\`\`json\n${JSON.stringify(compactTabs)}\n\`\`\``,
+        `Current open browser tabs (${compactTabs.length})${urlTrimNote}:\n\`\`\`json\n${JSON.stringify(compactTabs)}\n\`\`\``,
       ];
 
       contextSummary.tabCount = compactTabs.length;
@@ -1270,7 +1362,9 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   const timeout = setTimeout(() => abortController.abort(new Error('Connection test timed out after 20s')), 20_000);
 
   try {
-    const models = createExtensionModels();
+    const models = createExtensionModels({
+      getEnabledProviderTools: () => new Set(),
+    });
     const model = resolveExtensionModel(models, cfg.provider, cfg.model);
     const res = await models.completeSimple(
       model,

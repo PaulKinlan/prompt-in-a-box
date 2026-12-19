@@ -102,7 +102,42 @@ export type UndoPayload =
       fullKey: string;
       hadPrevious: boolean;
       previousValue?: unknown;
+    }
+  | {
+      kind: 'dnr_update_rules';
+      previousRules: chrome.declarativeNetRequest.Rule[];
+      addedRuleIds: number[];
+      scope?: 'dynamic' | 'session';
+    }
+  | {
+      kind: 'content_scripts_register';
+      registeredIds: string[];
+    }
+  | {
+      kind: 'cookie_change';
+      url: string;
+      name: string;
+      previousCookie?: chrome.cookies.Cookie | null;
+    }
+  | {
+      kind: 'storage_sync_set';
+      area: 'sync' | 'session';
+      previousValues: Record<string, unknown>;
+      removedKeys: string[];
     };
+
+export type ActionType = UndoPayload['kind'];
+
+export type ChromeBridgeUndoPayload = Extract<
+  UndoPayload,
+  {
+    kind:
+      | 'dnr_update_rules'
+      | 'content_scripts_register'
+      | 'cookie_change'
+      | 'storage_sync_set';
+  }
+>;
 
 export interface ActionHistoryEntry {
   id: string;
@@ -172,6 +207,28 @@ export async function recordAction(params: {
   }
 
   return entry;
+}
+
+/**
+ * Convenience helper for recording reversible mutations triggered through the
+ * Universal chrome.* API bridge or background Chrome API handlers.
+ */
+export async function recordChromeBridgeUndo(params: {
+  toolName?: string;
+  apiPath?: string;
+  label: string;
+  detail?: string;
+  undo: UndoPayload;
+}): Promise<ActionHistoryEntry> {
+  const toolName =
+    params.toolName ||
+    (params.apiPath ? `chrome.${params.apiPath.replace(/^chrome\./, '')}` : 'chrome_call');
+  return recordAction({
+    toolName,
+    label: params.label,
+    detail: params.detail,
+    undo: params.undo,
+  });
 }
 
 /**
@@ -606,6 +663,92 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
         }
       } catch {
         // Ignore
+      }
+      break;
+    }
+
+    case 'dnr_update_rules': {
+      const dnr = chrome.declarativeNetRequest;
+      if (!dnr) {
+        throw new Error('declarativeNetRequest API is unavailable (permission not granted)');
+      }
+      const prevRules = Array.isArray(undo.previousRules) ? undo.previousRules : [];
+      const removeIdsSet = new Set<number>();
+      for (const id of undo.addedRuleIds || []) {
+        if (typeof id === 'number') removeIdsSet.add(id);
+      }
+      for (const r of prevRules) {
+        if (typeof r?.id === 'number') removeIdsSet.add(r.id);
+      }
+      const updateOptions: chrome.declarativeNetRequest.UpdateRuleOptions = {
+        removeRuleIds: Array.from(removeIdsSet),
+        addRules: prevRules,
+      };
+      if (undo.scope === 'session') {
+        await dnr.updateSessionRules(updateOptions);
+      } else {
+        await dnr.updateDynamicRules(updateOptions);
+      }
+      break;
+    }
+
+    case 'content_scripts_register': {
+      const scripting = chrome.scripting;
+      if (!scripting?.unregisterContentScripts) {
+        throw new Error('scripting API is unavailable (permission not granted)');
+      }
+      const ids = Array.isArray(undo.registeredIds)
+        ? undo.registeredIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (ids.length > 0) {
+        await scripting.unregisterContentScripts({ ids });
+      }
+      break;
+    }
+
+    case 'cookie_change': {
+      const cookiesApi = chrome.cookies;
+      if (!cookiesApi) {
+        throw new Error('cookies API is unavailable (permission not granted)');
+      }
+      if (undo.previousCookie) {
+        const prev = undo.previousCookie;
+        const details: chrome.cookies.SetDetails = {
+          url: undo.url,
+          name: prev.name || undo.name,
+          value: prev.value,
+          path: prev.path,
+          secure: prev.secure,
+          httpOnly: prev.httpOnly,
+          sameSite: prev.sameSite,
+          storeId: prev.storeId,
+        };
+        if (!prev.hostOnly && prev.domain) {
+          details.domain = prev.domain;
+        }
+        if (!prev.session && typeof prev.expirationDate === 'number') {
+          details.expirationDate = prev.expirationDate;
+        }
+        await cookiesApi.set(details);
+      } else {
+        await cookiesApi.remove({ url: undo.url, name: undo.name });
+      }
+      break;
+    }
+
+    case 'storage_sync_set': {
+      const area = chrome.storage?.[undo.area];
+      if (!area) {
+        throw new Error(`chrome.storage.${undo.area} is unavailable`);
+      }
+      const removedKeys = Array.isArray(undo.removedKeys)
+        ? undo.removedKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : [];
+      if (removedKeys.length > 0) {
+        await area.remove(removedKeys);
+      }
+      if (undo.previousValues && Object.keys(undo.previousValues).length > 0) {
+        await area.set(undo.previousValues);
       }
       break;
     }

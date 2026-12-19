@@ -59,6 +59,11 @@ export interface ExtensionProjectData {
   optional_host_permissions?: string[];
   commands?: Record<string, ManifestCommandSpec>;
   omnibox?: ManifestOmniboxSpec;
+  declarative_net_request?: Record<string, unknown>;
+  user_scripts?: Record<string, unknown>;
+  oauth2?: Record<string, unknown>;
+  content_scripts?: Array<Record<string, unknown>>;
+  chrome_url_overrides?: Record<string, unknown>;
   agentSettings?: any[];
   iconBrief?: IconBrief;
   uiConfig?: Record<string, boolean>;
@@ -525,6 +530,38 @@ export function buildCompiledManifest(
     manifestData.omnibox = project.omnibox;
   }
 
+  if (
+    project.declarative_net_request &&
+    typeof project.declarative_net_request === 'object' &&
+    Object.keys(project.declarative_net_request).length > 0
+  ) {
+    manifestData.declarative_net_request = project.declarative_net_request;
+  }
+
+  if (
+    project.user_scripts &&
+    typeof project.user_scripts === 'object' &&
+    Object.keys(project.user_scripts).length > 0
+  ) {
+    manifestData.user_scripts = project.user_scripts;
+  }
+
+  if (project.oauth2 && typeof project.oauth2 === 'object' && Object.keys(project.oauth2).length > 0) {
+    manifestData.oauth2 = project.oauth2;
+  }
+
+  if (Array.isArray(project.content_scripts) && project.content_scripts.length > 0) {
+    manifestData.content_scripts = project.content_scripts;
+  }
+
+  if (
+    project.chrome_url_overrides &&
+    typeof project.chrome_url_overrides === 'object' &&
+    Object.keys(project.chrome_url_overrides).length > 0
+  ) {
+    manifestData.chrome_url_overrides = project.chrome_url_overrides;
+  }
+
   const baseHostPerms = [
     'https://generativelanguage.googleapis.com/*',
     'https://api.openai.com/*',
@@ -548,33 +585,111 @@ export function buildCompiledManifest(
   return manifestData;
 }
 
+export interface RuntimeManifest {
+  version?: number;
+  files?: string[];
+  chunks?: string[];
+  studioFiles?: string[];
+}
+
+const STATIC_DIST_FILES = [
+  'dist/background.js',
+  'dist/popup.js',
+  'dist/popup.html',
+  'dist/sidepanel.js',
+  'dist/sidepanel.html',
+  'dist/ui-renderer.css',
+  'dist/options.js',
+  'dist/options.html',
+  'dist/offscreen.js',
+  'dist/offscreen.html',
+  'dist/artifacts.html',
+  'dist/artifacts-browser.js',
+  'dist/sandbox.html',
+  'dist/sandbox.js',
+];
+
+const STATIC_STUDIO_FILES = ['dist/studio.html', 'dist/studio.js'];
+
+function normalizeDistPath(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('..') || cleaned.endsWith('.map')) {
+    return null;
+  }
+  return cleaned.startsWith('dist/') ? cleaned : `dist/${cleaned}`;
+}
+
+/**
+ * Resolves the list of runtime files under `dist/` to bundle into a compiled
+ * standalone extension by reading `dist/runtime-manifest.json` (which includes
+ * shared esbuild ESM chunks under `dist/chunks/*.js`), with graceful fallback
+ * to the static runtime file list if the manifest is unavailable.
+ */
+export async function resolveRuntimeDistFiles(includeStudio: boolean): Promise<string[]> {
+  const fallback = includeStudio
+    ? [...STATIC_DIST_FILES, ...STATIC_STUDIO_FILES]
+    : [...STATIC_DIST_FILES];
+
+  try {
+    const manifestUrl = chrome.runtime.getURL('dist/runtime-manifest.json');
+    const res = await fetch(manifestUrl);
+    if (!res.ok) {
+      return fallback;
+    }
+    const parsed = (await res.json()) as RuntimeManifest | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return fallback;
+    }
+
+    const fileSet = new Set<string>();
+    const manifestFiles = Array.isArray(parsed.files) ? parsed.files : [];
+    const manifestChunks = Array.isArray(parsed.chunks) ? parsed.chunks : [];
+    const manifestStudio = Array.isArray(parsed.studioFiles) ? parsed.studioFiles : [];
+
+    const baseList = manifestFiles.length > 0 ? manifestFiles : STATIC_DIST_FILES;
+    for (const entry of baseList) {
+      if (typeof entry !== 'string') continue;
+      const norm = normalizeDistPath(entry);
+      if (!norm) continue;
+      if (!includeStudio && (norm === 'dist/studio.html' || norm === 'dist/studio.js')) {
+        continue;
+      }
+      fileSet.add(norm);
+    }
+
+    for (const chunk of manifestChunks) {
+      if (typeof chunk !== 'string') continue;
+      const norm = normalizeDistPath(chunk);
+      if (norm) {
+        fileSet.add(norm);
+      }
+    }
+
+    if (includeStudio) {
+      const studioList = manifestStudio.length > 0 ? manifestStudio : STATIC_STUDIO_FILES;
+      for (const entry of studioList) {
+        if (typeof entry !== 'string') continue;
+        const norm = normalizeDistPath(entry);
+        if (norm) {
+          fileSet.add(norm);
+        }
+      }
+    }
+
+    return fileSet.size > 0 ? Array.from(fileSet) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function compileExtensionProject(
   project: ExtensionProjectData,
   options: { forceBump?: boolean } = {}
 ): Promise<CompiledExtensionResult> {
   const files = new Map<string, Uint8Array>();
 
-  // 1. Fetch base templates and runtime dist files from the running Master Extension
-  const DIST_FILES = [
-    'dist/background.js',
-    'dist/popup.js',
-    'dist/popup.html',
-    'dist/sidepanel.js',
-    'dist/sidepanel.html',
-    'dist/ui-renderer.css',
-    'dist/options.js',
-    'dist/options.html',
-    'dist/offscreen.js',
-    'dist/offscreen.html',
-    'dist/artifacts.html',
-    'dist/artifacts-browser.js',
-    'dist/sandbox.html',
-    'dist/sandbox.js',
-  ];
-
-  if (project.includeStudio) {
-    DIST_FILES.push('dist/studio.html', 'dist/studio.js');
-  }
+  // 1. Fetch base templates and runtime dist files (including shared ESM chunks) from the running Master Extension
+  const DIST_FILES = await resolveRuntimeDistFiles(Boolean(project.includeStudio));
 
   for (const f of DIST_FILES) {
     let res: Response;
@@ -701,6 +816,11 @@ export async function compileExtensionProject(
     optional_host_permissions: project.optional_host_permissions,
     commands: project.commands,
     omnibox: project.omnibox,
+    declarative_net_request: project.declarative_net_request,
+    user_scripts: project.user_scripts,
+    oauth2: project.oauth2,
+    content_scripts: project.content_scripts,
+    chrome_url_overrides: project.chrome_url_overrides,
     alarmMinutes: project.alarmMinutes,
     iconBrief: project.iconBrief,
   });

@@ -13,6 +13,7 @@ import type { ArtifactIndexEntry } from './artifacts';
 import {
   renderAgentSettingsCard,
   bindUndoToastBanner,
+  renderPermissionRequestBanner,
 } from './ui-shared';
 
 const INDEX_KEY = '__pib_artifact_index';
@@ -105,16 +106,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Undo Toast Banner
   await checkUndoToast();
 
+  // Runtime Permission Request Banner
+  await checkPermissionRequest();
+
   // Agent Settings Card
   await loadAgentSettings();
 
-  // Keep Undo Toast, status bar, and agent settings synced with storage changes
+  // Keep Undo Toast, Permission Request, status bar, and agent settings synced with storage changes
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     const agentSettingsKey = getAgentSettingsStorageKey(cfg.agentSettings);
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
       if (changes.activeUndoToast || changes.lastSortSnapshot) {
         void checkUndoToast();
+      }
+      if (changes.activePermissionRequest) {
+        void checkPermissionRequest();
       }
       if (changes.provider || changes.model || changes.keys || changes.studioLiveOverride) {
         void updateStatusBar();
@@ -136,6 +143,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         staticCfg?.themeConfig as UIThemeConfig | undefined,
       );
       renderer.render(merged);
+    } else if (msg?.type === 'permission-request-updated') {
+      void checkPermissionRequest();
     } else if (msg?.type === 'agent-log' && msg.event) {
       if (msg.status?.active) {
         showStatus(msg.status.statusText, 'info');
@@ -233,6 +242,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Runtime Permission Request Banner Controller
+  function ensurePermissionRequestHost(): HTMLElement {
+    let host = document.getElementById('permissionRequestHost');
+    if (host) return host;
+    host = document.createElement('div');
+    host.id = 'permissionRequestHost';
+    host.style.display = 'none';
+    host.style.marginBottom = '10px';
+
+    const mainEl = document.querySelector('main');
+    if (mainEl) {
+      mainEl.prepend(host);
+    } else if (container.parentElement) {
+      container.parentElement.insertBefore(host, container);
+    } else {
+      document.body.prepend(host);
+    }
+    return host;
+  }
+
+  async function checkPermissionRequest(): Promise<void> {
+    const host = ensurePermissionRequestHost();
+    await renderPermissionRequestBanner(host, {
+      onStatus: (text, kind) => showStatus(text, kind),
+      onGranted: () => {
+        void renderer.loadAndRender();
+      },
+    });
+  }
+
   // Agent Settings Controller
   async function loadAgentSettings(): Promise<void> {
     const config = await getConfig();
@@ -263,15 +302,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function refreshDrawer(): Promise<void> {
     try {
-      if (cfg.ui?.showRecentRuns !== false) {
-        const runs = (await chrome.runtime.sendMessage({
+      if (cfg.ui?.showRecentRuns !== false && cfg.ui?.showAuditLog !== false) {
+        const runs = await chrome.runtime.sendMessage({
           type: 'get-audit-index',
-        })) as AuditIndexEntry[];
+        });
 
         const runsContainer = $('spRecentRuns');
         if (runsContainer) {
           runsContainer.innerHTML = '';
-          const recentRuns = (runs || []).slice(0, 5);
+          const recentRuns = Array.isArray(runs) ? (runs as AuditIndexEntry[]).slice(0, 5) : [];
           if (recentRuns.length === 0) {
             runsContainer.innerHTML = '<div style="opacity: 0.6; font-size: 11px;">No runs recorded yet.</div>';
           } else {
