@@ -62,6 +62,7 @@ The declarative UI engine (`src/ui-renderer.ts` + `src/ui-renderer.css`) compile
 `code_mode` executes agent-generated async JavaScript inside Chrome's isolated MV3 sandbox (`dist/sandbox.html`) with access to:
 
 - `tools.<snake_case>(args)` or `tools.<camelCase>(args)` (plus `callTool(name, args)` and single-primitive shorthands such as `tools.tab_read(tabId)` or `tools.storage_get("key")`).
+- `chrome.<namespace>.<method>(...args)` — proxied Universal `chrome.*` Bridge covering 54 Chrome MV3 namespaces with policy checks, URL/storage safety guards, dry-run simulation, and universal undo snapshot capture.
 - `input` (arbitrary JSON input object; for event fast-path routines, `{ event, now }`).
 - `log(...args)` / `console.log(...)` (streamed to live run logs).
 
@@ -78,13 +79,13 @@ Agents can save scripts to `chrome.storage.local` (`__pib_saved_scripts`) via `c
 
 The root workspace ships as the **Master Studio & Playground Hub** (`config.json` sets `ui.showStudio: true` and `schedule.defaultAlarmMinutes: 0`). Standalone example builds omit `studio.html` / `studio.js` unless built with `--with-studio` or exported with `includeStudio: true`.
 
-Studio (`src/studio.ts`, `src/studio-ai.ts`, `src/compiler.ts`) runs entirely inside the browser and includes:
+Studio (`src/studio.ts`, `src/studio-ai.ts`, `src/compiler.ts`) runs entirely inside the browser with a **Hybrid Canvas** workspace (rail + optional drawer + 2-pane split canvas) and includes:
 
-- **Starter & Example Templates**: Loads built-in starters (`Sorting Hat`, `Bookmark Gardener`) and all examples from `src/generated-examples.json`.
+- **Starter & Example Templates**: Loads built-in starters (`Sorting Hat`, `Bookmark Gardener`) and all examples from `dist/examples-catalog.json` (generated alongside `src/generated-examples.json`).
 - **Multimodal AI Extension Architect**: Generates a complete blueprint (`name`, `slug`, `permissions`, `optional_permissions`, `host_permissions`, `agentSettings`, `iconBrief`, `promptMarkdown`), refines themes/UI skeletons, and supports iterative conversational refinement (`chatRefineProjectWithAI`) from text or attached mockups/images/documents.
-- **Deterministic Permission Inference (`inferPermissionsFromPrompt`)**: Scans `prompt.md`, description, `agentSettings`, tool names, and Chrome event references in `src/capabilities.ts` to suggest missing Chrome permissions and host patterns with rationale.
-- **Live Workspace Override (`studioLiveOverride`)**: Click **Activate in Extension** to hot-swap the active `prompt.md` and `config` in `chrome.storage.local` without rebuilding on disk, and test runs directly (`studio-test-run`).
+- **Deterministic Permission Inference (`inferPermissionsFromPrompt`)**: Scans `prompt.md`, description, `agentSettings`, tool names, and Chrome event references in `src/capabilities.ts` to suggest missing Chrome permissions and host patterns with rationale (filtering `NON_OPTIONAL_PERMISSIONS` like `debugger`, `declarativeNetRequest`, and `proxy` out of `optional_permissions`).
+- **Live Workspace Override & Dry-Run Toggle (`studioLiveOverride`)**: Click **Activate in Extension** to hot-swap the active `prompt.md` and `config` in `chrome.storage.local` without rebuilding on disk, test runs directly (`studio-test-run`), and flip the **Dry-Run toggle** (`#runnerDryRunToggle`) to simulate mutating `chrome_call` / `chrome.*` calls safely without modifying browser state.
 - **In-Browser Icon Composer & Compiler (`src/compiler.ts`)**:
   - Generates AI icons or vector squircle + glyph icons at `512×512` on Canvas and progressively downsamples to `128`, `48`, `32`, and `16 px`.
   - Computes SHA-256 content hashes and auto-bumps patch versions on content change.
-  - Builds a valid MV3 `manifest.json` (stripping non-standard `prompt_in_a_box` keys), bundles the extension runtime assets via `chrome.runtime.getURL`, and exports either a zero-dependency deflated `.zip` archive or an unpacked directory directly to disk via `showDirectoryPicker()`.
+  - Builds a valid MV3 `manifest.json` (stripping non-standard `prompt_in_a_box` keys), bundles the extension runtime assets (including `dist/chunks/*` listed in `dist/runtime-manifest.json`) via `chrome.runtime.getURL`, and exports either a zero-dependency deflated `.zip` archive or an unpacked directory directly to disk via `showDirectoryPicker()`.

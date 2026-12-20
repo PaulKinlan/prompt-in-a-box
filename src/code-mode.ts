@@ -18,7 +18,11 @@ import { emitAgentLog } from './logger';
 import { recordToolMutationFromCall } from './events/mutation-guard';
 import { withKeyLock } from './storage/mutex';
 import { getCurrentRunId, setCurrentRunId } from './action-history';
-import { invokeChromeApi } from './chrome-bridge';
+import {
+  invokeChromeApi,
+  getChromeBridgeDryRun,
+  isDryRunSimulatedTool,
+} from './chrome-bridge';
 import type { ToolRegistry } from './tools/define';
 import type { AuditToolCall } from './audit';
 
@@ -236,6 +240,43 @@ export async function handleCodeModeToolCall(msg: any): Promise<{
       };
     }
     args = parsed.data;
+  }
+
+  // Dry-run interception for mutating curated tools inside code_mode
+  if (getChromeBridgeDryRun() && isDryRunSimulatedTool(resolvedName, args)) {
+    const dryRunResult = {
+      ok: true,
+      dryRun: true,
+      simulated: true,
+      tool: resolvedName,
+      args,
+      note: 'Dry-run mode: mutating tool simulated without modifying browser state.',
+    };
+    session.toolCallsCount++;
+    const callStarted = Date.now();
+
+    void emitAgentLog(
+      {
+        runId: session.runId,
+        channel: 'tool-result',
+        title: `[DRY-RUN] [code_mode] Simulated tool: ${resolvedName}`,
+        data: dryRunResult,
+        durationMs: 0,
+      },
+      `[DRY-RUN] Simulated ${resolvedName}`,
+    );
+
+    if (session.recordToolCall) {
+      session.recordToolCall({
+        at: callStarted,
+        name: `code_mode:${resolvedName}`,
+        args,
+        durationMs: 0,
+        result: dryRunResult,
+      });
+    }
+
+    return { ok: true, result: dryRunResult };
   }
 
   // Deduplicate / cache tab_read calls within the same code_mode session,

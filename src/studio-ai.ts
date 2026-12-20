@@ -6,20 +6,14 @@
  */
 
 import {
-  createModels,
-  type Api,
   type AssistantMessage,
   type ImageContent,
   type Message,
-  type Model,
   type MutableModels,
   type TextContent,
   type ThinkingLevel,
   type UserMessage,
 } from '@earendil-works/pi-ai';
-import { googleProvider } from '@earendil-works/pi-ai/providers/google';
-import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import {
   arr,
   bool,
@@ -35,6 +29,7 @@ import {
 } from '@earendil-works/pi-schema';
 import { CAPABILITIES } from './capabilities';
 import { PROVIDER_DEFAULTS, type Provider } from './config';
+import { createExtensionModels, resolveExtensionModel } from './pi-runtime';
 import type { ExtensionProjectData, IconBrief } from './compiler';
 
 export interface InspirationAttachment {
@@ -52,62 +47,9 @@ let studioModelsInstance: MutableModels | null = null;
 
 function getStudioModels(): MutableModels {
   if (!studioModelsInstance) {
-    const models = createModels();
-    models.setProvider(googleProvider());
-    models.setProvider(anthropicProvider());
-    models.setProvider(openaiProvider());
-    studioModelsInstance = models;
+    studioModelsInstance = createExtensionModels();
   }
   return studioModelsInstance;
-}
-
-function resolveStudioModel(models: MutableModels, provider: Provider, modelId: string): Model<Api> {
-  const id = (modelId || PROVIDER_DEFAULTS[provider].model).trim();
-  const known = models.getModel(provider, id);
-  if (known) return known;
-
-  const baseCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  switch (provider) {
-    case 'google':
-      return {
-        id,
-        name: id,
-        api: 'google-generative-ai',
-        provider: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        reasoning: true,
-        input: ['text', 'image'],
-        cost: baseCost,
-        contextWindow: 1048576,
-        maxTokens: 65536,
-      };
-    case 'anthropic':
-      return {
-        id,
-        name: id,
-        api: 'anthropic-messages',
-        provider: 'anthropic',
-        baseUrl: 'https://api.anthropic.com',
-        reasoning: true,
-        input: ['text', 'image'],
-        cost: baseCost,
-        contextWindow: 200000,
-        maxTokens: 64000,
-      };
-    case 'openai':
-      return {
-        id,
-        name: id,
-        api: 'openai-responses',
-        provider: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        reasoning: true,
-        input: ['text', 'image'],
-        cost: baseCost,
-        contextWindow: 272000,
-        maxTokens: 128000,
-      };
-  }
 }
 
 function extractAssistantText(res: AssistantMessage): string {
@@ -166,7 +108,7 @@ async function completeStructuredObject<S extends Schema>({
   reasoning?: ThinkingLevel;
 }): Promise<Static<S>> {
   const models = getStudioModels();
-  const model = resolveStudioModel(models, provider, modelId);
+  const model = resolveExtensionModel(models, provider, modelId || PROVIDER_DEFAULTS[provider].model);
 
   const jsonSchemaInstruction = [
     'Return ONLY a single valid JSON object (no markdown code fences, no prose before or after) matching this JSON Schema:',
@@ -324,12 +266,14 @@ Design a complete, production-grade Chrome Extension based on the inspiration an
 2. **Speed & Efficiency via \`code_mode\`**:
    - For batch inspection or tab manipulation, instruct the agent to run an async script via \`code_mode\` with parallel \`Promise.all\`.
    - Always check \`tab.canScript\` from \`tab_list\` before calling \`tab_read\`. Skip discarded/restricted pages and classify by domain/title.
-3. **Multi-Window Etiquette & Undo**:
+3. **Universal \`chrome.*\` Bridge**:
+   - When no dedicated wrapper tool exists, agents can use \`chrome_discover\` to inspect available \`chrome.*\` APIs/permissions, \`chrome_call\` to invoke \`chrome.<namespace>.<method>(...)\` directly, \`permission_request\` to ask the user for missing runtime permissions (note: manifest-only permissions like \`debugger\`, \`declarativeNetRequest\`, and \`proxy\` must be declared in \`permissions\`), and \`await chrome.<namespace>.<method>(...)\` inside \`code_mode\`.
+4. **Multi-Window Etiquette & Undo**:
    - Always scope tab actions to \`windowId\`. Never group across windows. Never touch pinned or active tabs.
    - Fire \`action_toast({ message, undoLabel: "Undo" })\` after mutations.
-4. **Permissions**:
-   - Place all capabilities the prompt actually relies on (\`storage\`, \`alarms\`, plus \`tabs\`, \`tabGroups\`, \`scripting\`, \`notifications\`, \`bookmarks\`, etc. as needed) directly in \`permissions\` so they are enabled on install without manual setup. Use \`optional_permissions\` only for non-essential extras.
-5. **Configurable Settings (\`agentSettings\`)**:
+5. **Permissions**:
+   - Place all capabilities the prompt actually relies on (\`storage\`, \`alarms\`, plus \`tabs\`, \`tabGroups\`, \`scripting\`, \`notifications\`, \`bookmarks\`, etc. as needed) directly in \`permissions\` so they are enabled on install without manual setup. Use \`optional_permissions\` only for non-essential extras (never manifest-only permissions).
+6. **Configurable Settings (\`agentSettings\`)**:
    - Define 2-3 user toggles or dropdowns.
 
 ${capabilitySummary}
@@ -427,11 +371,12 @@ export async function refinePromptWithAI({
   onProgress?.('Refining prompt with AI...');
 
   const models = getStudioModels();
-  const model = resolveStudioModel(models, provider, modelId);
+  const model = resolveExtensionModel(models, provider, modelId || PROVIDER_DEFAULTS[provider].model);
 
   const promptMessage = `You are an expert prompt engineer for "prompt-in-a-box".
 Review the current extension prompt.md and update it according to the user's instructions.
 Preserve the declarative \`\`\`ui block, code_mode batching logic, multi-window safety, and life-cycle handlers while applying the requested changes.
+When a specialized wrapper tool does not exist, reference the Universal \`chrome.*\` Bridge: \`chrome_discover\`, \`chrome_call\`, \`permission_request\` (for runtime-grantable permissions; manifest-only perms like \`debugger\`, \`declarativeNetRequest\`, \`proxy\` must be in \`manifest.json\`), and \`await chrome.<namespace>.<method>(...)\` inside \`code_mode\`.
 
 ### Current prompt.md:
 \`\`\`markdown
@@ -536,7 +481,7 @@ export async function chatRefineProjectWithAI({
   onProgress?.(`Consulting AI Architect (${modelId})...`);
 
   const models = getStudioModels();
-  const model = resolveStudioModel(models, provider, modelId);
+  const model = resolveExtensionModel(models, provider, modelId || PROVIDER_DEFAULTS[provider].model);
   const capabilitySummary = buildStudioCapabilitySummary();
 
   let systemPrompt = `You are the lead architect and prompt engineer for "prompt-in-a-box".

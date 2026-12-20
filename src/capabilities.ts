@@ -19,6 +19,16 @@ export const CAPABILITY_GROUPS: CapabilityGroup[] = [
   { id: 'advanced', label: 'Advanced & Privileged', hint: 'Debugger, media capture, user scripts, identity, privacy, and native messaging.' },
 ];
 
+/**
+ * Permissions that Chrome MV3 does not allow in `optional_permissions`.
+ * They must be declared in required `permissions` to be granted at runtime.
+ */
+export const NON_OPTIONAL_PERMISSIONS: ReadonlySet<string> = new Set([
+  'debugger',
+  'declarativeNetRequest',
+  'proxy',
+]);
+
 export interface Capability {
   id: string;
   group: CapabilityGroup['id'];
@@ -27,6 +37,7 @@ export interface Capability {
   hint: string;
   gates: string;
   tier?: CapabilityRiskTier;
+  optionalAllowed?: boolean;
 }
 
 export const CAPABILITIES: Capability[] = [
@@ -178,6 +189,7 @@ export const CAPABILITIES: Capability[] = [
     hint: 'Block, redirect, or modify network requests declaratively using dynamic and session rules.',
     gates: 'Gates: chrome.declarativeNetRequest.* via chrome_call / code_mode.',
     tier: 'elevated',
+    optionalAllowed: false,
   },
   {
     id: 'webRequest',
@@ -205,6 +217,7 @@ export const CAPABILITIES: Capability[] = [
     hint: 'Manage Chrome proxy settings and PAC scripts.',
     gates: 'Gates: chrome.proxy.* via chrome_call / code_mode.',
     tier: 'privileged',
+    optionalAllowed: false,
   },
 
   // System Group
@@ -380,6 +393,7 @@ export const CAPABILITIES: Capability[] = [
     hint: 'Attach the Chrome DevTools Protocol to tabs for deep inspection, profiling, and automation.',
     gates: 'Gates: chrome.debugger.* via chrome_call / code_mode.',
     tier: 'privileged',
+    optionalAllowed: false,
   },
   {
     id: 'tabCapture',

@@ -9,10 +9,16 @@
  */
 
 import {
+  APIError,
+  bindFetch,
+  composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
   parseSseStream,
+  wrapNetworkError,
 } from './sse';
+
+export { APIError } from './sse';
 
 export const FinishReason = {
   FINISH_REASON_UNSPECIFIED: 'FINISH_REASON_UNSPECIFIED',
@@ -66,6 +72,7 @@ export interface GoogleHttpOptions {
   baseUrl?: string;
   apiVersion?: string;
   headers?: Record<string, string>;
+  timeout?: number;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -159,10 +166,17 @@ function buildEndpointUrl(
   return `${prefix}/models/${encodeURIComponent(cleanModel)}:${action}${query}`;
 }
 
+function hasVersionSuffix(url: string): boolean {
+  return /\/v\d+(?:alpha|beta)?\/?$/i.test(url.replace(/\/+$/, ''));
+}
+
 export class GoogleGenAI {
+  static APIError = APIError;
+
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly apiVersion: string;
+  private readonly defaultTimeout?: number;
   private readonly defaultHeaders: Record<string, string>;
   private readonly fetchImpl: typeof globalThis.fetch;
 
@@ -178,11 +192,12 @@ export class GoogleGenAI {
     this.apiVersion =
       http.apiVersion !== undefined
         ? http.apiVersion
-        : http.baseUrl
+        : http.baseUrl && hasVersionSuffix(http.baseUrl)
           ? ''
           : 'v1beta';
+    this.defaultTimeout = http.timeout;
     this.defaultHeaders = http.headers ? { ...http.headers } : {};
-    this.fetchImpl = http.fetch ?? globalThis.fetch.bind(globalThis);
+    this.fetchImpl = bindFetch(http.fetch);
 
     this.models = {
       generateContentStream: (params) => this.generateContentStream(params),
@@ -193,7 +208,7 @@ export class GoogleGenAI {
   private async request(
     params: Record<string, unknown>,
     action: 'streamGenerateContent' | 'generateContent',
-  ): Promise<{ response: Response; signal?: AbortSignal }> {
+  ): Promise<{ response: Response; signal?: AbortSignal; cleanup: () => void }> {
     const modelId = String(params.model ?? '');
     if (!modelId) {
       throw new Error('GoogleGenAI: model is required');
@@ -207,10 +222,17 @@ export class GoogleGenAI {
       config.httpOptions && typeof config.httpOptions === 'object'
         ? (config.httpOptions as GoogleHttpOptions)
         : undefined;
-    const signal = config.abortSignal as AbortSignal | undefined;
+    const rawSignal = config.abortSignal as AbortSignal | undefined;
+    const timeoutMs = perReqHttp?.timeout ?? this.defaultTimeout;
+    const { signal, clearHeaderTimeout, cleanup } = composeAbortSignal(rawSignal, timeoutMs);
 
     const baseUrl = perReqHttp?.baseUrl ?? this.baseUrl;
-    const apiVersion = perReqHttp?.apiVersion ?? this.apiVersion;
+    const apiVersion =
+      perReqHttp?.apiVersion !== undefined
+        ? perReqHttp.apiVersion
+        : perReqHttp?.baseUrl && hasVersionSuffix(perReqHttp.baseUrl)
+          ? ''
+          : this.apiVersion;
     const url = buildEndpointUrl(baseUrl, apiVersion, modelId, action);
     const body = buildRestRequestBody(params);
 
@@ -221,40 +243,58 @@ export class GoogleGenAI {
       perReqHttp?.headers,
     );
 
-    const response = await this.fetchImpl(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
+    const fetchFn = this.fetchImpl;
+    let response: Response;
+    try {
+      response = await fetchFn(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      cleanup();
+      throw wrapNetworkError(err);
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
+      cleanup();
       throw createApiHttpError(response.status, errText, response.headers);
     }
 
-    return { response, signal };
+    clearHeaderTimeout();
+    return { response, signal, cleanup };
   }
 
   private async generateContent(params: Record<string, unknown>): Promise<unknown> {
-    const { response } = await this.request(params, 'generateContent');
-    return await response.json();
+    const { response, cleanup } = await this.request(params, 'generateContent');
+    try {
+      return await response.json();
+    } finally {
+      cleanup();
+    }
   }
 
   private async generateContentStream(
     params: Record<string, unknown>,
   ): Promise<AsyncGenerator<unknown, void, void>> {
-    const { response, signal } = await this.request(params, 'streamGenerateContent');
+    const { response, signal, cleanup } = await this.request(params, 'streamGenerateContent');
     if (!response.body) {
+      cleanup();
       throw new Error('GoogleGenAI: empty response body');
     }
 
     const streamBody = response.body;
     return (async function* () {
-      for await (const ev of parseSseStream(streamBody, signal)) {
-        const trimmed = ev.data.trim();
-        if (!trimmed || trimmed === '[DONE]') continue;
-        yield JSON.parse(trimmed);
+      try {
+        for await (const ev of parseSseStream(streamBody, signal)) {
+          const trimmed = ev.data.trim();
+          if (!trimmed || trimmed === '[DONE]') continue;
+          yield JSON.parse(trimmed);
+        }
+      } finally {
+        cleanup();
       }
     })();
   }

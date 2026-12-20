@@ -3,6 +3,7 @@
  * artifacts browser, and declarative UIRenderer).
  */
 
+import { NON_OPTIONAL_PERMISSIONS } from './capabilities';
 import {
   readAgentSettingsValues,
   writeAgentSettingsValues,
@@ -266,6 +267,10 @@ export async function renderPermissionRequestBanner(
     ? req.origins.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
     : [];
 
+  const requestablePerms = perms.filter((p) => !NON_OPTIONAL_PERMISSIONS.has(p));
+  const manifestOnlyPerms = perms.filter((p) => NON_OPTIONAL_PERMISSIONS.has(p));
+  const canRequestRuntime = requestablePerms.length > 0 || origins.length > 0;
+
   if (!req || (perms.length === 0 && origins.length === 0)) {
     container.replaceChildren();
     container.style.display = 'none';
@@ -323,8 +328,12 @@ export async function renderPermissionRequestBanner(
   badgesRow.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px;';
 
   for (const perm of perms) {
+    const isManifestOnly = NON_OPTIONAL_PERMISSIONS.has(perm);
     const badge = document.createElement('span');
-    badge.textContent = perm;
+    badge.textContent = isManifestOnly ? `${perm} (manifest-only)` : perm;
+    if (isManifestOnly) {
+      badge.title = 'Must be declared in manifest.json — cannot be granted via chrome.permissions.request()';
+    }
     badge.style.cssText = [
       'font-family: var(--pib-font-mono, monospace)',
       'font-size: 10.5px',
@@ -364,6 +373,22 @@ export async function renderPermissionRequestBanner(
   reasonEl.style.cssText = 'font-size: 11.5px; line-height: 1.4; color: var(--color-text-secondary, #475569);';
   card.appendChild(reasonEl);
 
+  if (manifestOnlyPerms.length > 0) {
+    const manifestNoteEl = document.createElement('div');
+    const isPlural = manifestOnlyPerms.length > 1;
+    manifestNoteEl.textContent = `${manifestOnlyPerms.join(', ')} ${isPlural ? 'are manifest-only permissions and must' : 'is a manifest-only permission and must'} be declared in manifest.json (enable in Studio & export) — Chrome cannot grant ${isPlural ? 'them' : 'it'} at runtime via chrome.permissions.request().`;
+    manifestNoteEl.style.cssText = [
+      'font-size: 11px',
+      'line-height: 1.4',
+      'padding: 6px 8px',
+      'border-radius: 6px',
+      'background: var(--color-warning-bg, rgba(245, 158, 11, 0.12))',
+      'color: var(--color-warning, #b45309)',
+      'border: 1px solid var(--color-warning-border, rgba(245, 158, 11, 0.3))',
+    ].join('; ');
+    card.appendChild(manifestNoteEl);
+  }
+
   // Error message slot
   const errorEl = document.createElement('div');
   errorEl.style.cssText = 'display: none; font-size: 11px; line-height: 1.35; color: var(--color-danger, #dc2626);';
@@ -373,26 +398,11 @@ export async function renderPermissionRequestBanner(
   const actionsRow = document.createElement('div');
   actionsRow.style.cssText = 'display: flex; align-items: center; gap: 6px; margin-top: 2px;';
 
-  const grantBtn = document.createElement('button');
-  grantBtn.type = 'button';
-  grantBtn.textContent = 'Grant & Retry';
-  grantBtn.style.cssText = [
-    'flex: 1',
-    'background: var(--color-accent, #2563eb)',
-    'color: #ffffff',
-    'border: none',
-    'border-radius: 6px',
-    'padding: 6px 10px',
-    'font-family: inherit',
-    'font-size: 11.5px',
-    'font-weight: 600',
-    'cursor: pointer',
-  ].join('; ');
-
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.textContent = 'Dismiss';
   dismissBtn.style.cssText = [
+    ...(canRequestRuntime ? [] : ['flex: 1']),
     'background: transparent',
     'color: var(--color-text-secondary, #64748b)',
     'border: 1px solid var(--color-border, rgba(148, 163, 184, 0.35))',
@@ -423,82 +433,100 @@ export async function renderPermissionRequestBanner(
     void handleDismiss();
   });
 
-  grantBtn.addEventListener('click', async () => {
-    const reqPayload: chrome.permissions.Permissions = {};
-    if (perms.length > 0) {
-      reqPayload.permissions = perms as chrome.runtime.ManifestPermission[];
-    }
-    if (origins.length > 0) {
-      reqPayload.origins = origins;
-    }
+  if (canRequestRuntime) {
+    const grantBtn = document.createElement('button');
+    grantBtn.type = 'button';
+    grantBtn.textContent = 'Grant & Retry';
+    grantBtn.style.cssText = [
+      'flex: 1',
+      'background: var(--color-accent, #2563eb)',
+      'color: #ffffff',
+      'border: none',
+      'border-radius: 6px',
+      'padding: 6px 10px',
+      'font-family: inherit',
+      'font-size: 11.5px',
+      'font-weight: 600',
+      'cursor: pointer',
+    ].join('; ');
 
-    grantBtn.disabled = true;
-    dismissBtn.disabled = true;
-    const prevLabel = grantBtn.textContent || 'Grant & Retry';
-    grantBtn.textContent = 'Requesting…';
-    errorEl.style.display = 'none';
+    grantBtn.addEventListener('click', async () => {
+      const reqPayload: chrome.permissions.Permissions = {};
+      if (requestablePerms.length > 0) {
+        reqPayload.permissions = requestablePerms as chrome.runtime.ManifestPermission[];
+      }
+      if (origins.length > 0) {
+        reqPayload.origins = origins;
+      }
 
-    try {
-      // Call chrome.permissions.request synchronously inside the click handler
-      // (before any awaited async work) so Chrome preserves the user gesture.
-      const granted = await new Promise<boolean>((resolve, reject) => {
-        try {
-          chrome.permissions.request(reqPayload, (result) => {
-            const lastErr = chrome.runtime?.lastError;
-            if (lastErr) {
-              reject(new Error(lastErr.message || 'Permission request failed'));
-              return;
-            }
-            resolve(Boolean(result));
-          });
-        } catch (syncErr) {
-          reject(syncErr);
+      grantBtn.disabled = true;
+      dismissBtn.disabled = true;
+      const prevLabel = grantBtn.textContent || 'Grant & Retry';
+      grantBtn.textContent = 'Requesting…';
+      errorEl.style.display = 'none';
+
+      try {
+        // Call chrome.permissions.request synchronously inside the click handler
+        // (before any awaited async work) so Chrome preserves the user gesture.
+        const granted = await new Promise<boolean>((resolve, reject) => {
+          try {
+            chrome.permissions.request(reqPayload, (result) => {
+              const lastErr = chrome.runtime?.lastError;
+              if (lastErr) {
+                reject(new Error(lastErr.message || 'Permission request failed'));
+                return;
+              }
+              resolve(Boolean(result));
+            });
+          } catch (syncErr) {
+            reject(syncErr);
+          }
+        });
+
+        if (!granted) {
+          grantBtn.disabled = false;
+          dismissBtn.disabled = false;
+          grantBtn.textContent = prevLabel;
+          errorEl.textContent = 'Permission was not granted. Click "Grant & Retry" to try again or dismiss.';
+          errorEl.style.display = 'block';
+          options?.onStatus?.('Permission request declined', 'error');
+          return;
         }
-      });
 
-      if (!granted) {
+        await chrome.storage.local.remove('activePermissionRequest');
+        await clearPermissionQuestionBadge();
+
+        try {
+          await chrome.runtime.sendMessage({ type: 'reschedule-alarm' });
+        } catch {
+          // Ignore if service worker is waking up
+        }
+
+        container.replaceChildren();
+        container.style.display = 'none';
+
+        const grantedSummary = [...requestablePerms, ...origins].join(', ');
+        options?.onStatus?.(`Granted ${grantedSummary} — retrying…`, 'ok');
+        options?.onGranted?.(requestablePerms);
+
+        try {
+          chrome.runtime.sendMessage({ type: 'run-now' }).catch(() => {});
+        } catch {
+          // Ignore
+        }
+      } catch (err) {
         grantBtn.disabled = false;
         dismissBtn.disabled = false;
         grantBtn.textContent = prevLabel;
-        errorEl.textContent = 'Permission was not granted. Click "Grant & Retry" to try again or dismiss.';
+        const msg = err instanceof Error ? err.message : String(err);
+        errorEl.textContent = `Could not grant permission: ${msg}`;
         errorEl.style.display = 'block';
-        options?.onStatus?.('Permission request declined', 'error');
-        return;
+        options?.onStatus?.(`Permission grant failed: ${msg}`, 'error');
       }
+    });
 
-      await chrome.storage.local.remove('activePermissionRequest');
-      await clearPermissionQuestionBadge();
-
-      try {
-        await chrome.runtime.sendMessage({ type: 'reschedule-alarm' });
-      } catch {
-        // Ignore if service worker is waking up
-      }
-
-      container.replaceChildren();
-      container.style.display = 'none';
-
-      const grantedSummary = [...perms, ...origins].join(', ');
-      options?.onStatus?.(`Granted ${grantedSummary} — retrying…`, 'ok');
-      options?.onGranted?.(perms);
-
-      try {
-        chrome.runtime.sendMessage({ type: 'run-now' }).catch(() => {});
-      } catch {
-        // Ignore
-      }
-    } catch (err) {
-      grantBtn.disabled = false;
-      dismissBtn.disabled = false;
-      grantBtn.textContent = prevLabel;
-      const msg = err instanceof Error ? err.message : String(err);
-      errorEl.textContent = `Could not grant permission: ${msg}`;
-      errorEl.style.display = 'block';
-      options?.onStatus?.(`Permission grant failed: ${msg}`, 'error');
-    }
-  });
-
-  actionsRow.appendChild(grantBtn);
+    actionsRow.appendChild(grantBtn);
+  }
   actionsRow.appendChild(dismissBtn);
   card.appendChild(actionsRow);
 

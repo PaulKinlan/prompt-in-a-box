@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mergeExampleManifest } from './lib/manifest-merge.js';
+import { extractPermissionsFromPrompt, mergeExampleManifest } from './lib/manifest-merge.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -115,17 +115,35 @@ console.log(`📝 Copied examples/${target}/prompt.md -> prompt.md`);
 // Merge manifest.json onto baseline template so partial example manifests stay valid MV3 (#25)
 if (fs.existsSync(defaultManifestPath)) {
   const templateManifest = JSON.parse(fs.readFileSync(defaultManifestPath, 'utf8'));
-  const exampleManifest = fs.existsSync(exampleManifestPath)
+  let sourceManifest = fs.existsSync(exampleManifestPath)
     ? JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
     : null;
-  const merged = mergeExampleManifest(templateManifest, exampleManifest, target);
+
+  if (!sourceManifest) {
+    const promptContent = fs.readFileSync(examplePrompt, 'utf8');
+    const extractedPermissions = extractPermissionsFromPrompt(promptContent);
+    if (extractedPermissions.length > 0) {
+      const titleCaseName = target
+        .split('-')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      sourceManifest = {
+        name: titleCaseName,
+        description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
+        permissions: extractedPermissions,
+      };
+    }
+  }
+
+  const merged = mergeExampleManifest(templateManifest, sourceManifest, target);
   fs.writeFileSync(
     path.join(repoRoot, 'manifest.json'),
     JSON.stringify(merged, null, 2) + '\n',
     'utf8',
   );
   console.log(
-    exampleManifest
+    fs.existsSync(exampleManifestPath)
       ? `📋 Merged examples/${target}/manifest.json onto baseline -> manifest.json`
       : `📋 Generated merged baseline manifest for "${target}" -> manifest.json`,
   );

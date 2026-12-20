@@ -5,7 +5,7 @@ A Chrome MV3 extension whose entire behavior lives in a single markdown file ([`
 > [!IMPORTANT]
 > **Security & Sandbox Boundaries**
 > - **No-`eval` MV3 CSP**: Extension pages enforce `script-src 'self'` with zero-`eval` JSON Schema validation (`@earendil-works/pi-schema`) and `connect-src` restricted strictly to Anthropic, Google Gemini, and OpenAI endpoints.
-> - **Capability & Permission Gating**: Chrome permissions in [`manifest.json`](manifest.json) and policies in [`config.json`](config.json) gate all 76 tools and 28 event listeners; `pageAccessGate` verifies `http:`/`https:`, `scripting`, and host permissions before DOM injection.
+> - **Capability & Permission Gating**: Chrome permissions in [`manifest.json`](manifest.json) and policies in [`config.json`](config.json) gate all 79 curated tools, the Universal `chrome.*` Bridge (54 MV3 namespaces), and 43 event listeners (+ synthetic `contentScript.message`); `pageAccessGate` verifies `http:`/`https:`, `scripting`, and host permissions before DOM injection.
 > - **Message Guard & UI Sanitizer**: `src/security/message-guard.ts` verifies sender extension origin and enforces `ui.allow*` policies in the service worker; `src/security/ui-sanitizer.ts` allowlists `chrome-api` actions, validates URLs/icons/images, and strips model-supplied `customCss`.
 > - **Sandboxed `code_mode` & Prompt Fencing**: Dynamic scripts run in an opaque-origin MV3 sandbox (`dist/sandbox.html`, `connect-src 'none'`, no `chrome.*`) with nonce-verified RPCs; untrusted tab/event metadata is stripped of control/bidi chars and fenced in `<tool_output>`. See [Security Model](docs/security-model.md).
 
@@ -37,7 +37,7 @@ flowchart LR
   Manifest["manifest.json (Permissions and CSP Boundary)"] --> Gate["Permission and Policy Gate (tools + events)"]
   Gate --> SW
   SW --> Providers["LLM Providers (Anthropic, Google, OpenAI)"]
-  SW --> Tools["76 Chrome Tools (tabs, bookmarks, scripting, OPFS)"]
+  SW --> Tools["79 Curated Tools + Universal chrome.* Bridge (54 NS)"]
   SW --> Offscreen["Offscreen Host (offscreen.ts: clipboard, DOMParser)"]
   Offscreen --> Sandbox["MV3 Sandbox (sandbox.html: code_mode, HTML preview)"]
   Sandbox -->|Nonce RPC| SW
@@ -58,8 +58,8 @@ On every wake (`install`, `update`, `startup`, `alarm`, `event`, `manual`, or `o
 | --- | --- |
 | **Prompt-Defined Runtime** | Swap [`prompt.md`](prompt.md) (or toggle **Live Override** in Studio) to turn the same runtime into a tab organizer, summarizer, bookmark cleaner, or omnibox assistant. |
 | **Declarative & Dynamic UI** | Render fenced ```` ```ui ```` JSON dashboards in the popup and side panel across 4 themes (`default`, `compact`, `warm-paper`, `dark`), 6 layouts, live storage bindings, and runtime `ui_update` calls. |
-| **Sandboxed `code_mode`** | Batch parallel tab/data operations inside an isolated MV3 sandbox in one turn, or save `onEvents` routines that handle matching Chrome events in ~30ms with zero LLM tokens. |
-| **Chrome APIs & Events** | Access 76 Chrome API tools across 27 permission buckets, provider-native tools, and 28 immediate or OPFS-queued Chrome event sources. |
+| **Sandboxed `code_mode`** | Batch parallel tab/data operations inside an isolated MV3 sandbox with a proxied `chrome.*` bridge, or save `onEvents` routines that handle matching Chrome events in ~30ms with zero LLM tokens. |
+| **Chrome APIs & Events** | Access 79 curated tools across 27 permission buckets, the Universal `chrome.*` Bridge (`chrome_discover`, `chrome_call`, `permission_request`) covering 54 MV3 namespaces, provider-native tools, and 43 Chrome event sources (+ synthetic `contentScript.message`). |
 | **Audit, Artifacts & Undo** | Inspect per-run tool traces, token counts, and USD cost in Options (**Export JSON**), browse OPFS artifacts in `dist/artifacts.html`, and revert mutations via `action_toast` / `action_undo`. |
 | **In-Browser Studio & CLI** | Scaffold multimodal extensions (`npm run create`), generate AI/procedural icons (`npm run icons`), compile `.zip` / unpacked folders from Chrome (`src/studio.html`), and enforce [`config.json`](config.json) policy locks. |
 
@@ -79,8 +79,8 @@ API keys are stored *per provider* in `chrome.storage.local`; only the active pr
 | --- | --- |
 | [Configuration & Manifest](docs/configuration.md) | Complete [`config.json`](config.json) schema, precedence, provider/model/schedule/permission policy locks, `agentSettings`, all `ui.*` / `features.*` flags, [`manifest.json`](manifest.json), and manifest merging rules. |
 | [Prompt & Studio Guide](docs/prompt-and-studio.md) | Authoring [`prompt.md`](prompt.md), lifecycle/bootstrap hooks, declarative ```` ```ui ```` schemas & `ui_update`, `code_mode` + zero-token `onEvents` scripts, action undo, and Extension Studio (`dist/studio.html`). |
-| [Tools, Events & Storage](docs/tools-events-and-storage.md) | MV3 service worker execution loop, 7 run triggers, scheduling & jitter guard, all 76 Chrome tools, provider-native tools, offscreen document, 28 event sources, OPFS, artifacts, and audit log. |
-| [CLI & Packaging](docs/cli-and-packaging.md) | `build`, `watch`, `use`, `create`, `icons`, `pack`, `release`, `bump`, `version:status`, `typecheck`, and `test` workflows, zero-stub browser bundling, and content-hash semver bumping. |
+| [Tools, Events & Storage](docs/tools-events-and-storage.md) | MV3 service worker execution loop, 7 run triggers, scheduling & jitter guard, all 79 curated tools, Universal `chrome.*` Bridge (54 namespaces), provider-native tools, offscreen document, 43 event sources, OPFS, artifacts, and audit log. |
+| [CLI & Packaging](docs/cli-and-packaging.md) | `build`, `build:prod`, `build:examples`, `watch`, `use`, `create`, `icons`, `pack`, `release`, `bump`, `version:status`, `typecheck`, and `test` workflows, `src/sdk-shims/*`, shared chunks, and content-hash semver bumping. |
 | [Security Model](docs/security-model.md) | No-`eval` MV3 CSP, zero-`eval` `@earendil-works/pi-schema`, `sandbox.html` isolation, `message-guard`, `ui-sanitizer`, `<tool_output>` untrusted fencing, `mutation-guard` loop suppression, and secret/config custody. |
 | [Examples Catalogue](docs/examples.md) | Directory of all 31 demo prompts in `examples/`, manifest extras (`commands`, `omnibox`, `agentSettings`), and proof-of-concept caveats. |
 | [Examples Guide](examples/README.md) | Per-example build (`npm run build <slug>`), package (`npm run pack <slug>`), and root activation (`npm run use <slug>`) rules. |
@@ -88,8 +88,8 @@ API keys are stored *per provider* in `chrome.storage.local`; only the active pr
 ## Swapping Prompts & Extending
 
 - **Swap behavior**: Replace [`prompt.md`](prompt.md) (or run `npm run use <example-slug>`). Nothing in `background.ts`, `config.ts`, `popup.ts`, or `src/tools/` is tied to a single prompt.
-- **Add Chrome capabilities**: Declare permissions in [`manifest.json`](manifest.json) (`permissions` or `optional_permissions`), add a tool module in `src/tools/`, register it in `src/tools/index.ts`, and rebuild (`npm run build`).
-- **Pure browser-native bundle**: `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, and `@earendil-works/pi-schema` bundle cleanly for Chrome MV3 service workers with zero Node.js stubs and zero `eval` / `new Function` usage.
+- **Reach any Chrome MV3 API**: The Universal `chrome.*` Bridge (`chrome_discover`, `chrome_call`, `permission_request`, and `chrome.<ns>.<method>()` inside `code_mode`) covers 54 Chrome MV3 namespaces with dry-run simulation and universal undo snapshots. For heavily used APIs, you can also add a curated tool module in `src/tools/`, register it in `src/tools/index.ts`, and rebuild (`npm run build`).
+- **Lightweight browser-native bundle**: `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, and `@earendil-works/pi-schema` bundle cleanly for Chrome MV3 service workers using browser-native `fetch` SDK shims (`src/sdk-shims/*`, opt out with `--full-sdks`), shared ESM chunks (`dist/chunks/*`), zero Node.js stubs, and zero `eval` / `new Function` usage.
 
 ## Layout
 
@@ -104,33 +104,35 @@ src/
   pi-runtime.ts         – Pi SDK runtime wrapper (Agent loop, model registry, Google stream hooks)
   config.ts             – configuration precedence, policy locks, Studio live override
   capabilities.ts       – Chrome capability catalog & prompt permission inference
-  code-mode.ts          – sandboxed JS runner, saved routines, onEvents fast path
-  compiler.ts           – in-browser extension compiler, Canvas icons, PKZIP & directory export
-  ui-renderer.ts        – declarative UI engine (themes, layouts, storage bindings, live logs)
-  audit.ts              – per-run OPFS audit log & chrome.storage.local summary index
-  artifacts.ts          – user-facing OPFS artifact store & index
-  action-history.ts     – reversible mutation journal & inverse operations
-  scheduling.ts         – system alarm protection & jitter guard
-  lifecycle.ts          – bootstrap detection, startup cooldown, circuit breaker, keepalive
-  page-reader.ts        – DOM reader-mode extraction & pageAccessGate
-  offscreen.ts          – offscreen DOM worker (clipboard, DOMParser, sandbox iframe host)
-  sandbox.ts            – isolated opaque-origin sandbox runtime & teach guards
-  provider-tools.ts     – Anthropic / Google / OpenAI native provider tools & Google grounding/code-execution wrapper
+  chrome-bridge.ts        – Universal Chrome MV3 API bridge (54 namespaces, dry-run, undo snapshots)
+  code-mode.ts            – sandboxed JS runner, chrome.* proxy, saved routines, onEvents fast path
+  compiler.ts             – in-browser extension compiler, Canvas icons, PKZIP & directory export
+  ui-renderer.ts          – declarative UI engine (themes, layouts, storage bindings, live logs)
+  audit.ts                – per-run OPFS audit log & chrome.storage.local summary index
+  artifacts.ts            – user-facing OPFS artifact store & index
+  action-history.ts       – reversible mutation journal & inverse operations
+  scheduling.ts           – system alarm protection & jitter guard
+  lifecycle.ts            – bootstrap detection, startup cooldown, circuit breaker, keepalive
+  page-reader.ts          – DOM reader-mode extraction & pageAccessGate
+  offscreen.ts            – offscreen DOM worker (clipboard, DOMParser, sandbox iframe host)
+  sandbox.ts              – isolated opaque-origin sandbox runtime & teach guards
+  provider-tools.ts       – Anthropic / Google / OpenAI native provider tools & Google grounding/code-execution wrapper
   popup.ts / sidepanel.ts / options.ts / artifacts-browser.ts / studio.ts
-  tools/                – 76 Chrome API tools (`defineTool` + `@earendil-works/pi-schema`)
-  events/               – 28 Chrome event sources, OPFS JSONL queue, self-mutation guard
-  security/             – message-guard.ts, ui-sanitizer.ts, untrusted.ts
-  storage/              – OPFS wrapper & state key namespace protection
+  sdk-shims/              – browser-native fetch shims for @google/genai, openai, @anthropic-ai/sdk
+  tools/                  – 79 curated Chrome API tools (`defineTool` + `@earendil-works/pi-schema`)
+  events/                 – 43 Chrome event sources (+ synthetic contentScript.message), OPFS JSONL queue, self-mutation guard
+  security/               – message-guard.ts, ui-sanitizer.ts, untrusted.ts
+  storage/                – OPFS wrapper & state key namespace protection
 scripts/
-  create.js             – `npm run create`: multimodal AI scaffolder into examples/<slug>/
-  use.js                – `npm run use`: activate an example in root (backs up to .pib-backup/)
-  pack.js               – `npm run pack`: zip root or standalone example extensions
-  gen-icons.js          – `npm run icons`: AI or procedural 16/32/48/128/icon.png generator
-  version.js            – SHA-256 content-hash tracking & semver auto-bumping
-  run-tests.js          – esbuild + `node --test` runner for pure-Node unit tests
-  lib/manifest-merge.js – shared MV3 permission/host/CSP merging for build & use
-examples/               – 31 standalone prompt-driven Chrome extension examples
-tests/                  – unit tests (event-queue, manifest-merge, opfs-pruning, pi-runtime, scheduling, tooling, ui-security)
+  create.js               – `npm run create`: multimodal AI scaffolder into examples/<slug>/
+  use.js                  – `npm run use`: activate an example in root (backs up to .pib-backup/)
+  pack.js                 – `npm run pack`: zip root or standalone example extensions (`--prod` default)
+  gen-icons.js            – `npm run icons`: AI or procedural 16/32/48/128/icon.png generator
+  version.js              – SHA-256 content-hash tracking & semver auto-bumping
+  run-tests.js            – esbuild (`os.tmpdir()`) + `node --test` runner for pure-Node unit tests
+  lib/manifest-merge.js   – shared MV3 permission/host/CSP merging for build & use
+examples/                 – 31 standalone prompt-driven Chrome extension examples
+tests/                    – pure-Node unit tests (12 current suites covering bridge, compiler, code_mode, shims, events, runtime, security, tooling, UI)
 docs/                   – architecture, configuration, tooling, security, and example docs
 ```
 
@@ -145,11 +147,9 @@ npm run create "Idea"   # Scaffold a new multimodal AI example under examples/<s
 npm run version:status  # Inspect version & content-hash status across root and examples
 ```
 
-## Proof-of-Concept Scope
+## Testing Scope
 
-- Tools are not auto-generated from [`manifest.json`](manifest.json) `permissions` — adding support for a new Chrome API requires adding its module under `src/tools/` and registering it in `src/tools/index.ts`.
 - `npm test` runs pure-Node unit tests (`tests/*.test.ts`); automated Chrome browser / live LLM E2E tests are not included.
-- A few low-value Chrome event sources (such as `cookies.onChanged` and `management.*`) are not exposed in `src/events/registry.ts` (though `permissions.onAdded`/`onRemoved` are wired internally in `src/events/dispatcher.ts`).
 
 ## License
 

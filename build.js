@@ -11,12 +11,12 @@
  * under examples/<example-name>/ are never overwritten in place).
  */
 import { build, context, transform } from 'esbuild';
-import { cpSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync, statSync, watch as fsWatch } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { syncVersionOnPack } from './scripts/version.js';
-import { mergeExampleManifest } from './scripts/lib/manifest-merge.js';
+import { mergeExampleManifest, extractPermissionsFromPrompt } from './scripts/lib/manifest-merge.js';
 
 /**
  * Browser-native fetch shims that replace the heavy Node/JS provider SDKs
@@ -30,25 +30,139 @@ export const SDK_SHIM_ALIASES = {
   '@anthropic-ai/sdk': resolve('src/sdk-shims/anthropic.ts'),
 };
 
+const PI_AI_STATIC_LAZY_WRAPPERS = new Map([
+  [
+    'google-generative-ai.lazy.js',
+    `import { lazyApi } from "./lazy.js";
+import * as mod from "./google-generative-ai.js";
+export const googleGenerativeAIApi = () => lazyApi(async () => mod);
+`,
+  ],
+  [
+    'anthropic-messages.lazy.js',
+    `import { lazyApi } from "./lazy.js";
+import * as mod from "./anthropic-messages.js";
+export const anthropicMessagesApi = (settings) => {
+  if (settings === undefined) return lazyApi(async () => mod);
+  let streams;
+  return lazyApi(async () => {
+    streams ??= mod.anthropicMessagesStreams(settings);
+    return streams;
+  });
+};
+`,
+  ],
+  [
+    'openai-responses.lazy.js',
+    `import { lazyApi } from "./lazy.js";
+import * as mod from "./openai-responses.js";
+export const openAIResponsesApi = () => lazyApi(async () => mod);
+`,
+  ],
+  [
+    'openai-decisions.lazy.js',
+    `import { classify } from "./openai-decisions.js";
+export const openAIDecisionsApi = () => ({ classify });
+`,
+  ],
+]);
+
+const DISABLED_PROVIDER_EXPORTS = {
+  google: 'googleProvider',
+  anthropic: 'anthropicProvider',
+  openai: 'openaiProvider',
+};
+
 /**
- * Extracts backtick-quoted Chrome permissions declared under a
- * `## Required permissions` section in a prompt.md file.
+ * esbuild plugin that makes `@earendil-works/pi-ai` safe for Chrome MV3
+ * Service Workers (zero dynamic `import("./...")` calls inside SW bundles)
+ * and completely stubs disabled providers when pruning is enabled.
  */
-export function extractPermissionsFromPrompt(prompt) {
-  if (!prompt) return [];
-  const permMatch = prompt.match(/##\s+Required permissions\s*\n+([^#\n]+)/i);
-  if (!permMatch) return [];
-  const rawPerms = permMatch[1].match(/`([^`]+)`/g);
-  if (!rawPerms) return [];
-  const perms = [];
-  for (const raw of rawPerms) {
-    const p = raw.replace(/`/g, '').trim();
-    if (p && !perms.includes(p)) {
-      perms.push(p);
+export function createPiAiMv3Plugin(providerDefines = {}) {
+  const disabledProviders = new Set();
+  for (const p of VALID_PROVIDERS) {
+    const key = `__PIB_ENABLE_${p.toUpperCase()}__`;
+    if (providerDefines[key] === 'false') {
+      disabledProviders.add(p);
     }
   }
-  return perms;
+
+  return {
+    name: 'pib-pi-ai-mv3',
+    setup(pluginBuild) {
+      if (disabledProviders.size > 0) {
+        pluginBuild.onResolve(
+          { filter: /^@earendil-works\/pi-ai\/providers\/(google|anthropic|openai)$/ },
+          (args) => {
+            const match = args.path.match(/\/(google|anthropic|openai)$/);
+            const provider = match?.[1];
+            if (provider && disabledProviders.has(provider)) {
+              return { path: provider, namespace: 'pib-disabled-provider' };
+            }
+            return null;
+          },
+        );
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'pib-disabled-provider' }, (args) => {
+          const exportName = DISABLED_PROVIDER_EXPORTS[args.path];
+          return {
+            contents: `export function ${exportName}() { throw new Error("Provider '${args.path}' is disabled in this build."); }\n`,
+            loader: 'js',
+          };
+        });
+      }
+
+      pluginBuild.onLoad(
+        {
+          filter:
+            /@earendil-works[\\/]pi-ai[\\/]dist[\\/]api[\\/](google-generative-ai|anthropic-messages|openai-responses|openai-decisions)\.lazy\.js$/,
+        },
+        (args) => {
+          const normalized = args.path.replace(/\\/g, '/');
+          const fileName = normalized.slice(normalized.lastIndexOf('/') + 1);
+          const contents = PI_AI_STATIC_LAZY_WRAPPERS.get(fileName);
+          if (!contents) return null;
+          return {
+            contents,
+            loader: 'js',
+            resolveDir: normalized.slice(0, normalized.lastIndexOf('/')),
+          };
+        },
+      );
+    },
+  };
 }
+
+/**
+ * Verifies that `background.js` and all `chunks/*.js` contain no relative
+ * dynamic `import("./...")` expressions (disallowed on MV3 ServiceWorkerGlobalScope).
+ */
+export function assertNoSwDynamicChunkImports(outDir) {
+  const toCheck = [];
+  const bgPath = join(outDir, 'background.js');
+  if (existsSync(bgPath)) toCheck.push(bgPath);
+  const chunksDir = join(outDir, 'chunks');
+  if (existsSync(chunksDir)) {
+    for (const name of readdirSync(chunksDir)) {
+      if (name.endsWith('.js')) toCheck.push(join(chunksDir, name));
+    }
+  }
+  const dynamicImportRe = /\bimport\(\s*['"]\.\//g;
+  const offenders = [];
+  for (const filePath of toCheck) {
+    const src = readFileSync(filePath, 'utf8');
+    const matches = src.match(dynamicImportRe);
+    if (matches && matches.length > 0) {
+      offenders.push(`${filePath} (${matches.length} dynamic import(s))`);
+    }
+  }
+  if (offenders.length > 0) {
+    throw new Error(
+      `MV3 ServiceWorker incompatibility: relative dynamic import() found in:\n  - ${offenders.join('\n  - ')}`,
+    );
+  }
+}
+
+export { mergeExampleManifest, extractPermissionsFromPrompt };
 
 /**
  * Scans all examples/ subdirectories and generates a catalog of starter templates
@@ -194,8 +308,6 @@ export function generateExamplesCatalog() {
   return catalog;
 }
 
-export { mergeExampleManifest };
-
 const VALID_PROVIDERS = ['google', 'anthropic', 'openai'];
 
 /**
@@ -239,11 +351,60 @@ export function resolveProviderDefines(config) {
  * Studio's in-browser compiler (`src/compiler.ts`) packages every shared ESM
  * chunk from `dist/chunks/*` when exporting standalone extensions.
  */
-export function writeRuntimeManifest(outDir, { includeStudio = true } = {}) {
-  const studioSet = new Set(['studio.html', 'studio.js']);
+export function writeRuntimeManifest(outDir, { includeStudio = true, metafile = null } = {}) {
+  const studioSet = new Set(['studio.html', 'studio.js', 'examples-catalog.json']);
   const files = [];
   const chunks = [];
   const studioFiles = [];
+
+  // Identify chunks reachable ONLY from studio.js so Studio exports with
+  // includeStudio: false omit Studio-only chunks.
+  const studioOnlyChunks = new Set();
+  if (metafile?.outputs) {
+    const normOutDir = resolve(outDir).replace(/\\/g, '/');
+    const toRel = (outKey) => {
+      const abs = resolve(outKey).replace(/\\/g, '/');
+      if (abs.startsWith(normOutDir + '/')) {
+        return abs.slice(normOutDir.length + 1);
+      }
+      return outKey.replace(/\\/g, '/');
+    };
+    const relOutputs = new Map();
+    for (const [k, v] of Object.entries(metafile.outputs)) {
+      relOutputs.set(toRel(k), v);
+    }
+    const collectReachable = (entryRel, visited) => {
+      const queue = [entryRel];
+      while (queue.length > 0) {
+        const cur = queue.pop();
+        if (visited.has(cur)) continue;
+        visited.add(cur);
+        const info = relOutputs.get(cur);
+        if (!info || !Array.isArray(info.imports)) continue;
+        for (const imp of info.imports) {
+          if (imp.kind === 'import-statement' || imp.kind === 'dynamic-import') {
+            const impRel = toRel(imp.path);
+            if (!visited.has(impRel)) queue.push(impRel);
+          }
+        }
+      }
+    };
+    const nonStudioReachable = new Set();
+    const studioReachable = new Set();
+    for (const [rel, info] of relOutputs.entries()) {
+      if (!info.entryPoint) continue;
+      if (rel === 'studio.js') {
+        collectReachable(rel, studioReachable);
+      } else {
+        collectReachable(rel, nonStudioReachable);
+      }
+    }
+    for (const rel of studioReachable) {
+      if (rel.startsWith('chunks/') && !nonStudioReachable.has(rel)) {
+        studioOnlyChunks.add(rel);
+      }
+    }
+  }
 
   function walk(dir, prefix = '') {
     if (!existsSync(dir)) return;
@@ -260,7 +421,7 @@ export function writeRuntimeManifest(outDir, { includeStudio = true } = {}) {
       } else if (entry.isFile()) {
         if (entry.name.endsWith('.map') || rel === 'runtime-manifest.json') continue;
         const distPath = `dist/${rel}`;
-        if (studioSet.has(rel)) {
+        if (studioSet.has(rel) || studioOnlyChunks.has(rel)) {
           if (includeStudio) {
             studioFiles.push(distPath);
           }
@@ -277,6 +438,9 @@ export function writeRuntimeManifest(outDir, { includeStudio = true } = {}) {
   walk(outDir);
   if (includeStudio) {
     studioFiles.push('dist/runtime-manifest.json');
+    if (!studioFiles.includes('dist/examples-catalog.json')) {
+      studioFiles.push('dist/examples-catalog.json');
+    }
   }
 
   const manifest = {
@@ -393,7 +557,7 @@ async function copyAndOptimizeStaticAssets(outDir, { includeStudio, prod }) {
       const attrs = m[1] || '';
       const rawCss = m[2] || '';
       const min = await transform(rawCss, { loader: 'css', minify: true, legalComments: 'none' });
-      html = html.replace(m[0], `<style${attrs}>${min.code.trim()}</style>`);
+      html = html.replace(m[0], () => `<style${attrs}>${min.code.trim()}</style>`);
     }
     // Strip HTML comments safely
     html = html.replace(/<!--[\s\S]*?-->/g, '');
@@ -404,6 +568,7 @@ async function copyAndOptimizeStaticAssets(outDir, { includeStudio, prod }) {
     rmSync(join(outDir, 'studio.html'), { force: true });
     rmSync(join(outDir, 'studio.js'), { force: true });
     rmSync(join(outDir, 'studio.js.map'), { force: true });
+    rmSync(join(outDir, 'examples-catalog.json'), { force: true });
   }
 }
 
@@ -569,7 +734,7 @@ async function runCli() {
 
   const sandboxEntry = 'src/sandbox.ts';
 
-  generateExamplesCatalog();
+  const catalog = generateExamplesCatalog();
   mkdirSync(outDir, { recursive: true });
   // Remove stale hashed chunks from previous builds (and stale source maps on --prod)
   rmSync(join(outDir, 'chunks'), { recursive: true, force: true });
@@ -582,6 +747,9 @@ async function runCli() {
   }
 
   await copyAndOptimizeStaticAssets(outDir, { includeStudio, prod });
+  if (includeStudio) {
+    writeFileSync(join(outDir, 'examples-catalog.json'), JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+  }
 
   if (watch) {
     const manifestPlugin = {
@@ -589,7 +757,32 @@ async function runCli() {
       setup(pluginBuild) {
         pluginBuild.onEnd((result) => {
           if (result.errors.length === 0) {
-            writeRuntimeManifest(outDir, { includeStudio });
+            const chunksDir = join(outDir, 'chunks');
+            if (existsSync(chunksDir)) {
+              const activeChunkFiles = new Set();
+              for (const outputPath of Object.keys(result.metafile?.outputs || {})) {
+                const normalized = outputPath.replace(/\\/g, '/');
+                const marker = '/chunks/';
+                const idx = normalized.lastIndexOf(marker);
+                if (idx !== -1) {
+                  activeChunkFiles.add(normalized.slice(idx + marker.length));
+                } else if (normalized.startsWith('chunks/')) {
+                  activeChunkFiles.add(normalized.slice('chunks/'.length));
+                }
+              }
+              for (const file of readdirSync(chunksDir)) {
+                if (file.endsWith('.js.map')) {
+                  const baseJs = file.slice(0, -4);
+                  if (!activeChunkFiles.has(baseJs)) {
+                    rmSync(join(chunksDir, file), { force: true });
+                  }
+                } else if (file.endsWith('.js') && !activeChunkFiles.has(file)) {
+                  rmSync(join(chunksDir, file), { force: true });
+                }
+              }
+            }
+            assertNoSwDynamicChunkImports(outDir);
+            writeRuntimeManifest(outDir, { includeStudio, metafile: result.metafile });
           }
         });
       },
@@ -600,7 +793,8 @@ async function runCli() {
       outdir: outDir,
       splitting: true,
       chunkNames: 'chunks/[name]-[hash]',
-      plugins: [manifestPlugin],
+      metafile: true,
+      plugins: [createPiAiMv3Plugin(providerDefines), manifestPlugin],
     });
     const sandboxCtx = await context({
       ...common,
@@ -609,16 +803,37 @@ async function runCli() {
     });
     await moduleCtx.watch();
     await sandboxCtx.watch();
+
+    let staticTimer = null;
+    fsWatch('src', (_eventType, filename) => {
+      if (!filename) return;
+      const name = String(filename).replace(/\\/g, '/');
+      if (!name.endsWith('.html') && name !== 'ui-renderer.css') return;
+      if (staticTimer) clearTimeout(staticTimer);
+      staticTimer = setTimeout(() => {
+        copyAndOptimizeStaticAssets(outDir, { includeStudio, prod })
+          .then(() => {
+            writeRuntimeManifest(outDir, { includeStudio });
+            console.log(`🔄 Updated static assets (${name})`);
+          })
+          .catch((err) => {
+            console.error(`⚠️ Failed to update static assets (${name}):`, err.message);
+          });
+      }, 100);
+    });
+
     console.log(`watching ${moduleEntryPoints.length} ESM entries (+ sandbox.ts) → ${outDir}/`);
     return;
   }
 
-  await build({
+  const mainResult = await build({
     ...common,
     entryPoints: moduleEntryPoints,
     outdir: outDir,
     splitting: true,
+    metafile: true,
     chunkNames: 'chunks/[name]-[hash]',
+    plugins: [createPiAiMv3Plugin(providerDefines)],
   });
   await build({
     ...common,
@@ -626,7 +841,8 @@ async function runCli() {
     outfile: join(outDir, 'sandbox.js'),
   });
 
-  writeRuntimeManifest(outDir, { includeStudio });
+  assertNoSwDynamicChunkImports(outDir);
+  writeRuntimeManifest(outDir, { includeStudio, metafile: mainResult.metafile });
 
   const rootStats = summarizeDistSize(outDir);
   console.log(
@@ -669,13 +885,15 @@ async function runCli() {
         const stageDir = join(stageRoot, `g${groupIdx++}`);
         mkdirSync(stageDir, { recursive: true });
         const exCommon = makeCommonOptions(examplesProd, group.defines);
-        await build({
+        const exResult = await build({
           ...exCommon,
           logLevel: 'warning',
           entryPoints: standaloneEntries,
           outdir: stageDir,
           splitting: true,
+          metafile: true,
           chunkNames: 'chunks/[name]-[hash]',
+          plugins: [createPiAiMv3Plugin(group.defines)],
         });
         await build({
           ...exCommon,
@@ -687,7 +905,14 @@ async function runCli() {
           includeStudio: includeStudioInExamples,
           prod: examplesProd,
         });
-        writeRuntimeManifest(stageDir, { includeStudio: includeStudioInExamples });
+        if (includeStudioInExamples) {
+          writeFileSync(join(stageDir, 'examples-catalog.json'), JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+        }
+        assertNoSwDynamicChunkImports(stageDir);
+        writeRuntimeManifest(stageDir, {
+          includeStudio: includeStudioInExamples,
+          metafile: exResult.metafile,
+        });
 
         for (const slug of group.slugs) {
           const targetRoot = join('dist', 'examples', slug);

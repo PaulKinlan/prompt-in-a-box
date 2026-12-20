@@ -1,6 +1,6 @@
 {
   "name": "prompt-in-a-box",
-  "version": "0.7.28",
+  "version": "0.8.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "A Chrome extension whose entire logic is a prompt. Load prompt.md, run a Pi SDK agent loop on a schedule, act through Chrome APIs granted by the manifest.",
@@ -11,7 +11,7 @@
   "scripts": {
     "build": "node build.js",
     "build:prod": "node build.js --prod",
-    "build:examples": "node build.js --all-examples",
+    "build:examples": "node build.js --all-examples --prod",
     "watch": "node build.js --watch",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.js",

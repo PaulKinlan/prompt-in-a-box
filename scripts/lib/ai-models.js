@@ -1,12 +1,14 @@
 /**
  * AI Model Helpers for Creation Scripts
  *
- * Normalizes model names, handles Google Generative AI initialization via
- * @earendil-works/pi-ai, and provides robust fallback across the Gemini 4 lineup
- * (gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gemini-4-argon).
+ * Normalizes model names, calls the Gemini REST API directly via Node 22 native
+ * `fetch()` (avoiding `@google/genai` -> `gaxios` -> `node-fetch@3.3.2` and
+ * `@earendil-works/pi-ai` Node runtime dependencies), and provides robust
+ * fallback across the Gemini 4 lineup (gemini-4-carbon, gemini-4-neon,
+ * gemini-4-hydrogen, gemini-4-argon).
  */
-import { createModels } from '@earendil-works/pi-ai';
-import { googleProvider } from '@earendil-works/pi-ai/providers/google';
+
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export const GEMINI_MODELS = {
   HYDROGEN: 'gemini-4-hydrogen',
@@ -17,26 +19,13 @@ export const GEMINI_MODELS = {
   PRO: 'gemini-4-carbon',
 };
 
-let sharedGoogleModels = null;
-
-function getGoogleModels() {
-  if (!sharedGoogleModels) {
-    const models = createModels();
-    models.setProvider(googleProvider());
-    sharedGoogleModels = models;
-  }
-  return sharedGoogleModels;
-}
-
-function resolveGoogleModelObject(models, canonicalId) {
-  const known = models.getModel('google', canonicalId);
-  if (known) return known;
+function buildGoogleModelMetadata(canonicalId) {
   return {
     id: canonicalId,
     name: canonicalId,
     api: 'google-generative-ai',
     provider: 'google',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    baseUrl: GEMINI_API_BASE,
     reasoning: true,
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -45,13 +34,70 @@ function resolveGoogleModelObject(models, canonicalId) {
   };
 }
 
-function extractAssistantText(res) {
-  if (res.stopReason === 'error' || res.stopReason === 'aborted') {
-    throw new Error(res.errorMessage || 'Gemini AI request failed');
+function toGeminiParts(content) {
+  if (typeof content === 'string') {
+    return [{ text: content }];
   }
-  return (res.content || [])
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text)
+  if (!Array.isArray(content)) {
+    return [{ text: String(content ?? '') }];
+  }
+  const parts = [];
+  for (const block of content) {
+    if (!block || typeof block !== 'object') {
+      if (typeof block === 'string') parts.push({ text: block });
+      continue;
+    }
+    if (block.type === 'text' && typeof block.text === 'string') {
+      parts.push({ text: block.text });
+    } else if (block.type === 'image' && typeof block.data === 'string') {
+      parts.push({
+        inlineData: {
+          mimeType: block.mimeType || 'image/png',
+          data: block.data,
+        },
+      });
+    } else if (typeof block.text === 'string') {
+      parts.push({ text: block.text });
+    } else if (block.inlineData && typeof block.inlineData === 'object') {
+      parts.push({ inlineData: block.inlineData });
+    }
+  }
+  return parts;
+}
+
+function toGeminiContents(messages, prompt) {
+  const resolvedMessages =
+    Array.isArray(messages) && messages.length > 0
+      ? messages
+      : [
+          {
+            role: 'user',
+            content: typeof prompt === 'string' ? prompt : '',
+            timestamp: Date.now(),
+          },
+        ];
+
+  return resolvedMessages.map((msg) => ({
+    role: msg.role === 'assistant' || msg.role === 'model' ? 'model' : 'user',
+    parts: toGeminiParts(msg.content),
+  }));
+}
+
+function extractCandidateText(data) {
+  if (data?.promptFeedback?.blockReason) {
+    throw new Error(`Gemini request blocked: ${data.promptFeedback.blockReason}`);
+  }
+  const candidate = Array.isArray(data?.candidates) ? data.candidates[0] : undefined;
+  if (!candidate) {
+    throw new Error('Gemini AI request returned no candidates');
+  }
+  if (candidate.finishReason === 'SAFETY' || candidate.finishReason === 'PROHIBITED_CONTENT') {
+    throw new Error(`Gemini response stopped with finishReason=${candidate.finishReason}`);
+  }
+  const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
+  return parts
+    .filter((part) => typeof part?.text === 'string' && !part?.thought)
+    .map((part) => part.text)
     .join('');
 }
 
@@ -92,49 +138,78 @@ export function resolveGeminiModelId(raw) {
 }
 
 /**
- * Creates a Google Generative AI model handle backed by @earendil-works/pi-ai.
+ * Creates a Google Generative AI model handle backed directly by Gemini REST `fetch()`.
  */
 export function createGeminiModel(apiKey, modelId = GEMINI_MODELS.FLASH) {
-  const models = getGoogleModels();
   const canonicalId = resolveGeminiModelId(modelId);
-  const model = resolveGoogleModelObject(models, canonicalId);
+  const model = buildGoogleModelMetadata(canonicalId);
 
   const completeText = async ({
     systemPrompt,
     messages,
     prompt,
     onPayload,
-    reasoning = 'low',
+    responseMimeType,
+    responseSchema,
+    generationConfig: extraGenConfig,
+    reasoning: _reasoning = 'low',
   } = {}) => {
-    const resolvedMessages =
-      Array.isArray(messages) && messages.length > 0
-        ? messages
-        : [
-            {
-              role: 'user',
-              content: typeof prompt === 'string' ? prompt : '',
-              timestamp: Date.now(),
-            },
-          ];
+    const generationConfig = {
+      ...(extraGenConfig && typeof extraGenConfig === 'object' ? extraGenConfig : {}),
+      ...(responseMimeType ? { responseMimeType } : {}),
+      ...(responseSchema ? { responseSchema } : {}),
+    };
 
-    const res = await models.completeSimple(
-      model,
-      {
-        ...(systemPrompt ? { systemPrompt } : {}),
-        messages: resolvedMessages,
-      },
-      {
-        apiKey,
-        reasoning,
-        ...(onPayload ? { onPayload } : {}),
+    let body = {
+      contents: toGeminiContents(messages, prompt),
+      ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+    };
+
+    if (typeof onPayload === 'function') {
+      // Expose a `config` alias for callers migrating from `@google/genai` SDK payloads
+      // (such as `scripts/lib/inspiration.js` setting `payload.config.responseMimeType`).
+      const draft = { ...body, config: { ...(body.generationConfig || {}) } };
+      const modified = await onPayload(draft);
+      const next = modified && typeof modified === 'object' ? modified : draft;
+      const mergedGenConfig = {
+        ...(next.generationConfig && typeof next.generationConfig === 'object' ? next.generationConfig : {}),
+        ...(next.config && typeof next.config === 'object' ? next.config : {}),
+      };
+      const cleanBody = { ...next };
+      delete cleanBody.config;
+      if (Object.keys(mergedGenConfig).length > 0) {
+        cleanBody.generationConfig = mergedGenConfig;
       }
-    );
+      body = cleanBody;
+    }
 
-    return extractAssistantText(res);
+    const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(canonicalId)}:generateContent`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const errJson = await response.json();
+        detail = errJson?.error?.message || JSON.stringify(errJson);
+      } catch {
+        detail = await response.text().catch(() => '');
+      }
+      throw new Error(`Gemini API ${response.status} ${response.statusText}: ${detail}`.trim());
+    }
+
+    const data = await response.json();
+    return extractCandidateText(data);
   };
 
   return {
-    models,
     model,
     modelId: canonicalId,
     apiKey,
@@ -143,7 +218,7 @@ export function createGeminiModel(apiKey, modelId = GEMINI_MODELS.FLASH) {
 }
 
 /**
- * Completes a text (or JSON) prompt using Google Gemini via @earendil-works/pi-ai.
+ * Completes a text (or JSON) prompt using Google Gemini REST `fetch()`.
  */
 export async function completeGeminiText({
   apiKey,
@@ -152,10 +227,22 @@ export async function completeGeminiText({
   messages,
   prompt,
   onPayload,
+  responseMimeType,
+  responseSchema,
+  generationConfig,
   reasoning = 'low',
 }) {
   const gemini = createGeminiModel(apiKey, modelId);
-  return gemini.completeText({ systemPrompt, messages, prompt, onPayload, reasoning });
+  return gemini.completeText({
+    systemPrompt,
+    messages,
+    prompt,
+    onPayload,
+    responseMimeType,
+    responseSchema,
+    generationConfig,
+    reasoning,
+  });
 }
 
 /**

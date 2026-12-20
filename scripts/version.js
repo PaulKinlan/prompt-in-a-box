@@ -93,20 +93,30 @@ export function computeExtensionContentHash(targetDir = repoRoot) {
     }
   }
 
-  // 5. Built files in dist/ (excluding sourcemaps)
+  // 5. Built files in dist/ (recursively including dist/chunks/, excluding dist/examples/, dotfiles, and sourcemaps)
   const distDir = join(dir, 'dist');
   if (existsSync(distDir)) {
-    const files = readdirSync(distDir)
-      .filter((f) => !f.endsWith('.map') && !f.startsWith('.'))
-      .sort();
-    for (const f of files) {
-      const fullPath = join(distDir, f);
-      try {
-        const stat = statSync(fullPath);
-        if (stat.isFile()) {
-          hash.update(`--- dist/${f} ---\n`);
-          hash.update(readFileSync(fullPath));
+    const relFiles = [];
+    const walkDist = (curDir, prefix = '') => {
+      for (const entry of readdirSync(curDir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.')) continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const fullPath = join(curDir, entry.name);
+        if (entry.isDirectory()) {
+          if (!prefix && entry.name === 'examples') continue;
+          walkDist(fullPath, rel);
+        } else if (entry.isFile() && !entry.name.endsWith('.map')) {
+          relFiles.push(rel);
         }
+      }
+    };
+    walkDist(distDir);
+    relFiles.sort();
+    for (const rel of relFiles) {
+      const fullPath = join(distDir, rel);
+      try {
+        hash.update(`--- dist/${rel} ---\n`);
+        hash.update(readFileSync(fullPath));
       } catch {
         // ignore
       }

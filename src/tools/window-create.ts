@@ -8,7 +8,7 @@ export const windowCreate = defineTool({
   description:
     'Open a new browser window. Optionally with one or more starting URLs, a specific type (normal/popup), position/size, focus state, and incognito mode.',
   parameters: obj({
-    urls: opt(arr(str({ format: 'uri' }))),
+    urls: opt(arr(str())),
     type: opt(oneOf(['normal', 'popup', 'panel'] as const)),
     focused: opt(bool()),
     incognito: opt(bool()),

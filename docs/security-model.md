@@ -13,7 +13,7 @@ Prompt in a Box treats the Chrome Extension (`.crx`) manifest and browser runtim
   - No `eval`, no `new Function`, no inline `<script>` execution, and no network connections beyond the three configured LLM provider endpoints (`connect-src`).
   - Even if a popup or extension page UI were compromised, it cannot exfiltrate data to arbitrary origins.
 - **Zero-`eval` Schema Validation (`@earendil-works/pi-schema`)**:
-  - All 76 tool schemas and structured Studio/CLI schemas use `@earendil-works/pi-schema`, which compiles JSON Schema directly into plain JS closures with zero `eval` and zero `new Function` — producing zero MV3 CSP violations without needing runtime flags or JIT workarounds.
+  - All 79 curated tool schemas and structured Studio/CLI schemas use `@earendil-works/pi-schema`, which compiles JSON Schema directly into plain JS closures with zero `eval` and zero `new Function` — producing zero MV3 CSP violations without needing runtime flags or JIT workarounds.
 
 ## 2. Isolated `code_mode` & HTML Rendering Sandbox
 
@@ -25,20 +25,21 @@ sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' '
 
 Security properties enforced across [`src/sandbox.ts`](../src/sandbox.ts) and [`src/code-mode.ts`](../src/code-mode.ts):
 
-- **Opaque Origin & Zero `chrome.*` Access**: The sandboxed iframe has no access to Chrome extension APIs, extension `chrome.storage`, or OPFS.
-- **Zero Network (`connect-src 'none'`) + Teach Guards**: `src/sandbox.ts` overrides `window.fetch`, `XMLHttpRequest`, `WebSocket`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`, and `document.cookie` setters with explicit teach-guard errors directing code back to granted `tools.*`.
-- **Nonce-Verified PostMessage RPC**: Every `code_mode` execution generates a unique `execId` + `nonce` verified on every tool call (`pib:code-tool-call`) and log frame (`pib:code-log`) between `src/offscreen.ts` and `src/background.ts`.
+- **Opaque Origin & Zero Direct `chrome.*` Access**: The sandboxed iframe has no direct access to Chrome extension APIs, extension `chrome.storage`, or OPFS. Any `chrome.<ns>.<method>()` calls inside `code_mode` go through a proxied RPC bridge validated in `src/background.ts` and `src/chrome-bridge.ts`.
+- **Zero Network (`connect-src 'none'`) + Teach Guards**: `src/sandbox.ts` overrides `window.fetch`, `XMLHttpRequest`, `WebSocket`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`, and `document.cookie` setters with explicit teach-guard errors directing code back to granted `tools.*` / `chrome.*`.
+- **Nonce-Verified PostMessage RPC**: Every `code_mode` execution generates a unique `execId` + `nonce` verified on every tool call (`pib:code-tool-call`), bridged `chrome.*` call, and log frame (`pib:code-log`) between `src/offscreen.ts` and `src/background.ts`.
 - **Execution Budgets & Recursion Blocks**:
   - `timeoutMs` is clamped to `1,000–180,000 ms` (default `60,000 ms`; `8,000 ms` for zero-token fast-path event scripts).
   - `maxToolCalls` is clamped to `1–250` (default `100`; `30` for fast-path event scripts).
   - Recursive `code_mode` / `run_code` calls from inside the sandbox are rejected.
-  - Only tools in the active run's granted `ToolSet` are reachable.
+  - Only tools in the active run's granted `ToolSet` and granted, policy-allowed Chrome namespaces in `src/chrome-bridge.ts` are reachable.
 
 ## 3. Declarative Capability & Permission Gating
 
 Chrome permissions act as a hard capability boundary:
 
 - **Permission-Keyed Tool Registry (`src/tools/index.ts`)**: `buildToolSet()` checks `chrome.permissions.getAll()`, `isApiAvailable()`, and [`config.json`](../config.json) `permissions.allowed` / `permissions.blocked`. A tool backed by an ungranted or policy-blocked permission is omitted from the model's toolset (the model cannot call what it cannot see; if the prompt explicitly names an ungranted/blocked tool, a non-privileged explanatory stub is provided).
+- **Universal `chrome.*` Bridge Guards (`src/chrome-bridge.ts`)**: `chrome_call` and sandboxed `chrome.*` calls enforce permission checks, `permissions.allowed`/`blocked` policy gates, protected `storage` key rules, URL scheme safety, and optional **dry-run simulation**. `permission_request` excludes `NON_OPTIONAL_PERMISSIONS` (`debugger`, `declarativeNetRequest`, `proxy`).
 - **Page Access Gate (`src/page-reader.ts`)**: Before `chrome.scripting.executeScript` runs in `world: 'ISOLATED'` (for `tab_read`, `capture_page`, `find_elements`, `click_element`, `type_text`, `select_option`, `scroll_page`, `wait_for`, `extract_tables`), `pageAccessGate()` verifies:
   1. The URL uses `http:` or `https:` (blocking `chrome://`, `chrome-extension://`, `file://`, and hidden addresses).
   2. The `scripting` permission is held.
@@ -83,4 +84,4 @@ All untrusted browser metadata injected into the agent's user message in `src/ba
 - **Private Prompts & Config**: `prompt.md` and `config.json` are read internally via `chrome.runtime.getURL()` from extension contexts only and are **never** exposed in `web_accessible_resources` (`scripts/lib/manifest-merge.js` actively strips them if present).
 - **Protected Storage Keys (`src/storage/state-keys.ts`)**: `storage_get` / `storage_set` and declarative UI `storageKey` / `dataKey` bindings normalize user state under `state:<shortKey>` and block access to reserved system keys (`keys`, `provider`, `model`, `studioLiveOverride`, `__pib_*`, etc.).
 - **API Key Custody**: API keys live exclusively in `chrome.storage.local` and are transmitted only to the selected provider's HTTPS endpoint (`api.anthropic.com`, `generativelanguage.googleapis.com`, or `api.openai.com`).
-- **Zero Node / Subprocess Stubs Needed**: `@earendil-works/pi-agent-core` has zero `node:*` imports at its root export, and `@earendil-works/pi-ai` providers are imported individually (`google`, `anthropic`, `openai`) so Node-only or Bedrock transports are never bundled into the MV3 service worker.
+- **Zero Node / Subprocess Stubs Needed**: `@earendil-works/pi-agent-core` has zero `node:*` imports at its root export, `@earendil-works/pi-ai` providers are imported individually (`google`, `anthropic`, `openai`) and aliased to browser-native `fetch` shims (`src/sdk-shims/*`, opt out with `--full-sdks`), and CLI scripts (`scripts/lib/ai-models.js`) call Gemini REST directly via Node 22 native `fetch()`.

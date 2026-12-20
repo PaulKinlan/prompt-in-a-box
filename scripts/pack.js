@@ -143,7 +143,7 @@ if (exampleName) {
     // 3. Zip inside the built standalone directory so all files are at the root level of the zip
     const zipArgs = ['-r', absoluteVersionedZipPath, '.', '-x', '*.map', '*.zip'];
     if (!withStudio) {
-      zipArgs.push('*studio*');
+      zipArgs.push('*studio*', 'dist/runtime-manifest.json');
     }
     execFileSync('zip', zipArgs, {
       cwd: absoluteBuiltDir,
@@ -218,6 +218,7 @@ if (exampleName) {
     'dist/sandbox.js',
     'dist/studio.html',
     'dist/studio.js',
+    'dist/runtime-manifest.json',
   ];
 
   const ICON_FILES = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];

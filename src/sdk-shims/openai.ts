@@ -7,11 +7,16 @@
  */
 
 import {
+  APIError,
+  bindFetch,
   composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
   parseSseStream,
+  wrapNetworkError,
 } from './sse';
+
+export { APIError } from './sse';
 
 export interface OpenAIClientOptions {
   apiKey?: string | null;
@@ -58,6 +63,8 @@ function makeOpenAIPromise<T>(
 }
 
 export class OpenAI {
+  static APIError = APIError;
+
   private readonly apiKey: string | null;
   private readonly baseURL: string;
   private readonly defaultHeaders: Record<string, string | null | undefined>;
@@ -77,7 +84,7 @@ export class OpenAI {
     this.apiKey = options.apiKey ?? null;
     this.baseURL = (options.baseURL || 'https://api.openai.com/v1').replace(/\/+$/, '');
     this.defaultHeaders = options.defaultHeaders ? { ...options.defaultHeaders } : {};
-    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.fetchImpl = bindFetch(options.fetch);
 
     this.responses = {
       create: (params, requestOptions) => this.postJson('/responses', params, requestOptions),
@@ -109,14 +116,15 @@ export class OpenAI {
         requestOptions.headers,
       );
 
-      const { signal, cleanup } = composeAbortSignal(
+      const { signal, clearHeaderTimeout, cleanup } = composeAbortSignal(
         requestOptions.signal,
         requestOptions.timeout,
       );
 
+      const fetchFn = this.fetchImpl;
       let response: Response;
       try {
-        response = await this.fetchImpl(url, {
+        response = await fetchFn(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(params),
@@ -124,7 +132,7 @@ export class OpenAI {
         });
       } catch (err) {
         cleanup();
-        throw err;
+        throw wrapNetworkError(err);
       }
 
       if (!response.ok) {
@@ -147,6 +155,8 @@ export class OpenAI {
         throw new Error('OpenAI: empty streaming response body');
       }
 
+      // Headers arrived; clear header timeout while keeping parent abort forwarding active
+      clearHeaderTimeout();
       const streamBody = response.body;
       const asyncIter = (async function* () {
         try {

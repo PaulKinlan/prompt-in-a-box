@@ -7,10 +7,15 @@
  */
 
 import {
+  APIError,
+  bindFetch,
   composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
+  wrapNetworkError,
 } from './sse';
+
+export { APIError } from './sse';
 
 export interface AnthropicClientOptions {
   apiKey?: string | null;
@@ -81,6 +86,8 @@ function mergeBetaHeader(existing: string | undefined, betas: unknown): string |
 }
 
 export class Anthropic {
+  static APIError = APIError;
+
   protected readonly options: AnthropicClientOptions;
 
   public readonly messages: {
@@ -157,15 +164,15 @@ export class Anthropic {
         headers['anthropic-beta'] = mergedBeta;
       }
 
-      const fetchImpl = this.options.fetch ?? globalThis.fetch.bind(globalThis);
-      const { signal, cleanup } = composeAbortSignal(
+      const fetchFn = bindFetch(this.options.fetch);
+      const { signal, clearHeaderTimeout, cleanup } = composeAbortSignal(
         requestOptions.signal,
         requestOptions.timeout,
       );
 
       let response: Response;
       try {
-        response = await fetchImpl(url, {
+        response = await fetchFn(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(jsonBody),
@@ -173,7 +180,7 @@ export class Anthropic {
         });
       } catch (err) {
         cleanup();
-        throw err;
+        throw wrapNetworkError(err);
       }
 
       if (!response.ok) {
@@ -182,8 +189,42 @@ export class Anthropic {
         throw createApiHttpError(response.status, errText, response.headers);
       }
 
-      // If streaming, caller owns reading response.body; clear timeout once headers arrive
-      cleanup();
+      // Clear the initial header timeout while keeping parent AbortSignal forwarding
+      // active until the caller finishes consuming or cancels the stream.
+      clearHeaderTimeout();
+      if (response.body && requestOptions.signal) {
+        const origBody = response.body;
+        const wrappedBody = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const reader = origBody.getReader();
+            try {
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                controller.enqueue(value);
+              }
+              controller.close();
+            } catch (err) {
+              controller.error(err);
+            } finally {
+              cleanup();
+              reader.releaseLock();
+            }
+          },
+          cancel(reason) {
+            cleanup();
+            return origBody.cancel(reason);
+          },
+        });
+        return new Response(wrappedBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+      if (!response.body) {
+        cleanup();
+      }
       return response;
     });
   }

@@ -7,7 +7,8 @@ import {
   sanitizeWebAccessibleResources,
   REQUIRED_RUNTIME_PERMISSIONS,
   PROVIDER_HOST_PERMISSIONS,
-  UNUSED_OPTIONAL_PERMISSIONS,
+  NON_OPTIONAL_PERMISSIONS,
+  extractPermissionsFromPrompt,
 } from '../scripts/lib/manifest-merge.js';
 import { buildCompiledManifest } from '../src/compiler';
 
@@ -22,12 +23,53 @@ describe('manifest merging and security (#15, #16, #25, #26)', () => {
     assert.equal(templateManifest.web_accessible_resources, undefined);
   });
 
-  it('root and template manifests do not list unused tool-less optional permissions', () => {
+  it('root, template, merged, and compiled manifests never put NON_OPTIONAL_PERMISSIONS in optional_permissions', () => {
     const rootManifest = JSON.parse(readFileSync(resolve('manifest.json'), 'utf8'));
-    for (const unused of UNUSED_OPTIONAL_PERMISSIONS) {
-      assert.equal(rootManifest.optional_permissions.includes(unused), false, `root should not include ${unused}`);
-      assert.equal(templateManifest.optional_permissions.includes(unused), false, `template should not include ${unused}`);
+    for (const perm of NON_OPTIONAL_PERMISSIONS) {
+      assert.equal(rootManifest.optional_permissions.includes(perm), false, `root should not list ${perm} as optional`);
+      assert.equal(templateManifest.optional_permissions.includes(perm), false, `template should not list ${perm} as optional`);
     }
+
+    const merged = mergeExampleManifest(
+      templateManifest,
+      {
+        name: 'NonOptTest',
+        permissions: ['tabs'],
+        optional_permissions: ['debugger', 'declarativeNetRequest', 'proxy', 'bookmarks'],
+      },
+      'non-opt-test',
+    );
+    for (const perm of NON_OPTIONAL_PERMISSIONS) {
+      assert.equal(merged.optional_permissions.includes(perm), false, `merged should strip ${perm} from optional_permissions`);
+    }
+    assert.ok(merged.optional_permissions.includes('bookmarks'));
+
+    const compiled = buildCompiledManifest(
+      {
+        id: 'non-opt-compiled',
+        name: 'NonOpt Compiled',
+        slug: 'non-opt-compiled',
+        version: '1.0.0',
+        description: 'Test',
+        prompt: '# Test',
+        alarmMinutes: 0,
+        permissions: ['tabs'],
+        optional_permissions: ['debugger', 'declarativeNetRequest', 'proxy', 'bookmarks'],
+        host_permissions: [],
+      },
+      '1.0.0',
+    );
+    const compiledOpt = compiled.optional_permissions as string[];
+    for (const perm of NON_OPTIONAL_PERMISSIONS) {
+      assert.equal(compiledOpt.includes(perm), false, `compiled should strip ${perm} from optional_permissions`);
+    }
+    assert.ok(compiledOpt.includes('bookmarks'));
+
+    // Also verify extractPermissionsFromPrompt works for auto-group-by-domain
+    const autoGroupPrompt = readFileSync(resolve('examples/auto-group-by-domain/prompt.md'), 'utf8');
+    const extracted = extractPermissionsFromPrompt(autoGroupPrompt);
+    assert.ok(extracted.includes('tabs'));
+    assert.ok(extracted.includes('tabGroups'));
   });
 
   it('preserves baseline runtime permissions when an example declares narrow permissions', () => {

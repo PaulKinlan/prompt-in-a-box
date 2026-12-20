@@ -9,6 +9,7 @@ import {
 } from '../src/sdk-shims/google-genai';
 import OpenAI from '../src/sdk-shims/openai';
 import Anthropic from '../src/sdk-shims/anthropic';
+import { composeAbortSignal, parseSseStream } from '../src/sdk-shims/sse';
 
 function sseResponse(chunks: string[], status = 200, headers: Record<string, string> = {}): Response {
   const encoder = new TextEncoder();
@@ -176,12 +177,97 @@ describe('Browser-native SDK shims (src/sdk-shims/*)', () => {
     await assert.rejects(
       () => errorClient.beta.messages.create({ model: 'claude-sonnet-5-5', messages: [] }).asResponse(),
       (err: unknown) => {
-        const apiErr = err as { status?: number; message?: string; headers?: Headers };
+        const apiErr = err as {
+          status?: number;
+          message?: string;
+          headers?: Headers;
+          type?: string;
+          error?: { error?: { type?: string } };
+        };
+        assert.ok(err instanceof Anthropic.APIError, 'must be instanceof Anthropic.APIError');
         assert.equal(apiErr.status, 429);
         assert.equal(apiErr.headers?.get('retry-after'), '2');
+        assert.equal(apiErr.type, 'rate_limit_error');
+        assert.equal(apiErr.error?.error?.type, 'rate_limit_error');
         assert.match(apiErr.message || '', /Too many requests/);
         return true;
       },
     );
+  });
+
+  it('invokes fetch without binding client `this` (Chrome WebIDL Illegal invocation guard) and surfaces APIError across all shims', async () => {
+    const strictFetch = function (this: unknown, _url: RequestInfo | URL, _init?: RequestInit) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation");
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ error: { type: 'server_error', message: 'Upstream down' } }),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json', 'request-id': 'req-123' },
+          },
+        ),
+      );
+    } as typeof fetch;
+
+    const google = new GoogleGenAI({ apiKey: 'k', httpOptions: { fetch: strictFetch } });
+    await assert.rejects(
+      () => google.models.generateContentStream({ model: 'gemini-4-hydrogen', contents: [] }),
+      (err: unknown) => {
+        assert.ok(err instanceof GoogleGenAI.APIError);
+        assert.equal(err.status, 500);
+        assert.equal(err.requestID, 'req-123');
+        return true;
+      },
+    );
+
+    const openai = new OpenAI({ apiKey: 'k', fetch: strictFetch });
+    await assert.rejects(
+      () => openai.responses.create({ model: 'gpt-6.2-sol', input: 'hi' }).withResponse(),
+      (err: unknown) => {
+        assert.ok(err instanceof OpenAI.APIError);
+        assert.equal(err.status, 500);
+        assert.equal(err.requestID, 'req-123');
+        return true;
+      },
+    );
+
+    const anthropic = new Anthropic({ apiKey: 'k', fetch: strictFetch });
+    await assert.rejects(
+      () => anthropic.beta.messages.create({ model: 'claude-sonnet-5-5', messages: [] }).asResponse(),
+      (err: unknown) => {
+        assert.ok(err instanceof Anthropic.APIError);
+        assert.equal(err.status, 500);
+        assert.equal(err.requestID, 'req-123');
+        return true;
+      },
+    );
+  });
+
+  it('handles CRLF chunk-split SSE streams and composeAbortSignal timeout cleanup', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: de'));
+        controller.enqueue(encoder.encode('lta\r\ndata: {"a":1}\r\n'));
+        controller.enqueue(encoder.encode('\r\ndata: {"b":2}\r\n\r\n'));
+        controller.close();
+      },
+    });
+    const events: Array<{ event?: string; data: string }> = [];
+    for await (const ev of parseSseStream(stream)) {
+      events.push(ev);
+    }
+    assert.deepEqual(events, [
+      { event: 'delta', data: '{"a":1}' },
+      { data: '{"b":2}' },
+    ]);
+
+    const { signal, cleanup } = composeAbortSignal(undefined, 25);
+    assert.equal(signal?.aborted, false);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(signal?.aborted, true);
+    cleanup();
   });
 });

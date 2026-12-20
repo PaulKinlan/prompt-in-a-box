@@ -22,6 +22,7 @@ import {
 import {
   CAPABILITY_GROUPS,
   CAPABILITIES,
+  NON_OPTIONAL_PERMISSIONS,
   isRequiredCapability,
   checkCapability,
   requestCapability,
@@ -184,6 +185,10 @@ async function renderOptionalPermissions(): Promise<void> {
 
     for (const cap of groupCaps) {
       const isReq = isRequiredCapability(cap.id);
+      const isManifestOnly =
+        !isReq &&
+        (cap.optionalAllowed === false ||
+          cap.permissions.some((p) => NON_OPTIONAL_PERMISSIONS.has(p)));
       const isGranted = isReq || (await checkCapability(cap.id));
 
       const wrap = document.createElement('div');
@@ -197,7 +202,7 @@ async function renderOptionalPermissions(): Promise<void> {
       input.id = `cap-${cap.id}`;
       input.checked = isGranted;
 
-      if (isReq) {
+      if (isReq || isManifestOnly) {
         input.disabled = true;
       } else {
         input.addEventListener('change', async () => {
@@ -226,16 +231,23 @@ async function renderOptionalPermissions(): Promise<void> {
       const label = document.createElement('label');
       label.setAttribute('for', `cap-${cap.id}`);
       label.style.flex = '1';
-      label.style.cursor = isReq ? 'default' : 'pointer';
+      label.style.cursor = isReq || isManifestOnly ? 'default' : 'pointer';
 
       const reqBadge = isReq
         ? `<span style="font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--color-accent-tint); color: var(--color-accent); border: 1px solid var(--color-border); margin-left: 6px;">Required by manifest</span>`
+        : isManifestOnly
+          ? `<span style="font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--color-warning-bg, rgba(245, 158, 11, 0.14)); color: var(--color-warning, #b45309); border: 1px solid var(--color-warning-border, rgba(245, 158, 11, 0.35)); margin-left: 6px;">Manifest-only</span>`
+          : '';
+
+      const manifestOnlyHint = isManifestOnly
+        ? `<div style="font-size: 11px; margin-top: 4px; color: var(--color-warning, #b45309);">Manifest-only — enable in Studio &amp; export</div>`
         : '';
 
       label.innerHTML = `
-        <div style="font-weight: 600; font-size: 13px; display: flex; align-items: center;">${cap.label} ${reqBadge}</div>
+        <div style="font-weight: 600; font-size: 13px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px;">${cap.label} ${reqBadge}</div>
         <div class="desc" style="font-size: 12px; margin-top: 3px; color: var(--color-text-secondary);">${cap.hint}</div>
         <div style="font-size: 11px; margin-top: 4px; color: var(--color-text-muted); font-family: var(--pib-font-mono);">${cap.gates}</div>
+        ${manifestOnlyHint}
       `;
 
       wrap.appendChild(input);

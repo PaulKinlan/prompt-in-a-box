@@ -49,7 +49,7 @@ interface WebRequestDetails {
   timeStamp?: number;
 }
 interface WebRequestEvent {
-  addListener(cb: (details: WebRequestDetails) => void, filter: { urls: string[] }): void;
+  addListener(cb: (details: WebRequestDetails) => void, filter: { urls: string[]; types?: string[] }): void;
   removeListener(cb: (details: WebRequestDetails) => void): void;
 }
 interface WebRequestApi {
@@ -240,27 +240,6 @@ export const IMMEDIATE_SOURCES: EventSource[] = [
       return () => {
         try {
           api.onInputEntered?.removeListener(h);
-        } catch {}
-      };
-    },
-  ),
-  source(
-    'omnibox.onInputChanged',
-    null,
-    true,
-    () => (chrome as unknown as { omnibox?: typeof chrome.omnibox }).omnibox?.onInputChanged,
-    (emit) => {
-      const api = (chrome as unknown as { omnibox?: typeof chrome.omnibox }).omnibox;
-      if (!api?.onInputChanged) return () => {};
-      const h = (text: string) => {
-        try {
-          emit({ text: typeof text === 'string' ? text.slice(0, 500) : '' });
-        } catch {}
-      };
-      api.onInputChanged.addListener(h);
-      return () => {
-        try {
-          api.onInputChanged?.removeListener(h);
         } catch {}
       };
     },
@@ -875,7 +854,7 @@ export const QUEUED_SOURCES: EventSource[] = [
           timeStamp: d.timeStamp,
         });
       try {
-        ev.addListener(h, { urls: ['<all_urls>'] });
+        ev.addListener(h, { urls: ['<all_urls>'], types: ['main_frame', 'xmlhttprequest'] });
       } catch {
         return () => {};
       }
@@ -906,7 +885,7 @@ export const QUEUED_SOURCES: EventSource[] = [
           timeStamp: d.timeStamp,
         });
       try {
-        ev.addListener(h, { urls: ['<all_urls>'] });
+        ev.addListener(h, { urls: ['<all_urls>'], types: ['main_frame', 'xmlhttprequest'] });
       } catch {
         return () => {};
       }

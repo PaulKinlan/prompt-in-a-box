@@ -59,6 +59,9 @@ const WAKEABLE_QUEUED_EVENTS = [
   'tabs.onUpdated',
   'tabs.onCreated',
   'tabs.onRemoved',
+  'tabs.onAttached',
+  'tabs.onDetached',
+  'tabs.onMoved',
   'bookmarks.onCreated',
   'bookmarks.onChanged',
   'bookmarks.onRemoved',
@@ -73,7 +76,22 @@ const WAKEABLE_QUEUED_EVENTS = [
   'tabGroups.onCreated',
   'tabGroups.onUpdated',
   'tabGroups.onRemoved',
+  'cookies.onChanged',
+  'storage.sync.onChanged',
+  'declarativeNetRequest.onRuleMatchedDebug',
+  'management.onEnabled',
+  'management.onDisabled',
+  'management.onInstalled',
+  'notifications.onClosed',
+  'contentScript.message',
+  'webRequest.onCompleted',
+  'webRequest.onErrorOccurred',
 ] as const;
+
+const HIGH_VOLUME_OPT_IN_EVENTS = new Set<string>([
+  'webRequest.onCompleted',
+  'webRequest.onErrorOccurred',
+]);
 
 /**
  * Inspects prompt.md text to determine which queued Chrome events should
@@ -87,7 +105,7 @@ export function detectPromptTriggerSources(promptText: string): Set<string> {
   const body = promptText.replace(/```ui[\s\S]*?```/gi, '');
 
   for (const ev of WAKEABLE_QUEUED_EVENTS) {
-    const escaped = ev.replace('.', '\\.');
+    const escaped = ev.replace(/\./g, '\\.');
     const headingRegex = new RegExp(`##\\s+On\\b[^\\n]*\\b${escaped}\\b`, 'i');
     if (headingRegex.test(body)) {
       triggers.add(ev);
@@ -135,7 +153,7 @@ export function detectPromptSubscribedEvents(promptText: string): PromptEventSub
   }
 
   for (const src of ALL_SOURCES) {
-    const escaped = src.id.replace('.', '\\.');
+    const escaped = src.id.replace(/\./g, '\\.');
     if (new RegExp(`\\b${escaped}\\b`, 'i').test(body)) {
       sources.add(src.id);
     }
@@ -143,6 +161,14 @@ export function detectPromptSubscribedEvents(promptText: string): PromptEventSub
 
   // Explicit catch-all opt-in (only if prompt asks for all/any Chrome events)
   const subscribeAll = /\b(?:all|any)\s+(?:chrome|browser)\s+events?\b/i.test(body);
+
+  // High-volume webRequest events are only opted in under subscribeAll when
+  // `webRequest` is explicitly mentioned in prompt.md (without naming a single sub-event).
+  if (subscribeAll && /\bwebRequest\b/i.test(body) && !/\bwebRequest\.on\w+/i.test(body)) {
+    for (const ev of HIGH_VOLUME_OPT_IN_EVENTS) {
+      sources.add(ev);
+    }
+  }
 
   return { sources, subscribeAll };
 }
@@ -158,9 +184,9 @@ export function shouldEnqueueEvent(
   scriptEvents?: Set<string>,
 ): boolean {
   if (triggersRun || IMMEDIATE_SOURCE_IDS.has(source)) return true;
-  if (subscription.subscribeAll) return true;
   if (subscription.sources.has(source)) return true;
   if (scriptEvents && (scriptEvents.has('*') || scriptEvents.has(source))) return true;
+  if (subscription.subscribeAll && !HIGH_VOLUME_OPT_IN_EVENTS.has(source)) return true;
   return false;
 }
 

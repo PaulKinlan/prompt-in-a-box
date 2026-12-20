@@ -10,7 +10,7 @@
  * - Directly writes unpacked extension folders to disk via showDirectoryPicker()
  */
 
-import { CAPABILITIES } from './capabilities';
+import { CAPABILITIES, NON_OPTIONAL_PERMISSIONS } from './capabilities';
 import { PROVIDER_DEFAULTS, PROVIDER_MODELS, type Provider } from './config';
 
 export type IconArtStyle =
@@ -471,9 +471,9 @@ export function buildCompiledManifest(
     const cap = CAPABILITIES.find((c) => c.id === p);
     if (cap) {
       for (const cp of cap.permissions) {
-        if (!corePerms.has(cp)) optPerms.add(cp);
+        if (!corePerms.has(cp) && !NON_OPTIONAL_PERMISSIONS.has(cp)) optPerms.add(cp);
       }
-    } else if (!corePerms.has(p)) {
+    } else if (!corePerms.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p)) {
       optPerms.add(p);
     }
   }
@@ -611,6 +611,12 @@ const STATIC_DIST_FILES = [
 
 const STATIC_STUDIO_FILES = ['dist/studio.html', 'dist/studio.js'];
 
+const STUDIO_ONLY_DIST_FILES = new Set([
+  'dist/studio.html',
+  'dist/studio.js',
+  'dist/examples-catalog.json',
+]);
+
 function normalizeDistPath(raw: string): string | null {
   const cleaned = raw.trim().replace(/^\/+/, '');
   if (!cleaned || cleaned.includes('..') || cleaned.endsWith('.map')) {
@@ -651,7 +657,7 @@ export async function resolveRuntimeDistFiles(includeStudio: boolean): Promise<s
       if (typeof entry !== 'string') continue;
       const norm = normalizeDistPath(entry);
       if (!norm) continue;
-      if (!includeStudio && (norm === 'dist/studio.html' || norm === 'dist/studio.js')) {
+      if (!includeStudio && STUDIO_ONLY_DIST_FILES.has(norm)) {
         continue;
       }
       fileSet.add(norm);
@@ -660,9 +666,11 @@ export async function resolveRuntimeDistFiles(includeStudio: boolean): Promise<s
     for (const chunk of manifestChunks) {
       if (typeof chunk !== 'string') continue;
       const norm = normalizeDistPath(chunk);
-      if (norm) {
-        fileSet.add(norm);
+      if (!norm) continue;
+      if (!includeStudio && STUDIO_ONLY_DIST_FILES.has(norm)) {
+        continue;
       }
+      fileSet.add(norm);
     }
 
     if (includeStudio) {

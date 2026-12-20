@@ -107,8 +107,13 @@ import {
 } from './code-mode';
 import { setChromeBridgeDryRun } from './chrome-bridge';
 import { removeContextMenuIndex } from './tools/context-menu-list';
+import { NON_OPTIONAL_PERMISSIONS } from './capabilities';
 
 const ALARM_NAME = SYSTEM_ALARM_NAME;
+const CONTENT_SCRIPT_MAX_PAYLOAD_BYTES = 16 * 1024;
+const CONTENT_SCRIPT_RATE_WINDOW_MS = 60_000;
+const CONTENT_SCRIPT_MAX_PER_TAB_WINDOW = 10;
+const contentScriptTabTimestamps = new Map<number, number[]>();
 
 interface QueuedRunRequest {
   trigger: AuditEntry['trigger'];
@@ -327,6 +332,83 @@ startEvents(triggerRun, fastPathEventRunner).catch((err) => {
   console.warn('[prompt-in-a-box] events bootstrap failed:', err);
 });
 
+// Service-worker continuation for `permission_request` grants:
+// Calling chrome.permissions.request() from an extension popup closes the popup
+// immediately when Chrome shows the native prompt, cancelling post-await code in
+// the popup document. Handling onAdded here ensures activePermissionRequest is
+// cleared, the "?" badge is reset, listeners restart, and the agent retries.
+try {
+  chrome.permissions?.onAdded?.addListener((added) => {
+    void (async () => {
+      try {
+        const stored = await chrome.storage.local.get('activePermissionRequest');
+        const req = stored.activePermissionRequest as
+          | { permissions?: string[]; origins?: string[]; reason?: string }
+          | undefined;
+        if (!req) {
+          // Even without a pending banner, refresh event subscriptions for newly granted perms
+          if ((added.permissions?.length || 0) > 0 || (added.origins?.length || 0) > 0) {
+            void startEvents(triggerRun, fastPathEventRunner).catch(() => {});
+          }
+          return;
+        }
+
+        const requestablePerms = (Array.isArray(req.permissions) ? req.permissions : []).filter(
+          (p): p is string => typeof p === 'string' && !NON_OPTIONAL_PERMISSIONS.has(p),
+        );
+        const origins = Array.isArray(req.origins)
+          ? req.origins.filter((o): o is string => typeof o === 'string' && o.length > 0)
+          : [];
+
+        if (requestablePerms.length === 0 && origins.length === 0) {
+          return;
+        }
+
+        const checkQuery: chrome.permissions.Permissions = {};
+        if (requestablePerms.length > 0) {
+          checkQuery.permissions = requestablePerms as chrome.runtime.ManifestPermission[];
+        }
+        if (origins.length > 0) {
+          checkQuery.origins = origins;
+        }
+
+        const allGranted = await new Promise<boolean>((resolve) => {
+          chrome.permissions.contains(checkQuery, (result) => {
+            void chrome.runtime.lastError;
+            resolve(Boolean(result));
+          });
+        });
+
+        if (!allGranted) return;
+
+        await chrome.storage.local.remove('activePermissionRequest');
+        try {
+          if (chrome.action?.setBadgeText) {
+            const badge =
+              typeof chrome.action.getBadgeText === 'function'
+                ? await chrome.action.getBadgeText({})
+                : '?';
+            if (!badge || badge === '?') {
+              await chrome.action.setBadgeText({ text: '' });
+            }
+          }
+        } catch {
+          // ignore
+        }
+        void chrome.runtime.sendMessage({ type: 'permission-request-updated' }).catch(() => {});
+        await startEvents(triggerRun, fastPathEventRunner).catch(() => {});
+        void run('manual').catch((err) =>
+          console.warn('[prompt-in-a-box] permission grant retry failed:', err),
+        );
+      } catch (err) {
+        console.warn('[prompt-in-a-box] permissions.onAdded handler failed:', err);
+      }
+    })();
+  });
+} catch {
+  // ignore in environments without chrome.permissions.onAdded
+}
+
 // ─── Popup / options RPC ───────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -338,17 +420,49 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // privileged extension RPCs locked to extension pages (#26).
   if (isAllowedContentScriptMessage(sender, chrome.runtime.id, msg)) {
     const rawMsg = msg as { channel: string; payload?: unknown; wakeNow?: boolean };
+    const tabId = sender.tab?.id ?? -1;
+    const now = Date.now();
+
+    // Per-tab rolling rate limit (max 10 events per 60s)
+    const prevHits = (contentScriptTabTimestamps.get(tabId) || []).filter(
+      (ts) => now - ts < CONTENT_SCRIPT_RATE_WINDOW_MS,
+    );
+    if (prevHits.length >= CONTENT_SCRIPT_MAX_PER_TAB_WINDOW) {
+      contentScriptTabTimestamps.set(tabId, prevHits);
+      sendResponse({ ok: false, error: 'Rate limit exceeded for content-script-event (max 10/min per tab)' });
+      return false;
+    }
+
+    // Cap serialized payload to 16 KB
+    let safeData: unknown = rawMsg.payload ?? null;
+    try {
+      const serialized = JSON.stringify(safeData);
+      if (serialized && serialized.length > CONTENT_SCRIPT_MAX_PAYLOAD_BYTES) {
+        sendResponse({
+          ok: false,
+          error: `content-script-event payload exceeds 16 KB limit (${serialized.length} bytes)`,
+        });
+        return false;
+      }
+    } catch {
+      sendResponse({ ok: false, error: 'content-script-event payload must be JSON-serializable' });
+      return false;
+    }
+
+    prevHits.push(now);
+    contentScriptTabTimestamps.set(tabId, prevHits);
+
     const safeChannel = sanitizeUntrustedText(rawMsg.channel, 64);
     const safePayload = {
       channel: safeChannel,
       tabId: sender.tab?.id ?? null,
       url: sanitizeUntrustedText(sender.tab?.url || sender.url || '', 300),
-      data: rawMsg.payload ?? null,
+      data: safeData,
     };
     (async () => {
       try {
         await enqueueEvent({
-          at: Date.now(),
+          at: now,
           source: 'contentScript.message',
           triggersRun: rawMsg.wakeNow === true,
           payload: safePayload,
@@ -720,6 +834,7 @@ async function executeRun(
       trigger,
       customUserMessage,
       basePrompt,
+      { dryRun: isDryRun },
     );
     updateActiveRunContext(runToken, contextSummary);
 
@@ -1074,6 +1189,7 @@ async function composeUserMessage(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
   basePrompt?: string,
+  options?: { dryRun?: boolean },
 ): Promise<{ userMessage: string; contextSummary: RunContextSummary }> {
   const cfg = await getConfig();
 
@@ -1087,10 +1203,11 @@ async function composeUserMessage(
           : null;
 
   const shouldDrainEvents =
-    trigger === 'event' ||
-    trigger === 'alarm' ||
-    trigger === 'startup' ||
-    (trigger === 'manual' && !customUserMessage);
+    !options?.dryRun &&
+    (trigger === 'event' ||
+      trigger === 'alarm' ||
+      trigger === 'startup' ||
+      (trigger === 'manual' && !customUserMessage));
   const { events, remainingCount } = shouldDrainEvents
     ? await drainEventsBatch(MAX_EVENTS_PER_BATCH)
     : { events: [], remainingCount: 0 };

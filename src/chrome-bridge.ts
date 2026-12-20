@@ -153,19 +153,21 @@ export const CHROME_API_NAMESPACES: Record<string, ChromeNamespaceSpec> = {
     tier: 'standard',
     description: 'Persistent extension-local storage (reserved internal/config keys isolated).',
     methods: ['get', 'set', 'remove', 'getBytesInUse', 'getKeys'],
-    denyMethods: ['clear'],
+    denyMethods: ['setAccessLevel', 'clear'],
   },
   'storage.sync': {
     permission: null,
     tier: 'standard',
     description: 'Cross-device synced extension storage (reserved keys isolated).',
     methods: ['get', 'set', 'remove', 'clear', 'getBytesInUse', 'getKeys'],
+    denyMethods: ['setAccessLevel'],
   },
   'storage.session': {
     permission: null,
     tier: 'standard',
     description: 'In-memory per-browser-session extension storage (reserved keys isolated).',
-    methods: ['get', 'set', 'remove', 'clear', 'getBytesInUse', 'getKeys'],
+    methods: ['get', 'set', 'remove', 'getBytesInUse', 'getKeys'],
+    denyMethods: ['setAccessLevel', 'clear'],
   },
   ai: {
     permission: null,
@@ -611,6 +613,62 @@ export function getChromeBridgeDryRun(): boolean {
   return chromeBridgeDryRun;
 }
 
+export const MUTATING_CURATED_TOOLS = new Set<string>([
+  'tab_close',
+  'tab_open',
+  'tab_focus',
+  'tab_navigate',
+  'tab_duplicate',
+  'tab_move',
+  'tab_mute',
+  'tab_pin',
+  'tab_group',
+  'tab_ungroup',
+  'window_create',
+  'window_close',
+  'window_focus',
+  'window_resize',
+  'click_element',
+  'type_text',
+  'select_option',
+  'scroll_page',
+  'bookmark_add',
+  'bookmark_remove',
+  'reading_list_add',
+  'context_menu_create',
+  'context_menu_update',
+  'context_menu_remove',
+  'download_file',
+  'cookies_set',
+  'cookies_remove',
+  'browsing_data_remove',
+  'storage_set',
+  'opfs_write',
+  'alarm_set',
+  'alarm_clear',
+  'notification_show',
+  'clipboard_write',
+  'tts_speak',
+  'tts_stop',
+  'power_keep_awake',
+  'action_toast',
+  'action_undo',
+  'ui_update',
+  'artifact_create',
+  'sessions_restore',
+  'browser_search',
+  'page_capture_mhtml',
+]);
+
+export function isDryRunSimulatedTool(toolName: string, args: unknown): boolean {
+  if (MUTATING_CURATED_TOOLS.has(toolName)) return true;
+  if (toolName === 'code_scripts') {
+    const action = (args as Record<string, unknown> | null)?.action;
+    return action !== 'list' && action !== 'get';
+  }
+  return false;
+}
+
 // ─── Reserved Storage Key Protection ──────────────────────────────────────
 
 const BRIDGE_RESERVED_STORAGE_KEYS = new Set<string>([
@@ -679,8 +737,12 @@ function enforceStorageGuards(namespace: string, method: string, args: unknown[]
     return null;
   }
 
-  if (method === 'clear' && namespace === 'storage.local') {
-    return 'chrome.storage.local.clear() is blocked to protect internal extension configuration and keys.';
+  if (method === 'setAccessLevel') {
+    return `chrome.${namespace}.setAccessLevel() is blocked to preserve extension storage isolation.`;
+  }
+
+  if (method === 'clear' && (namespace === 'storage.local' || namespace === 'storage.session')) {
+    return `chrome.${namespace}.clear() is blocked to protect internal extension configuration and keys.`;
   }
 
   if (method === 'get' || method === 'getBytesInUse') {
@@ -746,12 +808,39 @@ function enforceUrlSafety(namespace: string, method: string, args: unknown[]): s
       case 'tabs.create':
       case 'bookmarks.create':
       case 'readingList.addEntry':
+      case 'readingList.updateEntry':
+      case 'identity.launchWebAuthFlow':
       case 'history.addUrl': {
         const opts = args[0];
         if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
           const rec = opts as Record<string, unknown>;
           validateUrlField(rec.url, 'url');
           validateUrlField(rec.urls, 'urls');
+        }
+        return null;
+      }
+
+      case 'declarativeNetRequest.updateDynamicRules':
+      case 'declarativeNetRequest.updateSessionRules': {
+        const opts = args[0];
+        if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
+          const addRules = (opts as Record<string, unknown>).addRules;
+          if (Array.isArray(addRules)) {
+            for (const rule of addRules) {
+              if (rule && typeof rule === 'object' && !Array.isArray(rule)) {
+                const action = (rule as Record<string, unknown>).action;
+                if (action && typeof action === 'object' && !Array.isArray(action)) {
+                  const redirect = (action as Record<string, unknown>).redirect;
+                  if (redirect && typeof redirect === 'object' && !Array.isArray(redirect)) {
+                    const redirectUrl = (redirect as Record<string, unknown>).url;
+                    if (typeof redirectUrl === 'string') {
+                      assertSafeHttpUrl(redirectUrl);
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
         return null;
       }
@@ -1051,6 +1140,20 @@ function sanitizeValue(
   } finally {
     seen.delete(obj);
   }
+}
+
+function redactCookieValues(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactCookieValues(item));
+  }
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.value === 'string') {
+      return { ...rec, value: `[redacted, length=${rec.value.length}]` };
+    }
+    return rec;
+  }
+  return value;
 }
 
 function capResponseSize(value: unknown, maxChars = MAX_RESPONSE_SERIALIZED_CHARS): unknown {
@@ -1945,6 +2048,23 @@ export async function invokeChromeApi(
     };
   }
 
+  // 1b. Prevent self-disabling via management.setEnabled
+  if (
+    namespace === 'management' &&
+    method === 'setEnabled' &&
+    typeof chrome !== 'undefined' &&
+    chrome?.runtime?.id &&
+    callArgs[0] === chrome.runtime.id &&
+    callArgs[1] === false
+  ) {
+    return {
+      ok: false,
+      api: normalizedApi,
+      error: 'Disabling this extension via management.setEnabled is blocked.',
+      tier: spec.tier,
+    };
+  }
+
   // 2. Policy check (static config blocked / allowed)
   const policy = await getPolicySnapshot();
   if (isBlockedByPolicy(namespace, spec, policy)) {
@@ -2073,8 +2193,30 @@ export async function invokeChromeApi(
       rawResult = rawResult.filter((k) => typeof k !== 'string' || !isReservedStorageKey(k));
     }
 
+    // Redact sensitive cookie values before returning
+    if (
+      namespace === 'cookies' &&
+      (method === 'get' || method === 'getAll' || method === 'set')
+    ) {
+      rawResult = redactCookieValues(rawResult);
+    }
+
     if (undoFinalizer) {
       await undoFinalizer().catch(() => {});
+    }
+
+    // Handle binary Blob responses cleanly (e.g. pageCapture.saveAsMHTML)
+    if (typeof Blob !== 'undefined' && rawResult instanceof Blob) {
+      return {
+        ok: true,
+        api: normalizedApi,
+        result: {
+          kind: 'blob',
+          type: rawResult.type,
+          size: rawResult.size,
+          note: 'Binary Blob returned; use page_capture_mhtml to save MHTML as an artifact.',
+        },
+      };
     }
 
     return {

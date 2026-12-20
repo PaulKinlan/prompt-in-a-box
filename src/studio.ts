@@ -13,9 +13,8 @@ import {
   type Config,
   type Provider,
 } from './config';
-import { CAPABILITIES, CAPABILITY_GROUPS, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
+import { CAPABILITIES, CAPABILITY_GROUPS, NON_OPTIONAL_PERMISSIONS, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
 import { UIRenderer, extractUIBlockFromPrompt, sanitizeJsonStringLiterals, normalizeThemeName } from './ui-renderer';
-import generatedExamples from './generated-examples.json';
 import {
   compileExtensionProject,
   downloadBlob,
@@ -241,17 +240,17 @@ function normalizeProjectPermissions(p: ExtensionProjectData): ExtensionProjectD
   }
 
   p.permissions = Array.from(req);
-  p.optional_permissions = opt.filter((x) => !req.has(x));
+  p.optional_permissions = opt.filter((x) => !req.has(x) && !NON_OPTIONAL_PERMISSIONS.has(x));
   return p;
 }
 
-// Merge generated examples catalog with starter projects, deduplicating by slug
-const ALL_STARTER_TEMPLATES: ExtensionProjectData[] = (() => {
+// Build starter templates list from core starter projects and optional lazy-loaded catalog
+function buildStarterTemplates(catalog: any[]): ExtensionProjectData[] {
   const seen = new Set<string>();
   const list: ExtensionProjectData[] = [];
   const baseList: ExtensionProjectData[] = [
-    ...STARTER_PROJECTS,
-    ...(generatedExamples as any[]).map((ex) => ({
+    ...STARTER_PROJECTS.map((p) => ({ ...p })),
+    ...catalog.map((ex) => ({
       id: ex.id || `example-${ex.slug}`,
       name: ex.name,
       slug: ex.slug,
@@ -278,7 +277,23 @@ const ALL_STARTER_TEMPLATES: ExtensionProjectData[] = (() => {
     }
   }
   return list;
-})();
+}
+
+let ALL_STARTER_TEMPLATES: ExtensionProjectData[] = buildStarterTemplates([]);
+
+async function loadExamplesCatalog(): Promise<void> {
+  try {
+    const url = chrome.runtime.getURL('dist/examples-catalog.json');
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data) && data.length > 0) {
+      ALL_STARTER_TEMPLATES = buildStarterTemplates(data);
+    }
+  } catch {
+    // Gracefully fall back to STARTER_PROJECTS when catalog is unavailable
+  }
+}
 
 let slugManuallyEdited = false;
 let uiTitleManuallyEdited = false;
@@ -424,6 +439,7 @@ async function initStudio(): Promise<void> {
   activeStudioOverride = Boolean(liveOverride?.enabled && liveOverride.projectId === currentProject.id);
 
   setupPermissionsList();
+  await loadExamplesCatalog();
   renderProjectDropdown();
   loadProjectIntoUI(currentProject);
   updateActiveOverrideButton();
@@ -514,7 +530,9 @@ function savePermissionsFromCheckboxes(): void {
       for (const p of cap.permissions) required.add(p);
     } else {
       for (const p of cap.permissions) {
-        if (!required.has(p)) optional.add(p);
+        if (!required.has(p) && cap.optionalAllowed !== false && !NON_OPTIONAL_PERMISSIONS.has(p)) {
+          optional.add(p);
+        }
       }
     }
   }
@@ -565,7 +583,7 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
     }
     currentProject.permissions = Array.from(existingReq);
     currentProject.optional_permissions = (currentProject.optional_permissions || []).filter(
-      (p) => !existingReq.has(p),
+      (p) => !existingReq.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
     );
 
     const existingHosts = new Set(currentProject.host_permissions || []);
@@ -2547,7 +2565,7 @@ async function sendChatMessage(customText?: string): Promise<void> {
         ]);
         currentProject.permissions = Array.from(mergedReq);
         currentProject.optional_permissions = (currentProject.optional_permissions || []).filter(
-          (p) => !mergedReq.has(p),
+          (p) => !mergedReq.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
         );
         updatePermissionsCheckboxes();
       }

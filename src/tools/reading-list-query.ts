@@ -20,7 +20,7 @@ export const readingListQuery = defineTool({
     "Query the user's reading list. All filters are optional; omit them all to list everything.",
   parameters: obj({
     hasBeenRead: opt(bool()),
-    url: opt(str({ format: 'uri' })),
+    url: opt(str()),
   }),
   execute: async ({ hasBeenRead, url }) => {
     const entries = await api().query({ hasBeenRead, url });

@@ -16,6 +16,7 @@ import { withAnthropicPromptCaching } from '../src/provider-tools';
 import { buildToolSet, buildCodeModeToolSet } from '../src/tools';
 
 const origChrome = (globalThis as { chrome?: unknown }).chrome;
+const origFetch = globalThis.fetch;
 
 function createMockChrome(grantedPermissions: string[]) {
   const localStore: Record<string, unknown> = {
@@ -70,6 +71,31 @@ function createMockChrome(grantedPermissions: string[]) {
       },
       getBadgeText: async () => badgeText,
     },
+    cookies: {
+      get: async (details: { name: string }) => ({
+        name: details.name,
+        value: 'super-secret-session-token',
+        domain: 'example.com',
+        path: '/',
+        httpOnly: true,
+        secure: true,
+      }),
+      getAll: async () => [
+        {
+          name: 'sid',
+          value: 'abc123def456',
+          domain: 'example.com',
+          path: '/',
+          httpOnly: true,
+          secure: true,
+        },
+      ],
+      set: async (details: { name: string; value?: string }) => ({
+        name: details.name,
+        value: details.value ?? '',
+        domain: 'example.com',
+      }),
+    },
     storage: {
       local: {
         get: async (keys?: string | string[] | Record<string, unknown> | null) => {
@@ -97,6 +123,16 @@ function createMockChrome(grantedPermissions: string[]) {
         clear: async () => {
           for (const k of Object.keys(localStore)) delete localStore[k];
         },
+        setAccessLevel: async () => {
+          throw new Error('setAccessLevel must never be called');
+        },
+      },
+      session: {
+        get: async () => ({}),
+        set: async () => {},
+        clear: async () => {
+          throw new Error('storage.session.clear must never be called');
+        },
       },
       sync: {
         get: async (keys?: string | string[] | null) => {
@@ -111,6 +147,9 @@ function createMockChrome(grantedPermissions: string[]) {
         },
         remove: async (keys: string | string[]) => {
           for (const k of Array.isArray(keys) ? keys : [keys]) delete syncStore[k];
+        },
+        setAccessLevel: async () => {
+          throw new Error('setAccessLevel must never be called');
         },
       },
     },
@@ -152,9 +191,6 @@ function createMockChrome(grantedPermissions: string[]) {
     idle: {
       queryState: async () => 'active',
     },
-    cookies: {
-      getAll: async () => [],
-    },
     sessions: {
       getRecentlyClosed: async () => [],
     },
@@ -163,6 +199,7 @@ function createMockChrome(grantedPermissions: string[]) {
     },
     management: {
       getAll: async () => [{ id: 'ext-test-id', name: 'Test Ext', enabled: true }],
+      setEnabled: async () => {},
       uninstallSelf: async () => {
         throw new Error('uninstallSelf must never be called');
       },
@@ -174,11 +211,13 @@ describe('Universal Chrome MV3 Bridge (src/chrome-bridge.ts)', () => {
   beforeEach(() => {
     setChromeBridgeDryRun(false);
     setCurrentRunId('test-run-bridge');
+    globalThis.fetch = (async () => new Response('{}', { status: 404 })) as typeof fetch;
   });
 
   afterEach(() => {
     setChromeBridgeDryRun(false);
     (globalThis as { chrome?: unknown }).chrome = origChrome;
+    globalThis.fetch = origFetch;
   });
 
   it('discovers 50+ MV3 namespaces and separates granted vs ungranted', async () => {
@@ -229,6 +268,52 @@ describe('Universal Chrome MV3 Bridge (src/chrome-bridge.ts)', () => {
     assert.equal(dbgRes.ok, false);
     assert.equal(dbgRes.missingPermission, 'debugger');
     assert.equal(dbgRes.tier, 'privileged');
+
+    // Hardened P0 guards: setAccessLevel, storage.session.clear, self-disable
+    const accessLevelLocal = await invokeChromeApi('storage.local.setAccessLevel', [
+      { accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' },
+    ]);
+    assert.equal(accessLevelLocal.ok, false);
+    const sessionClear = await invokeChromeApi('storage.session.clear', []);
+    assert.equal(sessionClear.ok, false);
+    const selfDisable = await invokeChromeApi('management.setEnabled', ['ext-test-id', false]);
+    assert.equal(selfDisable.ok, false);
+  });
+
+  it('redacts cookie values, validates DNR redirect URLs, and intercepts curated tools in dry-run', async () => {
+    const mock = createMockChrome(['tabs', 'cookies', 'declarativeNetRequest', 'bookmarks']);
+    (globalThis as { chrome?: unknown }).chrome = mock;
+
+    const allCookies = await invokeChromeApi('cookies.getAll', [{ domain: 'example.com' }]);
+    assert.equal(allCookies.ok, true);
+    const cookieList = allCookies.result as Array<{ value: string }>;
+    assert.equal(cookieList[0].value, '[redacted, length=12]');
+
+    const badRedirect = await invokeChromeApi('declarativeNetRequest.updateDynamicRules', [
+      {
+        addRules: [
+          {
+            id: 99,
+            action: { type: 'redirect', redirect: { url: 'javascript:alert(1)' } },
+            condition: { urlFilter: 'example.com' },
+          },
+        ],
+      },
+    ]);
+    assert.equal(badRedirect.ok, false);
+
+    // Curated mutating tool dry-run simulation
+    setChromeBridgeDryRun(true);
+    const tools = await buildCodeModeToolSet('');
+    const storageSetRes = (await tools.storage_set.execute({ key: 'theme', value: 'hacked' })) as {
+      ok?: boolean;
+      dryRun?: boolean;
+      simulated?: boolean;
+    };
+    assert.equal(storageSetRes.ok, true);
+    assert.equal(storageSetRes.dryRun, true);
+    assert.equal(storageSetRes.simulated, true);
+    assert.equal(mock._state.localStore.theme, undefined);
   });
 
   it('simulates mutating calls in dry-run mode while allowing read-only calls', async () => {

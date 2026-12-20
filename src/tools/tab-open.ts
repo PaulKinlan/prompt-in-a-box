@@ -7,7 +7,7 @@ import { assertSafeHttpUrl } from './url-safety';
 export const tabOpen = defineTool({
   description: 'Open a URL in a new tab. Returns the new tab\'s id and title after it has loaded.',
   parameters: obj({
-    url: str({ format: 'uri' }),
+    url: str(),
     active: opt(bool({ description: 'Whether the new tab should be active (focused). Default false.' })),
   }),
   execute: async ({ url, active }) => {

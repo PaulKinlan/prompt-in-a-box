@@ -8,7 +8,7 @@ export const tabNavigate = defineTool({
   description: 'Navigate an existing tab to a new URL, keeping the tab id stable.',
   parameters: obj({
     tabId: num(),
-    url: str({ format: 'uri' }),
+    url: str(),
   }),
   execute: async ({ tabId, url }) => {
     let safeUrl: string;

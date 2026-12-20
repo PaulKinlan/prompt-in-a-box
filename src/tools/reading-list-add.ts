@@ -15,7 +15,7 @@ export const readingListAdd = defineTool({
   description:
     "Add a URL to the user's reading list. Optionally mark it as already read.",
   parameters: obj({
-    url: str({ format: 'uri' }),
+    url: str(),
     title: str({ minLength: 1 }),
     hasBeenRead: opt(bool()),
   }),

@@ -32,5 +32,11 @@ jobs:
       - name: Build extension
         run: npm run build -- --no-bump
 
+      - name: Build production extension
+        run: npm run build:prod -- --no-bump
+
+      - name: Build standalone example (production)
+        run: npm run build sorting-hat-browser -- --prod
+
       - name: Verify generated examples catalog is up to date
         run: git diff --exit-code src/generated-examples.json

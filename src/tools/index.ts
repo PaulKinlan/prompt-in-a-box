@@ -16,6 +16,11 @@ import {
   type ToolRegistry,
 } from './define';
 import { getStaticConfig } from '../config';
+import {
+  getChromeBridgeDryRun,
+  MUTATING_CURATED_TOOLS,
+  isDryRunSimulatedTool,
+} from '../chrome-bridge';
 import { tabList } from './tab-list';
 import { tabClose } from './tab-close';
 import { tabOpen } from './tab-open';
@@ -408,7 +413,13 @@ export interface BuildToolSetOptions {
   scope?: 'auto' | 'full';
 }
 
-export { toPiAgentTools, type ToolDefinition, type ToolRegistry };
+export {
+  toPiAgentTools,
+  MUTATING_CURATED_TOOLS,
+  isDryRunSimulatedTool,
+  type ToolDefinition,
+  type ToolRegistry,
+};
 
 export async function buildToolSet(
   promptText?: string,
@@ -436,6 +447,16 @@ export async function buildToolSet(
         tools[toolName] = {
           ...toolObj,
           execute: async (args, options) => {
+            if (getChromeBridgeDryRun() && isDryRunSimulatedTool(toolName, args)) {
+              return {
+                ok: true,
+                dryRun: true,
+                simulated: true,
+                tool: toolName,
+                args,
+                note: 'Dry-run mode: mutating tool simulated without modifying browser state.',
+              };
+            }
             try {
               return await toolObj.execute(args, options);
             } catch (err: unknown) {

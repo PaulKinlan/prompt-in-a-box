@@ -35,7 +35,7 @@ The service worker invokes `runPiAgentLoop` (`src/pi-runtime.ts`, built on `@ear
    - Injects resolved `agentSettings` values (`Current user-configured agent settings`).
    - Pre-injects live open tabs and tab groups (when `tabs` / `tabGroups` permissions are held), sanitized and wrapped inside `<tool_output source="untrusted_browser_data">`.
 4. **Keepalive & Safety Timeout (`src/lifecycle.ts`)**: Heartbeats every `20s` via `chrome.runtime.getPlatformInfo` / `chrome.storage.session` and aborts cleanly at `4.5 minutes` (`270,000 ms`) before Chrome's hard 5-minute service worker kill limit.
-5. **Hooks & Telemetry (`src/logger.ts` + `src/audit.ts`)**: Streams live logs (`__pib_live_logs`), records tool calls (`recordToolMutationFromCall` anti-loop guard), aggregates token usage + cost (`RUNTIME_PRICING`), writes the full audit record to OPFS (`audit/<runId>.json`), and updates the summary index in `chrome.storage.local`.
+5. **Hooks & Telemetry (`src/logger.ts` + `src/audit.ts`)**: Streams live logs (`__pib_live_logs`), records tool calls (`recordToolMutationFromCall` anti-loop guard), aggregates token usage + cost (`FALLBACK_PRICING` in `src/pi-runtime.ts`), writes the full audit record to OPFS (`audit/<runId>.json`), and updates the summary index in `chrome.storage.local`.
 
 ### Scheduling & Jitter Protection (`src/scheduling.ts`)
 
@@ -45,13 +45,13 @@ The service worker invokes `runPiAgentLoop` (`src/pi-runtime.ts`, built on `@ear
 
 ---
 
-## Complete Tool Registry (76 Tools Across 27 Buckets)
+## Complete Tool Registry (79 Curated Tools Across 27 Buckets)
 
-`src/tools/index.ts` maps Chrome permissions to tools. A tool backed by an ungranted or policy-blocked permission is withheld from the model's tool registry (if `prompt.md` explicitly mentions an ungranted/blocked tool, a stub explains why it is unavailable).
+`src/tools/index.ts` maps Chrome permissions to curated tools. A tool backed by an ungranted or policy-blocked permission is withheld from the model's tool registry (if `prompt.md` explicitly mentions an ungranted/blocked tool, a stub explains why it is unavailable). Beyond curated tools, the **Universal `chrome.*` Bridge** (`src/chrome-bridge.ts`) lets agents discover and call **54 Chrome MV3 namespaces** dynamically.
 
 | Permission Bucket | Count | Tools |
 | --- | --- | --- |
-| Always available (`__always__`) | 16 | `code_mode`, `code_scripts`, `storage_get`, `storage_set`, `opfs_read`, `opfs_write`, `opfs_list`, `artifact_create`, `ui_update`, `action_history`, `action_undo`, `window_list`, `window_create`, `window_close`, `window_focus`, `window_resize` |
+| Always available (`__always__`) | 19 | `code_mode`, `code_scripts`, `chrome_discover`, `chrome_call`, `permission_request`, `storage_get`, `storage_set`, `opfs_read`, `opfs_write`, `opfs_list`, `artifact_create`, `ui_update`, `action_history`, `action_undo`, `window_list`, `window_create`, `window_close`, `window_focus`, `window_resize` |
 | `tabs` | 10 | `tab_list`, `tab_close`, `tab_open`, `tab_focus`, `tab_navigate`, `tab_duplicate`, `tab_move`, `tab_mute`, `tab_pin`, `action_toast` |
 | `tabGroups` | 3 | `tab_group`, `tab_group_list`, `tab_ungroup` |
 | `scripting` | 10 | `tab_read`, `capture_page`, `find_elements`, `click_element`, `type_text`, `select_option`, `scroll_page`, `wait_for`, `extract_tables`, `tab_screenshot` |
@@ -79,6 +79,16 @@ The service worker invokes `runPiAgentLoop` (`src/pi-runtime.ts`, built on `@ear
 | `system.storage` | 1 | `system_storage_info` |
 | `system.display` | 1 | `system_display_info` |
 
+### Universal `chrome.*` Bridge (`src/chrome-bridge.ts` & `src/tools/chrome-api.ts`)
+
+Three always-available tools bridge **54 Chrome MV3 API namespaces** (`CHROME_API_NAMESPACES`):
+
+- **`chrome_discover`**: Inspects namespaces, methods, granted/optional permissions, and policy status (including methods not wrapped by a curated tool).
+- **`chrome_call`**: Invokes any granted, policy-allowed `chrome.<namespace>.<method>(...args)` with storage/URL safety guards, permission checks, and automatic **dry-run simulation** when Studio Dry-Run mode is enabled.
+- **`permission_request`**: Guides users to grant missing optional permissions at runtime via the extension UI (skipping `NON_OPTIONAL_PERMISSIONS` such as `debugger`, `declarativeNetRequest`, and `proxy`, which Chrome MV3 requires statically in `manifest.json`).
+
+Inside `code_mode`, scripts also receive a proxied `chrome.<ns>.<method>()` API routed through the same nonce-verified RPC and policy gate (`src/chrome-bridge.ts`). Mutating bridge calls capture best-effort **universal undo snapshots** into `src/action-history.ts` so supported mutations can be reverted via `action_undo` or the popup Undo toast.
+
 ### Provider-Native Tools (`src/provider-tools.ts`)
 
 Every provider also exposes server-executed tools injected into the provider request payload via `withNativeProviderTools` (`src/provider-tools.ts`). For Google Gemini, a custom stream wrapper attaches `googleSearch`, `urlContext`, and `codeExecution` tools and extracts native `executableCode`, `codeExecutionResult`, and `groundingMetadata` chunks:
@@ -105,22 +115,29 @@ MV3 service workers have no DOM. `ensureOffscreen()` creates `dist/offscreen.htm
 
 At service-worker tick 0, `startEvents()` synchronously attaches listeners (`src/events/dispatcher.ts`) for every available Chrome event source so cold-wake events are never missed, then prunes ungranted or policy-blocked sources once `chrome.permissions.getAll()` and `config.json` resolve. Runtime `chrome.permissions.onAdded` / `onRemoved` events re-sync listeners dynamically.
 
-`src/events/registry.ts` wires **28 Chrome event sources** (**5 immediate** + **23 queued**):
+`src/events/registry.ts` wires **43 Chrome event sources** (**7 immediate** + **36 queued**), plus the synthetic `contentScript.message` event handled in `src/events/dispatcher.ts`:
 
 | Category | Event IDs | Permission Gate | Behavior |
 | --- | --- | --- | --- |
-| Immediate (5) | `contextMenus.onClicked` | `contextMenus` | Enqueues & wakes immediately (350ms debounce) |
+| Immediate (7) | `contextMenus.onClicked` | `contextMenus` | Enqueues & wakes immediately (350ms debounce) |
 | Immediate | `notifications.onClicked`, `notifications.onButtonClicked` | `notifications` | Enqueues & wakes immediately (clicking `artifact-*` notifications opens `dist/artifacts.html?id=...`) |
-| Immediate | `commands.onCommand`, `omnibox.onInputEntered` | None (manifest `commands` / `omnibox`) | Enqueues & wakes immediately |
-| Queued (23) | `tabs.onCreated`, `tabs.onUpdated` (`status === 'complete'`), `tabs.onRemoved`, `tabs.onActivated` | `tabs` | Queued to OPFS; wakes immediately only if `prompt.md` subscribes (for `tabs.onUpdated`, only on `http://`/`https://` URLs) |
+| Immediate | `commands.onCommand`, `omnibox.onInputEntered`, `action.onClicked`, `runtime.onMessageExternal` | None (manifest `commands` / `omnibox` / `externally_connectable`) | Enqueues & wakes immediately |
+| Queued (36) | `tabs.onCreated`, `tabs.onUpdated` (`status === 'complete'`), `tabs.onRemoved`, `tabs.onActivated`, `tabs.onAttached`, `tabs.onDetached`, `tabs.onMoved` | `tabs` | Queued to OPFS; wakes immediately only if `prompt.md` subscribes (for `tabs.onUpdated`, only on `http://`/`https://` URLs) |
 | Queued | `tabGroups.onCreated`, `tabGroups.onUpdated`, `tabGroups.onRemoved` | `tabGroups` | Queued; wakeable if referenced in `prompt.md` |
 | Queued | `bookmarks.onCreated`, `bookmarks.onChanged`, `bookmarks.onRemoved` | `bookmarks` | Queued; wakeable if referenced in `prompt.md` |
 | Queued | `history.onVisited`, `history.onVisitRemoved` | `history` | Queued (`history.onVisited` wakeable if referenced) |
 | Queued | `downloads.onCreated`, `downloads.onChanged`, `downloads.onErased` | `downloads` | Queued (`onCreated`/`onChanged` wakeable if referenced) |
+| Queued | `windows.onCreated`, `windows.onRemoved`, `windows.onFocusChanged`, `windows.onBoundsChanged` | None (`windows` API) | Queued only if `prompt.md` mentions them or asks for all/any Chrome events |
 | Queued | `webNavigation.onCompleted` (`frameId === 0`) | `webNavigation` | Queued; wakeable on `http://`/`https://` if referenced |
 | Queued | `idle.onStateChanged` (`state === 'idle'`, 60s interval) | `idle` | Queued; wakeable if referenced |
 | Queued | `readingList.onEntryAdded`, `readingList.onEntryUpdated`, `readingList.onEntryRemoved` | `readingList` | Queued; wakeable if referenced |
-| Queued | `windows.onCreated`, `windows.onRemoved`, `windows.onFocusChanged` | None (`windows` API) | Queued only if `prompt.md` mentions them or asks for all/any Chrome events |
+| Queued | `cookies.onChanged` | `cookies` | Queued; wakeable if referenced |
+| Queued | `storage.sync.onChanged` | None (`storage` API) | Queued; wakeable if referenced |
+| Queued | `webRequest.onCompleted`, `webRequest.onErrorOccurred` | `webRequest` | Queued; wakeable if referenced |
+| Queued | `declarativeNetRequest.onRuleMatchedDebug` | `declarativeNetRequestFeedback` | Queued; wakeable if referenced |
+| Queued | `management.onEnabled`, `management.onDisabled`, `management.onInstalled` | `management` | Queued; wakeable if referenced |
+| Queued | `notifications.onClosed` | `notifications` | Queued (ignores `artifact-*` notifications); wakeable if referenced |
+| Synthetic (1) | `contentScript.message` | None (`src/events/dispatcher.ts`) | Emitted when an injected content script sends a message handled by the dispatcher |
 
 ### Smart Queue Scoping & Zero-Token Fast Path
 

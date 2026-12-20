@@ -32,6 +32,33 @@ export const PROVIDER_HOST_PERMISSIONS = [
 // `chrome_call` / `chrome.*` bridge, so none are stripped as unused by default.
 export const UNUSED_OPTIONAL_PERMISSIONS = new Set();
 
+// Permissions that Chrome MV3 forbids in `optional_permissions`.
+export const NON_OPTIONAL_PERMISSIONS = new Set([
+  'debugger',
+  'declarativeNetRequest',
+  'proxy',
+]);
+
+/**
+ * Extracts backtick-quoted Chrome permissions declared under a
+ * `## Required permissions` section in a prompt.md file.
+ */
+export function extractPermissionsFromPrompt(prompt) {
+  if (!prompt) return [];
+  const permMatch = prompt.match(/##\s+Required permissions\s*\n+([^#\n]+)/i);
+  if (!permMatch) return [];
+  const rawPerms = permMatch[1].match(/`([^`]+)`/g);
+  if (!rawPerms) return [];
+  const perms = [];
+  for (const raw of rawPerms) {
+    const p = raw.replace(/`/g, '').trim();
+    if (p && !perms.includes(p)) {
+      perms.push(p);
+    }
+  }
+  return perms;
+}
+
 const SENSITIVE_WEB_RESOURCES = new Set(['prompt.md', 'config.json']);
 const GLOBSTAR_SENTINEL = '__GLOBSTAR_SLASH__';
 
@@ -115,10 +142,10 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
   delete merged.web_accessible_resources;
   delete merged.prompt_in_a_box;
 
-  // Strip unused optional permissions from template baseline
+  // Strip unused & non-optional permissions from template baseline
   if (Array.isArray(merged.optional_permissions)) {
     merged.optional_permissions = merged.optional_permissions.filter(
-      (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p),
+      (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
     );
   }
 
@@ -221,10 +248,10 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
       );
     }
 
-    // Optional permissions: merge template + example, excluding unused & required perms
+    // Optional permissions: merge template + example, excluding unused, non-optional & required perms
     if (Array.isArray(exampleManifest.optional_permissions)) {
       const filteredExampleOpt = exampleManifest.optional_permissions.filter(
-        (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p),
+        (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
       );
       merged.optional_permissions = Array.from(
         new Set([...(merged.optional_permissions || []), ...filteredExampleOpt]),
@@ -248,10 +275,12 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
     merged.action.default_title = titleCaseName;
   }
 
-  // Deduplicate: optional permissions must never contain required permissions
-  if (Array.isArray(merged.optional_permissions) && Array.isArray(merged.permissions)) {
-    const reqSet = new Set(merged.permissions);
-    merged.optional_permissions = merged.optional_permissions.filter((p) => !reqSet.has(p));
+  // Deduplicate: optional permissions must never contain required or non-optional permissions
+  if (Array.isArray(merged.optional_permissions)) {
+    const reqSet = new Set(Array.isArray(merged.permissions) ? merged.permissions : []);
+    merged.optional_permissions = merged.optional_permissions.filter(
+      (p) => !reqSet.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
+    );
   }
 
   // Deduplicate: optional host permissions must never contain required host permissions

@@ -24,4 +24,4 @@ Don't create a new group if one with the same title already exists. Don't re-gro
 - Preserve the user's existing groups — only merge same-domain, same-window tabs into them.
 
 ## Required permissions
-`tabs`.
+`tabs`, `tabGroups`.
