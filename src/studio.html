@@ -1373,6 +1373,180 @@
         border-color: var(--color-danger);
         color: var(--color-danger);
       }
+
+      /* ─── Prominent Header + New Button ──────────────────────────── */
+      .btn-new-header {
+        height: 28px;
+        padding: 0 9px;
+        gap: 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        flex-shrink: 0;
+      }
+
+      /* ─── Voice Dictation Controls ───────────────────────────────── */
+      @keyframes voicePulse {
+        0%, 100% {
+          opacity: 1;
+          box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45);
+        }
+        50% {
+          opacity: 0.75;
+          box-shadow: 0 0 0 5px rgba(239, 68, 68, 0);
+        }
+      }
+
+      .btn-voice.is-recording {
+        background: rgba(239, 68, 68, 0.12);
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #dc2626;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .btn-voice.is-recording {
+          color: #f87171;
+        }
+      }
+
+      .btn-voice:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .btn-voice-pill {
+        height: 26px;
+        padding: 0 10px;
+        font-size: 11.5px;
+        border-radius: 999px;
+      }
+
+      .voice-status-bar {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 9px;
+        border-radius: 7px;
+        background: rgba(239, 68, 68, 0.08);
+        border: 1px solid rgba(239, 68, 68, 0.25);
+        font-size: 11.5px;
+        color: var(--studio-text);
+        min-height: 28px;
+      }
+
+      .voice-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+        flex-shrink: 0;
+        animation: voicePulse 1.3s ease-in-out infinite;
+      }
+
+      .voice-status-label {
+        font-weight: 600;
+        color: #dc2626;
+        flex-shrink: 0;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .voice-status-label {
+          color: #f87171;
+        }
+      }
+
+      .voice-interim {
+        color: var(--studio-text-muted);
+        font-style: italic;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+
+      /* ─── Quick-Create New Extension Dialog ──────────────────────── */
+      .studio-dialog {
+        max-width: 560px;
+        width: calc(100vw - 32px);
+        padding: 0;
+        border: 1px solid var(--studio-border-strong);
+        border-radius: 14px;
+        background: var(--studio-surface);
+        color: var(--studio-text);
+        box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+        overflow: hidden;
+      }
+
+      .studio-dialog::backdrop {
+        background: rgba(15, 23, 42, 0.45);
+        backdrop-filter: blur(4px);
+      }
+
+      .dialog-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--studio-border);
+      }
+
+      .dialog-title {
+        font-size: 14.5px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        margin: 0;
+      }
+
+      .dialog-body {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px 18px;
+      }
+
+      .dialog-label-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .dialog-label-row label {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--studio-text);
+      }
+
+      .dialog-textarea {
+        min-height: 108px;
+        max-height: 220px;
+        font-size: 13px;
+        line-height: 1.5;
+        padding: 10px 12px;
+        resize: vertical;
+      }
+
+      .dialog-idea-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .dialog-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 12px 18px;
+        background: var(--studio-bg);
+        border-top: 1px solid var(--studio-border);
+      }
+
+      .dialog-footer-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
     </style>
   </head>
   <body>
@@ -1403,6 +1577,18 @@
           </button>
           <span id="projectSavedIndicator" class="saved-dot" role="status" aria-live="polite" style="display: none;">Saved</span>
         </div>
+        <button
+          type="button"
+          id="btnNewProjectHeader"
+          class="btn btn-secondary btn-new-header"
+          title="Create a new Chrome extension"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          New
+        </button>
       </div>
 
       <!-- Center File Switcher -->
@@ -1847,6 +2033,7 @@
                 placeholder="Describe an extension to generate, drop a mockup, or ask AI to refine..."
                 aria-label="AI extension generator and refiner prompt"
               ></textarea>
+              <div id="aiPromptVoiceStatus" class="voice-status-bar" role="status" aria-live="polite" style="display: none;"></div>
               <div class="ai-composer-bar">
                 <div class="ai-composer-left">
                   <button
@@ -1859,6 +2046,22 @@
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    id="btnAiPromptVoice"
+                    class="btn btn-ghost btn-icon btn-voice"
+                    style="width: 28px; height: 28px;"
+                    title="Dictate with voice (Alt+V)"
+                    aria-label="Dictate with voice"
+                    aria-pressed="false"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                      <line x1="12" y1="19" x2="12" y2="23"></line>
+                      <line x1="8" y1="23" x2="16" y2="23"></line>
                     </svg>
                   </button>
                   <input type="file" id="fileInput" multiple accept="image/*,.svg,.pdf,.md,.txt,.json" style="display: none;" />
@@ -2119,8 +2322,25 @@
                 <button type="button" class="chip-btn" data-chat-suggest="Add tab.canScript check to avoid restricted pages">Add canScript guard</button>
                 <button type="button" class="chip-btn" data-chat-suggest="Grant <all_urls> and add undo button">Add Undo &amp; URL access</button>
               </div>
+              <div id="chatVoiceStatus" class="voice-status-bar" role="status" aria-live="polite" style="display: none;"></div>
               <div style="display: flex; gap: 6px; align-items: flex-end;">
                 <textarea id="chatInput" placeholder="Ask to refine, fix an error, or improve this extension..." style="min-height: 44px; max-height: 110px; font-size: 12.5px; padding: 8px 10px;"></textarea>
+                <button
+                  type="button"
+                  id="btnChatVoice"
+                  class="btn btn-secondary btn-icon btn-voice"
+                  style="height: 44px; width: 38px; flex-shrink: 0;"
+                  title="Dictate message (Alt+V)"
+                  aria-label="Dictate message"
+                  aria-pressed="false"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                </button>
                 <button type="button" id="btnChatSend" class="btn btn-primary" style="height: 44px; padding: 0 14px;">Send</button>
               </div>
               <div id="chatProgressText" role="status" aria-live="polite" style="display: none; font-size: 11px; color: var(--studio-accent); font-family: var(--pib-font-mono);"></div>
@@ -2129,6 +2349,65 @@
         </aside>
       </main>
     </div>
+
+    <!-- Quick-Create New Extension Dialog -->
+    <dialog id="newProjectDialog" class="studio-dialog" aria-labelledby="newProjectDialogTitle">
+      <div class="dialog-header">
+        <h2 id="newProjectDialogTitle" class="dialog-title">Create New Extension</h2>
+        <button type="button" id="btnNewProjectClose" class="btn btn-ghost btn-icon" title="Close" aria-label="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="dialog-label-row">
+          <label for="newProjectDescInput">Describe what you want to build</label>
+          <button
+            type="button"
+            id="btnNewProjectVoice"
+            class="btn btn-secondary btn-voice btn-voice-pill"
+            title="Dictate your extension idea (Alt+V)"
+            aria-pressed="false"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+            Speak your idea
+          </button>
+        </div>
+        <textarea
+          id="newProjectDescInput"
+          class="dialog-textarea"
+          rows="4"
+          placeholder="Describe your extension in plain English — or click Speak your idea to ramble through triggers, websites, rules, and UI..."
+        ></textarea>
+        <div id="newProjectVoiceStatus" class="voice-status-bar" role="status" aria-live="polite" style="display: none;"></div>
+        <div class="dialog-idea-chips">
+          <button type="button" class="chip-btn" data-new-idea="Block distracting social sites during weekday work hours using declarativeNetRequest rules with a focus timer badge">Focus site blocker</button>
+          <button type="button" class="chip-btn" data-new-idea="Auto-group open tabs by task and topic, remember my manual edits, and push ungrouped tabs to the right">Smart tab organizer</button>
+          <button type="button" class="chip-btn" data-new-idea="Summarize the active article with one click and save key takeaways to my Chrome Reading List">Article summarizer</button>
+          <button type="button" class="chip-btn" data-new-idea="Add a right-click context menu to clip selected quotes with source URLs into synced storage">Quote clipper</button>
+        </div>
+        <input
+          type="text"
+          id="newProjectNameInput"
+          placeholder="Extension name (optional — AI will name it if left blank)"
+          aria-label="Extension name (optional)"
+        />
+      </div>
+      <div class="dialog-footer">
+        <button type="button" id="btnNewProjectBlank" class="btn btn-ghost">Start Blank</button>
+        <div class="dialog-footer-right">
+          <button type="button" id="btnNewProjectCancel" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="btnNewProjectCreate" class="btn btn-primary">Create &amp; Generate</button>
+        </div>
+      </div>
+    </dialog>
 
     <!-- Toast Feedback -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>

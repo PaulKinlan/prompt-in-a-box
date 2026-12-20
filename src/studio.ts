@@ -36,6 +36,7 @@ import {
   type ChatTurn,
 } from './studio-ai';
 import { type AgentLogEvent, type AgentLogChannel } from './logger';
+import { VoiceDictationManager } from './voice-input';
 
 // ─── Default Starter Templates ─────────────────────────────────────────
 
@@ -409,6 +410,9 @@ const runnerLogEntries: AgentLogEvent[] = [];
 // Interactive AI Refine Chat History
 const chatHistory: ChatTurn[] = [];
 const chatUiMessages: ChatMessageWithUndo[] = [];
+
+// Web Speech Voice Dictation Controller
+const voiceManager = new VoiceDictationManager();
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const $input = (id: string): HTMLInputElement => document.getElementById(id) as HTMLInputElement;
@@ -2998,15 +3002,19 @@ function setupEventListeners(): void {
     if (p) loadProjectIntoUI(p);
   });
 
-  $('btnNewProject').addEventListener('click', () => {
+  const createNewProjectRecord = (opts?: { name?: string; description?: string }): ExtensionProjectData => {
+    const cleanName = opts?.name?.trim() || 'New Custom Agent';
+    const cleanDesc =
+      opts?.description?.trim() || 'An autonomous Chrome extension designed with Prompt in a Box.';
+    const cleanSlug = slugify(cleanName);
     const id = `project-${Date.now().toString(36)}`;
     const newP: ExtensionProjectData = {
       id,
-      name: 'New Custom Agent',
-      slug: 'new-custom-agent',
+      name: cleanName,
+      slug: cleanSlug,
       version: '1.0.0',
-      description: 'An autonomous Chrome extension designed with Prompt in a Box.',
-      prompt: `# New Custom Agent\n\n\`\`\`ui\n{\n  "title": "Agent Dashboard",\n  "theme": "compact",\n  "components": [\n    { "type": "header", "text": "Dashboard" },\n    { "type": "button", "id": "btn_go", "text": "Run", "intent": "info", "action": "trigger-run" }\n  ]\n}\n\`\`\`\n\nPerform actions through granted tools.\n`,
+      description: cleanDesc,
+      prompt: `# ${cleanName}\n\n\`\`\`ui\n{\n  "title": "${cleanName} Dashboard",\n  "theme": "compact",\n  "components": [\n    { "type": "header", "text": "${cleanName}" },\n    { "type": "button", "id": "btn_go", "text": "Run", "intent": "info", "action": "trigger-run" }\n  ]\n}\n\`\`\`\n\n${cleanDesc}\n`,
       alarmMinutes: 30,
       permissions: ['storage', 'alarms', 'tabs'],
       optional_permissions: [],
@@ -3017,11 +3025,107 @@ function setupEventListeners(): void {
     projects.push(newP);
     renderProjectDropdown();
     loadProjectIntoUI(newP);
-    saveProject();
-    $input('extNameInput').focus();
-    $input('extNameInput').select();
-    showToast('Created new extension project', 'ok');
-  });
+    void saveProject();
+    return newP;
+  };
+
+  const newProjectDialog = $('newProjectDialog') as HTMLDialogElement | null;
+  const openNewProjectDialog = () => {
+    if (!newProjectDialog || typeof newProjectDialog.showModal !== 'function') {
+      const created = createNewProjectRecord();
+      $input('extNameInput').focus();
+      $input('extNameInput').select();
+      showToast(`Created "${created.name}"`, 'ok');
+      return;
+    }
+    voiceManager.stopAll();
+    const descInput = $textarea('newProjectDescInput');
+    const nameInput = $input('newProjectNameInput');
+    if (descInput) descInput.value = '';
+    if (nameInput) nameInput.value = '';
+    if (!newProjectDialog.open) {
+      newProjectDialog.showModal();
+    }
+    descInput?.focus();
+  };
+
+  $('btnNewProject').addEventListener('click', openNewProjectDialog);
+  $('btnNewProjectHeader')?.addEventListener('click', openNewProjectDialog);
+
+  if (newProjectDialog) {
+    newProjectDialog.addEventListener('close', () => {
+      voiceManager.stopAll();
+    });
+    $('btnNewProjectClose')?.addEventListener('click', () => newProjectDialog.close());
+    $('btnNewProjectCancel')?.addEventListener('click', () => newProjectDialog.close());
+
+    newProjectDialog.querySelectorAll<HTMLButtonElement>('[data-new-idea]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const idea = chip.getAttribute('data-new-idea') || '';
+        const descInput = $textarea('newProjectDescInput');
+        if (descInput) {
+          descInput.value = idea;
+          descInput.focus();
+        }
+      });
+    });
+
+    const handleNewProjectBlank = () => {
+      voiceManager.stopAll();
+      const name = $input('newProjectNameInput')?.value.trim();
+      const desc = $textarea('newProjectDescInput')?.value.trim();
+      createNewProjectRecord({ name, description: desc });
+      newProjectDialog.close();
+      $textarea('codeEditor')?.focus();
+      showToast('Created new blank extension project', 'ok');
+    };
+
+    const handleNewProjectGenerate = () => {
+      voiceManager.stopAll();
+      const descInput = $textarea('newProjectDescInput');
+      const desc = descInput?.value.trim() || '';
+      const name = $input('newProjectNameInput')?.value.trim() || '';
+      if (!desc) {
+        descInput?.focus();
+        showToast('Describe your extension idea (or click Start Blank)', 'error');
+        return;
+      }
+      createNewProjectRecord({
+        name: name || 'New AI Extension',
+        description: desc,
+      });
+      newProjectDialog.close();
+      $textarea('aiPromptInput').value = desc;
+      void handleAiGenerate();
+    };
+
+    $('btnNewProjectBlank')?.addEventListener('click', handleNewProjectBlank);
+    $('btnNewProjectCreate')?.addEventListener('click', handleNewProjectGenerate);
+    $textarea('newProjectDescInput')?.addEventListener('keydown', (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleNewProjectGenerate();
+      }
+    });
+  }
+
+  // Web Speech voice dictation bindings
+  const voiceBindings: Array<[string, string, string]> = [
+    ['btnNewProjectVoice', 'newProjectDescInput', 'newProjectVoiceStatus'],
+    ['btnAiPromptVoice', 'aiPromptInput', 'aiPromptVoiceStatus'],
+    ['btnChatVoice', 'chatInput', 'chatVoiceStatus'],
+  ];
+  for (const [btnId, inputId, statusId] of voiceBindings) {
+    const button = $(btnId) as HTMLButtonElement | null;
+    const textarea = $(inputId) as HTMLTextAreaElement | null;
+    if (!button || !textarea) continue;
+    voiceManager.bind({
+      button,
+      textarea,
+      statusEl: $(statusId),
+      onError: (msg) => showToast(msg, 'error'),
+    });
+  }
 
   $('btnDeleteProject').addEventListener('click', async () => {
     if (projects.length <= 1) {
