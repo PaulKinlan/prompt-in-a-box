@@ -779,7 +779,8 @@
         gap: 5px;
       }
 
-      .att-chip {
+      .att-chip,
+      .attachment-chip {
         display: inline-flex;
         align-items: center;
         gap: 5px;
@@ -789,9 +790,20 @@
         border-radius: 999px;
         font-size: 11px;
         color: var(--studio-text-secondary);
+        max-width: 240px;
       }
 
-      .att-chip button {
+      .att-chip img,
+      .attachment-chip img {
+        width: 20px;
+        height: 20px;
+        object-fit: cover;
+        border-radius: 3px;
+        flex-shrink: 0;
+      }
+
+      .att-chip button,
+      .attachment-chip button {
         border: none;
         background: transparent;
         color: var(--studio-text-muted);
@@ -799,6 +811,129 @@
         font-size: 13px;
         line-height: 1;
         padding: 0 2px;
+      }
+
+      /* ─── Test Runner Log Cards & JSON Tree ──────────────────────── */
+      .log-card {
+        background: #141419;
+        border: 1px solid #27272f;
+        border-left: 3px solid #52525b;
+        border-radius: 7px;
+        padding: 8px 10px;
+        margin-bottom: 7px;
+        font-family: var(--pib-font-mono);
+        font-size: 11px;
+        color: #e4e4e7;
+      }
+
+      .log-card.channel-run-start,
+      .log-card.channel-step-start { border-left-color: #3b82f6; }
+      .log-card.channel-run-complete { border-left-color: #22c55e; }
+      .log-card.channel-tool-call { border-left-color: #a855f7; }
+      .log-card.channel-tool-result { border-left-color: #06b6d4; }
+      .log-card.channel-error { border-left-color: #ef4444; background: #1e1214; }
+      .log-card.channel-usage { border-left-color: #f59e0b; }
+      .log-card.channel-reasoning { border-left-color: #8b5cf6; }
+
+      .log-card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 4px;
+      }
+
+      .log-meta {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+
+      .log-badge {
+        font-size: 9.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: #27272a;
+        color: #d4d4d8;
+      }
+
+      .badge-run-start,
+      .badge-step-start { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+      .badge-run-complete { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+      .badge-tool-call { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
+      .badge-tool-result { background: rgba(6, 182, 212, 0.2); color: #67e8f9; }
+      .badge-error { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+      .badge-usage { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+
+      .log-time {
+        font-size: 10px;
+        color: #71717a;
+      }
+
+      .log-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+
+      .log-btn {
+        font-size: 10px;
+        padding: 2px 6px;
+        border-radius: 4px;
+        border: 1px solid #3f3f46;
+        background: #27272a;
+        color: #d4d4d8;
+        cursor: pointer;
+      }
+
+      .log-btn:hover { background: #3f3f46; color: #fff; }
+      .log-btn.fix-chat { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+
+      .log-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #f4f4f5;
+        margin-bottom: 3px;
+        word-break: break-word;
+      }
+
+      .json-tree {
+        margin-top: 5px;
+        padding: 6px 8px;
+        background: #0c0c10;
+        border: 1px solid #22222a;
+        border-radius: 5px;
+        overflow-x: auto;
+        font-size: 11px;
+        line-height: 1.45;
+      }
+
+      .json-node { margin: 1px 0; }
+      .json-summary { cursor: pointer; color: #94a3b8; user-select: none; }
+      .json-leaf { padding: 1px 0; white-space: pre-wrap; word-break: break-word; }
+      .json-key { color: #93c5fd; }
+      .json-string { color: #86efac; }
+      .json-number { color: #fdba74; }
+      .json-boolean { color: #f472b6; }
+      .json-null { color: #94a3b8; font-style: italic; }
+
+      .chat-applied-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 6px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        background: rgba(34, 197, 94, 0.14);
+        color: #16a34a;
+        border: 1px solid rgba(34, 197, 94, 0.3);
       }
 
       /* ─── 2-Pane Split Canvas ────────────────────────────────────── */
@@ -2064,7 +2199,7 @@
                       <line x1="8" y1="23" x2="16" y2="23"></line>
                     </svg>
                   </button>
-                  <input type="file" id="fileInput" multiple accept="image/*,.svg,.pdf,.md,.txt,.json" style="display: none;" />
+                  <input type="file" id="fileInput" multiple accept="image/*,.svg,.md,.txt,.json" style="display: none;" />
                   <label class="composer-check" title="Also synthesize a matching icon when generating a new blueprint">
                     <input type="checkbox" id="iconAutoGenOnBlueprint" checked />
                     <span>With icon</span>
@@ -2073,27 +2208,7 @@
                 </div>
 
                 <div class="ai-composer-right">
-                  <select id="aiModelSelect" class="model-pill-select" aria-label="AI model">
-                    <optgroup label="Google (Gemini)">
-                      <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                      <option value="gemini-4-neon">gemini-4-neon</option>
-                      <option value="gemini-4-carbon">gemini-4-carbon</option>
-                      <option value="gemini-4-argon">gemini-4-argon</option>
-                      <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-                    </optgroup>
-                    <optgroup label="Anthropic (Claude)">
-                      <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
-                      <option value="claude-opus-5-5">claude-opus-5-5</option>
-                      <option value="claude-fable-5-2">claude-fable-5-2</option>
-                      <option value="claude-haiku-5-5">claude-haiku-5-5</option>
-                    </optgroup>
-                    <optgroup label="OpenAI (GPT)">
-                      <option value="gpt-6.2-sol">gpt-6.2-sol</option>
-                      <option value="gpt-6.2-astra">gpt-6.2-astra</option>
-                      <option value="gpt-6.1-sol">gpt-6.1-sol</option>
-                      <option value="gpt-6.1-terra">gpt-6.1-terra</option>
-                    </optgroup>
-                  </select>
+                  <select id="aiModelSelect" class="model-pill-select" aria-label="AI model"></select>
                   <button type="button" id="btnAiRefine" class="btn btn-secondary" style="height: 28px; padding: 0 10px;" title="Refine the current prompt with your instructions">Refine</button>
                   <button type="button" id="btnAiGenerate" class="btn btn-primary" style="height: 28px; padding: 0 11px;" title="Generate a complete extension blueprint">Generate</button>
                 </div>

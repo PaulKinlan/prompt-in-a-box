@@ -1,5 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, renameSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build as esbuild } from 'esbuild';
 
 import {
   GoogleGenAI,
@@ -10,6 +15,12 @@ import {
 import OpenAI from '../src/sdk-shims/openai';
 import Anthropic from '../src/sdk-shims/anthropic';
 import { composeAbortSignal, parseSseStream } from '../src/sdk-shims/sse';
+import {
+  SDK_SHIM_ALIASES,
+  createPiAiMv3Plugin,
+  assertNoSwDynamicChunkImports,
+  resolveProviderDefines,
+} from '../build.js';
 
 function sseResponse(chunks: string[], status = 200, headers: Record<string, string> = {}): Response {
   const encoder = new TextEncoder();
@@ -269,5 +280,204 @@ describe('Browser-native SDK shims (src/sdk-shims/*)', () => {
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(signal?.aborted, true);
     cleanup();
+  });
+
+  it('bundles real @earendil-works/pi-ai providers with SDK shims & zero SW dynamic chunk imports', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pib-shim-int-'));
+    const origFetch = globalThis.fetch;
+    try {
+      const entrySource = `
+        import { createModels } from '@earendil-works/pi-ai';
+        import { googleProvider } from '@earendil-works/pi-ai/providers/google';
+        import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
+        import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+        export function makeModels() {
+          const m = createModels();
+          m.setProvider(googleProvider());
+          m.setProvider(anthropicProvider());
+          m.setProvider(openaiProvider());
+          return m;
+        }
+      `;
+
+      const outAll = join(dir, 'out-all');
+      await esbuild({
+        stdin: { contents: entrySource, resolveDir: process.cwd(), loader: 'ts', sourcefile: 'background.ts' },
+        outdir: outAll,
+        bundle: true,
+        splitting: true,
+        format: 'esm',
+        platform: 'browser',
+        target: ['chrome120'],
+        chunkNames: 'chunks/[name]-[hash]',
+        alias: SDK_SHIM_ALIASES,
+        plugins: [createPiAiMv3Plugin({})],
+        logLevel: 'silent',
+      });
+
+      if (readdirSync(outAll).includes('stdin.js')) {
+        renameSync(join(outAll, 'stdin.js'), join(outAll, 'background.js'));
+      }
+      assertNoSwDynamicChunkImports(outAll);
+
+      const mod = (await import(pathToFileURL(join(outAll, 'background.js')).href)) as {
+        makeModels: () => {
+          getModel: (p: string, id: string) => Record<string, unknown> | undefined;
+          streamSimple: (
+            model: Record<string, unknown>,
+            ctx: Record<string, unknown>,
+            opts: Record<string, unknown>,
+          ) => AsyncIterable<Record<string, unknown>> & { result: () => Promise<Record<string, unknown>> };
+        };
+      };
+      const models = mod.makeModels();
+
+      // 1. Google SSE stream + 429 retry
+      let googleCalls = 0;
+      globalThis.fetch = (async () => {
+        googleCalls++;
+        if (googleCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 429, message: 'Rate limited' } }),
+            { status: 429, headers: { 'retry-after-ms': '5' } },
+          );
+        }
+        return sseResponse([
+          'data: {"candidates":[{"content":{"parts":[{"text":"hi from google"}]},"finishReason":"STOP"}]}\n\n',
+        ]);
+      }) as typeof fetch;
+
+      const googleModel = models.getModel('google', 'gemini-4-hydrogen');
+      assert.ok(googleModel);
+      const googleStream = models.streamSimple(
+        googleModel,
+        { systemPrompt: 'test', messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+        { apiKey: 'AIza-test', maxRetries: 2 },
+      );
+      const googleRes = await googleStream.result();
+      assert.equal(googleCalls, 2);
+      assert.equal(googleRes.stopReason, 'stop');
+
+      // 2. Anthropic 400 invalid_request_error must NOT throw TypeError on instanceof Anthropic.APIError
+      globalThis.fetch = (async () => {
+        return new Response(
+          JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'invalid_request_error',
+              message: 'Bad request payload',
+            },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const anthropicModel = models.getModel('anthropic', 'claude-sonnet-5-5');
+      assert.ok(anthropicModel);
+      const antStream = models.streamSimple(
+        anthropicModel,
+        {
+          systemPrompt: 'test',
+          messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }],
+          tools: [{ name: 't1', description: 'd', parameters: { type: 'object', properties: {} } }],
+        },
+        { apiKey: 'sk-ant-test', maxRetries: 0 },
+      );
+      const antRes = await antStream.result();
+      assert.equal(antRes.stopReason, 'error');
+      assert.doesNotMatch(String(antRes.errorMessage || ''), /Right-hand side of 'instanceof'/);
+      assert.match(String(antRes.errorMessage || ''), /Bad request payload/);
+
+      // 3. Anthropic mid-stream abort propagates through composed timeout signal
+      const abortCtrl = new AbortController();
+      let streamAborted = false;
+      const slowAnthropic = new Anthropic({
+        apiKey: 'sk-ant-test',
+        fetch: async (_url, init) => {
+          const sig = init?.signal;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const enc = new TextEncoder();
+              controller.enqueue(enc.encode('event: message_start\ndata: {"type":"message_start"}\n\n'));
+              sig?.addEventListener('abort', () => {
+                streamAborted = true;
+                controller.error(new DOMException('Aborted', 'AbortError'));
+              });
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        },
+      });
+      const slowRes = await slowAnthropic.beta.messages
+        .create({ model: 'claude-sonnet-5-5', stream: true, messages: [] }, { signal: abortCtrl.signal, timeout: 10_000 })
+        .asResponse();
+      const slowReader = slowRes.body!.getReader();
+      await slowReader.read();
+      abortCtrl.abort();
+      await assert.rejects(() => slowReader.read());
+      assert.equal(streamAborted, true);
+
+      // 4. OpenAI Responses SSE + 503 retry
+      let openaiCalls = 0;
+      globalThis.fetch = (async () => {
+        openaiCalls++;
+        if (openaiCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: 'Temporary overload' } }),
+            { status: 503, headers: { 'retry-after-ms': '5' } },
+          );
+        }
+        return sseResponse([
+          'event: response.created\ndata: {"type":"response.created","response":{"id":"r1","status":"in_progress","output":[]}}\n\n',
+          'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n',
+        ]);
+      }) as typeof fetch;
+
+      const openaiModel = models.getModel('openai', 'gpt-6.2-sol');
+      assert.ok(openaiModel);
+      const openaiStream = models.streamSimple(
+        openaiModel,
+        { systemPrompt: 'test', messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+        { apiKey: 'sk-test', maxRetries: 2 },
+      );
+      const openaiRes = await openaiStream.result();
+      assert.equal(openaiCalls, 2);
+      assert.equal(openaiRes.stopReason, 'stop');
+
+      // 5. Provider pruning emits zero Anthropic/OpenAI chunks when only Google is enabled
+      const googleOnlyDefines = resolveProviderDefines({
+        providers: { default: 'google', allowed: ['google'] },
+      });
+      const outGoogleOnly = join(dir, 'out-google-only');
+      await esbuild({
+        stdin: { contents: entrySource, resolveDir: process.cwd(), loader: 'ts', sourcefile: 'background.ts' },
+        outdir: outGoogleOnly,
+        bundle: true,
+        splitting: true,
+        format: 'esm',
+        platform: 'browser',
+        target: ['chrome120'],
+        chunkNames: 'chunks/[name]-[hash]',
+        alias: SDK_SHIM_ALIASES,
+        define: googleOnlyDefines,
+        plugins: [createPiAiMv3Plugin(googleOnlyDefines)],
+        logLevel: 'silent',
+      });
+      assertNoSwDynamicChunkImports(outGoogleOnly);
+      const outFiles = readdirSync(outGoogleOnly).flatMap((f) => {
+        if (f === 'chunks') return readdirSync(join(outGoogleOnly, 'chunks')).map((c) => `chunks/${c}`);
+        return [f];
+      });
+      const combined = outFiles
+        .filter((f) => f.endsWith('.js'))
+        .map((f) => readFileSync(join(outGoogleOnly, f), 'utf8'))
+        .join('\n');
+      assert.equal(outFiles.some((f) => /anthropic|openai/i.test(f)), false);
+      assert.equal(combined.includes('api.anthropic.com'), false);
+      assert.equal(combined.includes('api.openai.com'), false);
+    } finally {
+      globalThis.fetch = origFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

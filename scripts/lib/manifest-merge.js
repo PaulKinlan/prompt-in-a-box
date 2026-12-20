@@ -248,13 +248,15 @@ export function mergeExampleManifest(templateManifest, exampleManifest, exampleN
       );
     }
 
-    // Optional permissions: merge template + example, excluding unused, non-optional & required perms
+    // Optional permissions: when an example explicitly declares optional_permissions,
+    // honor that narrowed list instead of unioning all template optional permissions.
     if (Array.isArray(exampleManifest.optional_permissions)) {
-      const filteredExampleOpt = exampleManifest.optional_permissions.filter(
-        (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
-      );
       merged.optional_permissions = Array.from(
-        new Set([...(merged.optional_permissions || []), ...filteredExampleOpt]),
+        new Set(
+          exampleManifest.optional_permissions.filter(
+            (p) => !UNUSED_OPTIONAL_PERMISSIONS.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
+          ),
+        ),
       );
     }
 

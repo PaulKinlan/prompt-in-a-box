@@ -153,7 +153,7 @@ Output ONLY the complete Markdown content for \`prompt.md\` (do not wrap in extr
   const responseText = await runWithModelFallback({
     apiKey,
     primaryModelId: modelId,
-    fallbackModelId: GEMINI_MODELS.FLASH,
+    fallbackModelId: modelId === GEMINI_MODELS.FLASH ? GEMINI_MODELS.NEON : GEMINI_MODELS.FLASH,
     log,
     runner: async (_geminiModel, activeModelId) => {
       return await completeGeminiText({

@@ -106,7 +106,18 @@ export const permissionRequestPrompt = defineTool({
       };
     }
 
-    // Check against static extension policy so we never prompt for policy-blocked permissions
+    const SAFE_ORIGIN_PATTERN_RE =
+      /^(?:\*|https?):\/\/(?:\*|\*\.[a-z0-9.-]+|[a-z0-9.-]+(?::\d+)?)\/.*$/i;
+    const invalidOrigins = cleanOrigins.filter((o) => !SAFE_ORIGIN_PATTERN_RE.test(o));
+    if (invalidOrigins.length > 0) {
+      return {
+        ok: false,
+        error: `Invalid or unsupported origin match pattern(s): ${invalidOrigins.join(', ')}. Only http://, https://, and *:// match patterns are allowed.`,
+        invalidOrigins,
+      };
+    }
+
+    // Check against static extension policy (fail closed if policy lookup fails)
     try {
       const staticCfg = await getStaticConfig();
       const blocked = new Set(staticCfg?.permissions?.blocked ?? []);
@@ -125,7 +136,10 @@ export const permissionRequestPrompt = defineTool({
         };
       }
     } catch {
-      // Ignore static config lookup errors in isolated test environments
+      return {
+        ok: false,
+        error: 'Unable to verify extension permission policy; request refused.',
+      };
     }
 
     const request: ActivePermissionRequest = {

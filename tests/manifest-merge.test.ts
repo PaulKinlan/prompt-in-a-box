@@ -83,6 +83,9 @@ describe('manifest merging and security (#15, #16, #25, #26)', () => {
     }
     assert.ok(merged.optional_permissions.includes('bookmarks'));
     assert.ok(merged.optional_permissions.includes('history'));
+    assert.equal(merged.optional_permissions.includes('nativeMessaging'), false);
+    assert.equal(merged.optional_permissions.includes('userScripts'), false);
+    assert.equal(merged.optional_permissions.includes('cookies'), false);
     assert.equal(merged.prompt_in_a_box, undefined);
     assert.equal(merged.action.default_title, 'Bookmark & History Explorer');
 

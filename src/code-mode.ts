@@ -1029,35 +1029,14 @@ export async function buildRuntimeCodeModePrompt(availableTools: ToolRegistry): 
   return `
 ## Dynamic Sandboxed Code Execution (\`code_mode\`)
 
-When your task requires inspecting multiple items (e.g. reading 10–30 tabs, filtering bookmarks, checking history), joining data across multiple tools, or performing a batch of updates (e.g. tab grouping, saving state, displaying an undo toast, and updating UI), **do not make dozens of separate LLM round-trips**.
+Use \`code_mode\` to batch multi-item inspections/updates in one async JS run (instead of many LLM round-trips).
+- Run independent lookups concurrently with \`Promise.all\`. Check \`tab.canScript\` and skip \`tab_read\` for unambiguous domains or \`chrome://\`/discarded tabs.
+- \`tools.tab_group\` groups per-window, skips pinned tabs, and reuses matching titles; never collapse a group holding the active tab.
+- Return a compact distilled summary object. Both \`tools.snake_case\` and \`tools.camelCase\` work; single primitives normalize (\`tools.tab_read(id)\`, \`tools.storage_get("key")\`).
+- Pass \`saveAs: "name"\` (+ optional \`onEvents: [...]\`) to save reusable zero-token routines; invoke via \`scriptName: "name"\`.
+- Direct Chrome MV3 API proxy: \`await chrome.<ns>.<method>(...)\` routes through the policy-enforced bridge. Call \`chrome_discover\` (or \`await chromeDiscover()\`) to inspect all granted Chrome APIs and any additional granted tools (\`Object.keys(tools)\`).
 
-Instead, **generate and execute an async JavaScript routine dynamically at runtime using the \`code_mode\` tool**.
-
-### Sandboxed Environment & Best Practices:
-1. **Parallel Execution**: Use \`Promise.all(items.map(async item => { ... }))\` to inspect dozens of tabs or data points concurrently in a single turn.
-2. **Selective Page Inspection**: Do NOT call \`tab_read\` on every tab blindly. Check \`tab.canScript\` from \`tab_list\` first:
-   - If \`tab.canScript === false\` (discarded, chrome://, or internal pages), skip \`tab_read\` and classify by \`tab.domain\` and \`tab.title\`.
-   - If \`tab.domain\` is unambiguous (e.g. YouTube, GitHub, Google Drive/Mail, Figma), classify directly from domain/title without calling \`tab_read\`.
-   - Only call \`tab_read\` (with \`maxLength: 500\`) on ambiguous or generic web pages where content inspection adds value.
-3. **Multi-Window & Group Etiquette**:
-   - Organize tabs within their respective window (\`tab.windowId\`).
-   - \`tools.tab_group\` automatically groups tabs in their window, safely ignores pinned tabs, and reuses existing groups with matching titles in the same window.
-   - Never collapse a group containing the window's active tab.
-4. **Data Distillation**: Return a clean, compact JavaScript summary object or array at the end of your script containing only the distilled information you need for subsequent steps.
-5. **Conveniences**:
-   - Both \`tools.<snake_case>(args)\` and \`tools.<camelCase>(args)\` are supported (e.g. \`tools.tab_list()\` or \`tools.tabList()\`).
-   - Single-primitive shorthand is normalized automatically (e.g. \`tools.tab_read(tab.id)\` and \`tools.storage_get("key")\`).
-   - Both \`.id\` and \`.tabId\` are populated on tab and group objects.
-6. **Reusable Routines**: You can optionally pass \`saveAs: "routine_name"\` to save your generated script in storage so future runs can execute it with zero code generation via \`scriptName: "routine_name"\`. You may also pass \`onEvents?: string[]\` (e.g. \`["tabs.onUpdated"]\`) when saving deterministic event-handling rules so they run automatically on matching Chrome events with zero LLM tokens (receiving \`input.event\` and returning \`{ handled: true }\` when handled or \`{ handled: false }\` to defer to the LLM).
-7. **Direct Chrome MV3 API Proxy (\`chrome.*\` inside \`code_mode\`)**: You can call any granted Chrome Extension MV3 API directly using natural \`await chrome.<namespace>.<method>(...)\` syntax inside \`code_mode\` — routed through the extension's permission-gated, policy-enforced bridge (reserved internal storage keys and unsafe URLs are automatically protected). Examples:
-   - \`await chrome.action.setBadgeText({ text: "5" })\`
-   - \`await chrome.declarativeNetRequest.updateDynamicRules({ addRules: [...], removeRuleIds: [...] })\`
-   - \`await chrome.storage.sync.get(["theme"])\`
-   - \`await chrome.scripting.insertCSS({ target: { tabId }, css: "body { ... }" })\`
-   - \`await chrome.system.cpu.getInfo()\`
-   - Call \`chrome_discover\` (or \`await chromeDiscover()\` inside \`code_mode\`) to inspect all granted Chrome APIs and available runtime methods.
-
-### Currently Granted Runtime Tools inside \`code_mode\`:
+### Scoped Tools inside \`code_mode\`:
 ${toolLines.join('\n')}${savedScriptsSection}
 `.trim();
 }

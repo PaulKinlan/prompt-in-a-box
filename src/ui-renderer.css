@@ -1019,12 +1019,12 @@
 }
 
 @supports (appearance: base-select) {
-  select,
-  select::picker(select) {
+  .ui-select-field:not([multiple]),
+  .ui-select-field:not([multiple])::picker(select) {
     appearance: base-select;
   }
 
-  select {
+  .ui-select-field:not([multiple]) {
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
@@ -1034,18 +1034,18 @@
     cursor: pointer;
   }
 
-  select::picker-icon {
+  .ui-select-field:not([multiple])::picker-icon {
     color: var(--color-text-muted);
     transition: transform 0.18s ease, color 0.15s ease;
     font-size: 10px;
   }
 
-  select:open::picker-icon {
+  .ui-select-field:not([multiple]):open::picker-icon {
     transform: rotate(180deg);
     color: var(--color-text-primary);
   }
 
-  select::picker(select) {
+  .ui-select-field:not([multiple])::picker(select) {
     background: var(--color-card-base);
     color: var(--color-text-primary);
     border: 1px solid var(--color-border-strong);
@@ -1057,7 +1057,7 @@
     overflow-y: auto;
   }
 
-  select optgroup {
+  .ui-select-field:not([multiple]) optgroup {
     font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
@@ -2133,7 +2133,7 @@
   --color-danger-text: #991b1b;
   --color-danger-icon: #b91c1c;
 
-  --btn-primary-bg: #c2410c;
+  --btn-primary-bg: var(--ui-accent, #c2410c);
   --btn-primary-hover: #9a3412;
   --btn-primary-text: #ffffff;
   --btn-primary-border: #9a3412;
@@ -2417,7 +2417,8 @@
   transform-origin: center;
 }
 
-.status-complete .ui-progress-spinner {
+.status-complete .ui-progress-spinner,
+.status-error .ui-progress-spinner {
   display: none;
 }
 

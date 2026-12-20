@@ -476,18 +476,20 @@ function assembleExampleDirectory(exampleName, exampleBuildRoot) {
     if (!sourceManifest) {
       const promptContent = readFileSync(sourcePromptPath, 'utf8');
       const extractedPermissions = extractPermissionsFromPrompt(promptContent);
-      if (extractedPermissions.length > 0) {
-        const titleCaseName = exampleName
-          .split('-')
-          .filter(Boolean)
-          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-          .join(' ');
-        sourceManifest = {
-          name: titleCaseName,
-          description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
-          permissions: extractedPermissions,
-        };
-      }
+      const titleCaseName = exampleName
+        .split('-')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      const needsAllUrls = extractedPermissions.some(
+        (p) => p === 'scripting' || p === 'webNavigation' || p === 'cookies',
+      );
+      sourceManifest = {
+        name: titleCaseName,
+        description: `Standalone ${titleCaseName} Chrome Extension built with prompt-in-a-box.`,
+        ...(extractedPermissions.length > 0 ? { permissions: extractedPermissions } : {}),
+        host_permissions: needsAllUrls ? ['<all_urls>'] : [],
+      };
     }
 
     const mergedManifest = mergeExampleManifest(templateManifest, sourceManifest, exampleName);

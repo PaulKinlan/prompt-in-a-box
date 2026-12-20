@@ -169,6 +169,34 @@ export function getActiveRunMeta(): ActiveRunMeta | null {
   return null;
 }
 
+let logPersistTimer: ReturnType<typeof setTimeout> | null = null;
+const LOG_PERSIST_DEBOUNCE_MS = 350;
+
+async function persistLiveLogsNow(): Promise<void> {
+  if (logPersistTimer !== null) {
+    clearTimeout(logPersistTimer);
+    logPersistTimer = null;
+  }
+  try {
+    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
+      await chrome.storage.local.set({
+        [LIVE_LOGS_KEY]: inMemoryLogs.slice(-60),
+        [RUN_STATUS_KEY]: { ...currentLiveStatus },
+      });
+    });
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function scheduleLiveLogsPersist(): void {
+  if (logPersistTimer !== null) return;
+  logPersistTimer = setTimeout(() => {
+    logPersistTimer = null;
+    void persistLiveLogsNow();
+  }, LOG_PERSIST_DEBOUNCE_MS);
+}
+
 /**
  * Aborts any currently executing agent run immediately via its AbortController.
  */
@@ -194,24 +222,7 @@ export async function abortActiveRun(): Promise<boolean> {
     updatedAt: Date.now(),
   };
 
-  try {
-    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
-      await chrome.storage.local.set({ [RUN_STATUS_KEY]: { ...currentLiveStatus } });
-    });
-  } catch {
-    // Ignore
-  }
-
-  void emitAgentLog(
-    {
-      runId: meta.runId,
-      channel: 'error',
-      title: 'Run stopped by user',
-      body: 'Execution aborted via user stop request.',
-    },
-    'Stopped',
-  );
-
+  await persistLiveLogsNow();
   return true;
 }
 
@@ -378,10 +389,15 @@ export async function emitAgentLog(
     inMemoryLogs.shift();
   }
 
-  // 3. Update live status
+  // 3. Update live status (preserving contextSummary and trigger from registerActiveRun/updateActiveRunContext)
   if (statusText || storedEvent.channel === 'run-start' || storedEvent.channel === 'run-complete' || storedEvent.channel === 'error') {
     const isActive = storedEvent.channel !== 'run-complete' && storedEvent.channel !== 'error';
+    const preserveMeta = currentLiveStatus.runId === storedEvent.runId;
     currentLiveStatus = {
+      ...(preserveMeta && currentLiveStatus.trigger ? { trigger: currentLiveStatus.trigger } : {}),
+      ...(preserveMeta && currentLiveStatus.contextSummary
+        ? { contextSummary: currentLiveStatus.contextSummary }
+        : {}),
       active: isActive,
       runId: storedEvent.runId,
       step: storedEvent.step,
@@ -390,19 +406,7 @@ export async function emitAgentLog(
     };
   }
 
-  // 4. Persist to storage serially so earlier active:true writes cannot clobber final active:false writes
-  try {
-    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
-      await chrome.storage.local.set({
-        [LIVE_LOGS_KEY]: inMemoryLogs.slice(-60),
-        [RUN_STATUS_KEY]: { ...currentLiveStatus },
-      });
-    });
-  } catch {
-    // Ignore storage issues
-  }
-
-  // 5. Broadcast in real time to all open windows (popup, sidepanel, options)
+  // 4. Broadcast in real time to all open windows (popup, sidepanel, options)
   try {
     chrome.runtime
       .sendMessage({
@@ -415,6 +419,17 @@ export async function emitAgentLog(
     // Ignore if no listeners open
   }
 
+  // 5. Persist to storage: immediately on terminal/start events, debounced otherwise
+  const isImmediatePersist =
+    storedEvent.channel === 'run-start' ||
+    storedEvent.channel === 'run-complete' ||
+    storedEvent.channel === 'error';
+  if (isImmediatePersist) {
+    await persistLiveLogsNow();
+  } else {
+    scheduleLiveLogsPersist();
+  }
+
   return storedEvent;
 }
 
@@ -424,6 +439,9 @@ export async function emitAgentLog(
  * caused by extension restarts or killed service workers are cleanly reset.
  */
 export async function getLiveLogs(): Promise<{ logs: AgentLogEvent[]; status: RunLiveStatus }> {
+  if (logPersistTimer !== null) {
+    await persistLiveLogsNow();
+  }
   try {
     const data = await chrome.storage.local.get([LIVE_LOGS_KEY, RUN_STATUS_KEY]);
     const logs = (data[LIVE_LOGS_KEY] || inMemoryLogs) as AgentLogEvent[];
@@ -453,16 +471,7 @@ export async function clearLiveLogs(): Promise<void> {
     statusText: 'Idle',
     updatedAt: Date.now(),
   };
-  try {
-    await withKeyLock(LOGGER_STORAGE_LOCK, async () => {
-      await chrome.storage.local.set({
-        [LIVE_LOGS_KEY]: [],
-        [RUN_STATUS_KEY]: { ...currentLiveStatus },
-      });
-    });
-  } catch {
-    // Ignore
-  }
+  await persistLiveLogsNow();
 }
 
 function extractPayloadSystemPrompt(payload: unknown): string | undefined {
@@ -579,10 +588,11 @@ export function createRunStreamLogger(runId: string) {
   let loggedSystemPrompt = false;
   let reasoningBuffer = '';
   let textBuffer = '';
-  let toolArgsBuffer = '';
   let lastStreamBroadcast = 0;
 
   function broadcastStreamDelta(kind: 'reasoning' | 'text' | 'plan', delta: string, fullText: string) {
+    const cappedFull =
+      fullText.length > 4000 ? `…${fullText.slice(-4000)}` : fullText;
     try {
       chrome.runtime
         .sendMessage({
@@ -591,7 +601,7 @@ export function createRunStreamLogger(runId: string) {
           step: currentStep,
           kind,
           delta,
-          fullText,
+          fullText: cappedFull,
         })
         .catch(() => {});
     } catch {
@@ -636,7 +646,6 @@ export function createRunStreamLogger(runId: string) {
   function flushAll() {
     flushReasoning();
     flushText();
-    toolArgsBuffer = '';
   }
 
   return {
@@ -680,7 +689,6 @@ export function createRunStreamLogger(runId: string) {
           } else if (ame.type === 'toolcall_delta') {
             const delta = ame.delta || '';
             if (delta) {
-              toolArgsBuffer += delta;
               const now = Date.now();
               if (now - lastStreamBroadcast > 300) {
                 lastStreamBroadcast = now;

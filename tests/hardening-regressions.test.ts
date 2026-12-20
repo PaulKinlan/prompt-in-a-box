@@ -77,6 +77,17 @@ describe('CSS sanitizer & audit policy hardening', () => {
 
     const grad = sanitizeCssGradient('linear-gradient(135deg, rgba(10, 20, 30, 0.5), #ffffff)');
     assert.equal(grad, 'linear-gradient(135deg, rgba(10, 20, 30, 0.5), #ffffff)');
+
+    // Reject CSS backslash escapes and unvalidated --ui-* custom properties
+    const escapedUrl = sanitizeCustomCss('.card { background: \\75 rl(https://evil.example/a.png); }', 'config');
+    assert.equal(escapedUrl, '');
+    const customVarUrl = sanitizeCustomCss('.ui-container { --ui-bg-gradient: url(https://evil.example/leak); }', 'config');
+    assert.equal(customVarUrl, '');
+    const customVarEsc = sanitizeCustomCss('.ui-container { --ui-bg-gradient: \\75 rl(https://evil.example/leak); }', 'config');
+    assert.equal(customVarEsc, '');
+    const safeCustomVar = sanitizeCustomCss('.ui-container { --ui-radius: 12px; --ui-card-opacity: 0.9; }', 'config');
+    assert.ok(safeCustomVar.includes('--ui-radius: 12px'));
+    assert.ok(safeCustomVar.includes('--ui-card-opacity: 0.9'));
   });
 
   it('gates get-audit-index and get-audit-entry on ui.showAuditLog', () => {

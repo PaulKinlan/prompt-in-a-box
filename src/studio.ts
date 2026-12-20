@@ -1241,7 +1241,7 @@ function updateLiveUiPreview(): void {
 
   if (!previewRenderer) {
     container.innerHTML = '';
-    previewRenderer = new UIRenderer(container, 'studio-preview');
+    previewRenderer = new UIRenderer(container, 'studio-preview', { interactiveMode: 'preview' });
   }
   previewRenderer.render(schema);
 }

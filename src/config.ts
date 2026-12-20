@@ -338,149 +338,169 @@ export const DEFAULT_STATIC_CONFIG: Required<Omit<ExtensionConfig, 'agentSetting
 };
 
 let cachedStaticConfig: ExtensionConfig | null = null;
+let inflightStaticConfig: Promise<ExtensionConfig> | null = null;
+
+export function resetStaticConfigCache(): void {
+  cachedStaticConfig = null;
+  inflightStaticConfig = null;
+}
 
 export async function getExtensionConfig(): Promise<ExtensionConfig> {
   if (cachedStaticConfig) return cachedStaticConfig;
-  try {
-    const url = chrome.runtime.getURL('config.json');
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = (await res.json()) as ExtensionConfig;
-      const featureKeys = [
-        'showAgentUI',
-        'showAuditUI',
-        'showProviderSelector',
-        'showModelSelector',
-        'showProviderTools',
-        'showPermissionsManager',
-        'showSchedule',
-        'showAuditLog',
-        'allowExportAudit',
-        'allowClearAudit',
-        'allowSidePanel',
-        'allowArtifacts',
-        'allowManualRun',
-      ] as const;
+  if (inflightStaticConfig) return inflightStaticConfig;
 
-      const rawUi = data.ui || {};
-      const rawFeatures = data.features || {};
-      const resolvedFeatures: Record<string, boolean> = {};
+  inflightStaticConfig = (async () => {
+    let loadedOk = false;
+    try {
+      const url = chrome.runtime.getURL('config.json');
+      const isNodeNonHttp =
+        typeof process !== 'undefined' &&
+        Boolean(process.versions?.node) &&
+        !/^https?:/i.test(url);
+      if (!isNodeNonHttp) {
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = (await res.json()) as ExtensionConfig;
+          const featureKeys = [
+            'showAgentUI',
+            'showAuditUI',
+            'showProviderSelector',
+            'showModelSelector',
+            'showProviderTools',
+            'showPermissionsManager',
+            'showSchedule',
+            'showAuditLog',
+            'allowExportAudit',
+            'allowClearAudit',
+            'allowSidePanel',
+            'allowArtifacts',
+            'allowManualRun',
+          ] as const;
 
-      for (const k of featureKeys) {
-        if (rawUi[k] === false || rawFeatures[k] === false) {
-          resolvedFeatures[k] = false;
-        } else if (rawUi[k] !== undefined) {
-          resolvedFeatures[k] = Boolean(rawUi[k]);
-        } else if (rawFeatures[k] !== undefined) {
-          resolvedFeatures[k] = Boolean(rawFeatures[k]);
-        } else {
-          resolvedFeatures[k] = DEFAULT_UI_CONFIG[k];
+          const rawUi = data.ui || {};
+          const rawFeatures = data.features || {};
+          const resolvedFeatures: Record<string, boolean> = {};
+
+          for (const k of featureKeys) {
+            if (rawUi[k] === false || rawFeatures[k] === false) {
+              resolvedFeatures[k] = false;
+            } else if (rawUi[k] !== undefined) {
+              resolvedFeatures[k] = Boolean(rawUi[k]);
+            } else if (rawFeatures[k] !== undefined) {
+              resolvedFeatures[k] = Boolean(rawFeatures[k]);
+            } else {
+              resolvedFeatures[k] = DEFAULT_UI_CONFIG[k];
+            }
+          }
+
+          const hasExplicitAuditUI =
+            data.showAuditUI !== undefined ||
+            rawUi.showAuditUI !== undefined ||
+            rawFeatures.showAuditUI !== undefined;
+          if (data.showAuditUI === false || rawUi.showAuditUI === false || rawFeatures.showAuditUI === false) {
+            resolvedFeatures.showAuditUI = false;
+          } else if (data.showAuditUI !== undefined) {
+            resolvedFeatures.showAuditUI = Boolean(data.showAuditUI);
+          }
+
+          const hasExplicitAgentUI =
+            data.showAgentUI !== undefined ||
+            rawUi.showAgentUI !== undefined ||
+            rawFeatures.showAgentUI !== undefined;
+          if (data.showAgentUI === false || rawUi.showAgentUI === false || rawFeatures.showAgentUI === false) {
+            resolvedFeatures.showAgentUI = false;
+          } else if (data.showAgentUI !== undefined) {
+            resolvedFeatures.showAgentUI = Boolean(data.showAgentUI);
+          } else if (!hasExplicitAgentUI && hasExplicitAuditUI) {
+            resolvedFeatures.showAgentUI = resolvedFeatures.showAuditUI;
+          }
+
+          cachedStaticConfig = {
+            ...DEFAULT_STATIC_CONFIG,
+            ...data,
+            prompt: data.prompt ?? DEFAULT_STATIC_CONFIG.prompt,
+            pack_hash: data.pack_hash ?? '',
+            providers: { ...DEFAULT_STATIC_CONFIG.providers, ...(data.providers || {}) },
+            models: {
+              ...DEFAULT_STATIC_CONFIG.models,
+              ...(data.models || {}),
+              allowed: {
+                ...DEFAULT_STATIC_CONFIG.models.allowed,
+                ...((data.models && data.models.allowed) || {}),
+              },
+            },
+            schedule: { ...DEFAULT_STATIC_CONFIG.schedule, ...(data.schedule || {}) },
+            providerTools: {
+              ...DEFAULT_STATIC_CONFIG.providerTools,
+              ...(data.providerTools || {}),
+            },
+            ui: {
+              ...DEFAULT_UI_CONFIG,
+              ...rawUi,
+              ...resolvedFeatures,
+            },
+            agentSettings: data.agentSettings ?? null,
+            features: {
+              ...DEFAULT_STATIC_CONFIG.features,
+              ...rawFeatures,
+              ...resolvedFeatures,
+            },
+          };
+          loadedOk = true;
+          return cachedStaticConfig;
         }
       }
+    } catch (err) {
+      console.warn('[config] Failed to load config.json, checking legacy manifest fallback:', err);
+    }
 
-      // Resolve showAuditUI independently
-      const hasExplicitAuditUI =
-        data.showAuditUI !== undefined ||
-        rawUi.showAuditUI !== undefined ||
-        rawFeatures.showAuditUI !== undefined;
-      if (data.showAuditUI === false || rawUi.showAuditUI === false || rawFeatures.showAuditUI === false) {
-        resolvedFeatures.showAuditUI = false;
-      } else if (data.showAuditUI !== undefined) {
-        resolvedFeatures.showAuditUI = Boolean(data.showAuditUI);
-      }
-
-      // Resolve showAgentUI independently; fall back to showAuditUI only when showAgentUI is unset
-      const hasExplicitAgentUI =
-        data.showAgentUI !== undefined ||
-        rawUi.showAgentUI !== undefined ||
-        rawFeatures.showAgentUI !== undefined;
-      if (data.showAgentUI === false || rawUi.showAgentUI === false || rawFeatures.showAgentUI === false) {
-        resolvedFeatures.showAgentUI = false;
-      } else if (data.showAgentUI !== undefined) {
-        resolvedFeatures.showAgentUI = Boolean(data.showAgentUI);
-      } else if (!hasExplicitAgentUI && hasExplicitAuditUI) {
-        resolvedFeatures.showAgentUI = resolvedFeatures.showAuditUI;
-      }
-
-      cachedStaticConfig = {
-        ...DEFAULT_STATIC_CONFIG,
-        ...data,
-        prompt: data.prompt ?? DEFAULT_STATIC_CONFIG.prompt,
-        pack_hash: data.pack_hash ?? '',
-        providers: { ...DEFAULT_STATIC_CONFIG.providers, ...(data.providers || {}) },
-        models: {
-          ...DEFAULT_STATIC_CONFIG.models,
-          ...(data.models || {}),
-          allowed: {
-            ...DEFAULT_STATIC_CONFIG.models.allowed,
-            ...((data.models && data.models.allowed) || {}),
+    // Legacy fallback: check manifest.prompt_in_a_box if config.json is missing or failed
+    try {
+      const manifest = typeof chrome !== 'undefined' && chrome.runtime?.getManifest
+        ? (chrome.runtime.getManifest() as chrome.runtime.Manifest & {
+            prompt_in_a_box?: {
+              prompt?: string;
+              pack_hash?: string;
+              alarm_minutes?: number;
+              default_provider?: Provider;
+              default_model?: string;
+            };
+          })
+        : null;
+      const legacy = manifest?.prompt_in_a_box;
+      if (legacy) {
+        const legacyCfg: ExtensionConfig = {
+          ...DEFAULT_STATIC_CONFIG,
+          prompt: legacy.prompt || 'prompt.md',
+          pack_hash: legacy.pack_hash || '',
+          providers: {
+            ...DEFAULT_STATIC_CONFIG.providers,
+            default: legacy.default_provider || DEFAULT_STATIC_CONFIG.providers.default,
           },
-        },
-        schedule: { ...DEFAULT_STATIC_CONFIG.schedule, ...(data.schedule || {}) },
-        providerTools: {
-          ...DEFAULT_STATIC_CONFIG.providerTools,
-          ...(data.providerTools || {}),
-        },
-        ui: {
-          ...DEFAULT_UI_CONFIG,
-          ...rawUi,
-          ...resolvedFeatures,
-        },
-        agentSettings: data.agentSettings ?? null,
-        features: {
-          ...DEFAULT_STATIC_CONFIG.features,
-          ...rawFeatures,
-          ...resolvedFeatures,
-        },
-      };
-      return cachedStaticConfig;
+          models: {
+            ...DEFAULT_STATIC_CONFIG.models,
+            default: legacy.default_model || DEFAULT_STATIC_CONFIG.models.default,
+          },
+          schedule: {
+            ...DEFAULT_STATIC_CONFIG.schedule,
+            defaultAlarmMinutes: typeof legacy.alarm_minutes === 'number'
+              ? legacy.alarm_minutes
+              : DEFAULT_STATIC_CONFIG.schedule.defaultAlarmMinutes,
+          },
+        };
+        if (loadedOk) cachedStaticConfig = legacyCfg;
+        return legacyCfg;
+      }
+    } catch (err) {
+      console.warn('[config] Failed to read manifest legacy fallback:', err);
     }
-  } catch (err) {
-    console.warn('[config] Failed to load config.json, checking legacy manifest fallback:', err);
-  }
 
-  // Legacy fallback: check manifest.prompt_in_a_box if config.json is missing or failed
-  try {
-    const manifest = typeof chrome !== 'undefined' && chrome.runtime?.getManifest
-      ? (chrome.runtime.getManifest() as chrome.runtime.Manifest & {
-          prompt_in_a_box?: {
-            prompt?: string;
-            pack_hash?: string;
-            alarm_minutes?: number;
-            default_provider?: Provider;
-            default_model?: string;
-          };
-        })
-      : null;
-    const legacy = manifest?.prompt_in_a_box;
-    if (legacy) {
-      cachedStaticConfig = {
-        ...DEFAULT_STATIC_CONFIG,
-        prompt: legacy.prompt || 'prompt.md',
-        pack_hash: legacy.pack_hash || '',
-        providers: {
-          ...DEFAULT_STATIC_CONFIG.providers,
-          default: legacy.default_provider || DEFAULT_STATIC_CONFIG.providers.default,
-        },
-        models: {
-          ...DEFAULT_STATIC_CONFIG.models,
-          default: legacy.default_model || DEFAULT_STATIC_CONFIG.models.default,
-        },
-        schedule: {
-          ...DEFAULT_STATIC_CONFIG.schedule,
-          defaultAlarmMinutes: typeof legacy.alarm_minutes === 'number'
-            ? legacy.alarm_minutes
-            : DEFAULT_STATIC_CONFIG.schedule.defaultAlarmMinutes,
-        },
-      };
-      return cachedStaticConfig;
-    }
-  } catch (err) {
-    console.warn('[config] Failed to read manifest legacy fallback:', err);
-  }
+    return DEFAULT_STATIC_CONFIG;
+  })().finally(() => {
+    inflightStaticConfig = null;
+  });
 
-  cachedStaticConfig = DEFAULT_STATIC_CONFIG;
-  return cachedStaticConfig;
+  return inflightStaticConfig;
 }
 
 export const getStaticConfig = getExtensionConfig;
@@ -565,28 +585,41 @@ export async function getConfig(): Promise<Config> {
   const m = manifest.prompt_in_a_box ?? {};
   const baseStaticCfg = await getStaticConfig();
 
-  let staticCfg: StaticConfig = baseStaticCfg;
-  if (baseStaticCfg.ui?.showStudio === true) {
-    const overrideRes = await chrome.storage.local.get('studioLiveOverride');
-    const liveOverride = overrideRes.studioLiveOverride as StudioLiveOverride | undefined;
-    if (liveOverride?.enabled && liveOverride.config) {
-      staticCfg = {
-        ...baseStaticCfg,
-        ...liveOverride.config,
-        ui: { ...(baseStaticCfg.ui || {}), ...(liveOverride.config.ui || {}) },
-        features: { ...(baseStaticCfg.features || {}), ...(liveOverride.config.features || {}) },
-      };
-    }
-  }
-
-  const stored = await chrome.storage.local.get([
+  const storageKeys = [
     'provider',
     'model',
     'alarmMinutes',
     'keys',
     'onboarded',
     'disabledProviderTools',
-  ]);
+    ...(baseStaticCfg.ui?.showStudio === true ? ['studioLiveOverride'] : []),
+  ];
+  const stored = await chrome.storage.local.get(storageKeys);
+
+  let staticCfg: StaticConfig = baseStaticCfg;
+  if (baseStaticCfg.ui?.showStudio === true) {
+    const liveOverride = stored.studioLiveOverride as StudioLiveOverride | undefined;
+    if (liveOverride?.enabled && liveOverride.config) {
+      const ov = liveOverride.config;
+      staticCfg = {
+        ...baseStaticCfg,
+        ...ov,
+        providers: { ...(baseStaticCfg.providers || {}), ...(ov.providers || {}) },
+        models: {
+          ...(baseStaticCfg.models || {}),
+          ...(ov.models || {}),
+          allowed: {
+            ...(baseStaticCfg.models?.allowed || {}),
+            ...(ov.models?.allowed || {}),
+          },
+        },
+        schedule: { ...(baseStaticCfg.schedule || {}), ...(ov.schedule || {}) },
+        providerTools: { ...(baseStaticCfg.providerTools || {}), ...(ov.providerTools || {}) },
+        ui: { ...(baseStaticCfg.ui || {}), ...(ov.ui || {}) },
+        features: { ...(baseStaticCfg.features || {}), ...(ov.features || {}) },
+      };
+    }
+  }
 
   // Determine allowed providers from static configuration.
   const allowedProviders = (staticCfg.providers?.allowed && staticCfg.providers.allowed.length > 0)
@@ -603,15 +636,20 @@ export async function getConfig(): Promise<Config> {
     provider = allowedProviders.includes(candidate) ? candidate : allowedProviders[0];
   }
 
-  // Determine allowed models for the active provider.
+  // Determine allowed models for the active provider without sending another provider's default model ID.
   const providerModels = staticCfg.models?.allowed?.[provider] ?? PROVIDER_MODELS[provider] ?? [PROVIDER_DEFAULTS[provider].model];
-  const defaultModel = staticCfg.models?.default || m.default_model || PROVIDER_DEFAULTS[provider].model;
+  const staticDefaultModel = staticCfg.models?.default || m.default_model;
+  const staticDefaultMatchesProvider =
+    Boolean(staticDefaultModel) &&
+    (provider === (staticCfg.providers?.default ?? m.default_provider ?? FALLBACKS.provider) ||
+      providerModels.includes(staticDefaultModel!));
+  const defaultModel = staticDefaultMatchesProvider
+    ? staticDefaultModel!
+    : (providerModels[0] || PROVIDER_DEFAULTS[provider].model);
 
   let model: string;
   if (staticCfg.models?.lockModel) {
-    model = (staticCfg.models.default && providerModels.includes(staticCfg.models.default))
-      ? staticCfg.models.default
-      : defaultModel;
+    model = staticDefaultMatchesProvider ? staticDefaultModel! : defaultModel;
   } else if (staticCfg.models?.allowCustomModelInput === false) {
     const candidate = (stored.model as string) ?? defaultModel;
     model = providerModels.includes(candidate) ? candidate : providerModels[0];

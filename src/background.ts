@@ -73,6 +73,7 @@ import {
   getPendingBootstrap,
   clearPendingBootstrap,
   activateStartupCooldown,
+  isInStartupCooldown,
   checkEventRunCircuitBreaker,
   startServiceWorkerKeepalive,
 } from './lifecycle';
@@ -452,22 +453,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     prevHits.push(now);
     contentScriptTabTimestamps.set(tabId, prevHits);
 
+    const sanitizeContentPayload = (val: unknown, depth = 0): unknown => {
+      if (typeof val === 'string') return sanitizeUntrustedText(val, 2000);
+      if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean') return val;
+      if (depth >= 4) return '[max depth]';
+      if (Array.isArray(val)) return val.slice(0, 50).map((item) => sanitizeContentPayload(item, depth + 1));
+      if (typeof val === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+          out[sanitizeUntrustedText(k, 128)] = sanitizeContentPayload(v, depth + 1);
+        }
+        return out;
+      }
+      return undefined;
+    };
+
     const safeChannel = sanitizeUntrustedText(rawMsg.channel, 64);
     const safePayload = {
       channel: safeChannel,
       tabId: sender.tab?.id ?? null,
       url: sanitizeUntrustedText(sender.tab?.url || sender.url || '', 300),
-      data: safeData,
+      data: sanitizeContentPayload(safeData),
     };
     (async () => {
       try {
+        const shouldWake = rawMsg.wakeNow === true && !(await isInStartupCooldown());
         await enqueueEvent({
           at: now,
           source: 'contentScript.message',
-          triggersRun: rawMsg.wakeNow === true,
+          triggersRun: shouldWake,
           payload: safePayload,
         });
-        if (rawMsg.wakeNow === true) {
+        if (shouldWake) {
           void triggerRun();
         }
         sendResponse({ ok: true, queued: true });
@@ -751,6 +769,32 @@ async function executeRun(
     cfgModel = cfg.model;
     const apiKey = activeKey(cfg);
 
+    if (!apiKey) {
+      const entry: AuditEntry = {
+        runId,
+        startedAt,
+        finishedAt: Date.now(),
+        trigger,
+        status: 'skipped',
+        provider: cfg.provider,
+        model: cfg.model,
+        summary: `skipped: no ${cfg.provider} API key configured (open the options page to set one)`,
+        toolCalls: [],
+        tokens: { input: 0, output: 0, estimatedCost: 0 },
+      };
+      await writeAudit(entry);
+      void emitAgentLog(
+        {
+          runId,
+          channel: 'error',
+          title: `Run skipped: No ${cfg.provider} API key configured`,
+          body: 'Please open extension settings to configure an API key.',
+        },
+        'Missing API key',
+      );
+      return entry;
+    }
+
     if (trigger === 'event') {
       const cb = await checkEventRunCircuitBreaker({ maxRuns: 12, windowMs: 5 * 60_000 });
       if (!cb.allowed) {
@@ -787,40 +831,18 @@ async function executeRun(
       void chrome.storage.local.set({ [LAST_SCHEDULED_RUN_KEY]: startedAt }).catch(() => {});
     }
 
-    if (!apiKey) {
-      const entry: AuditEntry = {
-        runId,
-        startedAt,
-        finishedAt: Date.now(),
-        trigger,
-        status: 'skipped',
-        provider: cfg.provider,
-        model: cfg.model,
-        summary: `skipped: no ${cfg.provider} API key configured (open the options page to set one)`,
-        toolCalls: [],
-        tokens: { input: 0, output: 0, estimatedCost: 0 },
-      };
-      await writeAudit(entry);
-      void emitAgentLog(
-        {
-          runId,
-          channel: 'error',
-          title: `Run skipped: No ${cfg.provider} API key configured`,
-          body: 'Please open extension settings to configure an API key.',
-        },
-        'Missing API key',
-      );
-      return entry;
-    }
-
     keepalive = startServiceWorkerKeepalive(abortController);
     const basePrompt = await loadPrompt();
-    const customTools = await buildToolSet(basePrompt);
-    const codeModeTools = await buildCodeModeToolSet(basePrompt);
+    const scopingText = customUserMessage ? `${basePrompt}\n${customUserMessage}` : basePrompt;
+    const [customTools, codeModeTools] = await Promise.all([
+      buildToolSet(scopingText),
+      buildCodeModeToolSet(scopingText),
+    ]);
     const agentTools = toPiAgentTools(customTools);
-    const codeModePrompt = await buildRuntimeCodeModePrompt(codeModeTools);
+    // Pass scoped tools (not all 70+) into the system prompt to avoid token bloat
+    const codeModePrompt = await buildRuntimeCodeModePrompt(customTools);
     const prompt = codeModePrompt ? `${basePrompt}\n\n${codeModePrompt}` : basePrompt;
-    const pendingByName = new Map<string, Array<{ at: number; args: unknown }>>();
+    const pendingByCallId = new Map<string, { at: number; args: unknown }>();
 
     setActiveRunToolContext({
       runId,
@@ -834,7 +856,7 @@ async function executeRun(
       trigger,
       customUserMessage,
       basePrompt,
-      { dryRun: isDryRun },
+      { dryRun: isDryRun, cfg },
     );
     updateActiveRunContext(runToken, contextSummary);
 
@@ -865,10 +887,7 @@ async function executeRun(
         }
         recordToolMutationFromCall(event.toolName, event.args);
         streamLogger?.flush();
-        const key = `${event.step}:${event.toolName}`;
-        const queue = pendingByName.get(key) ?? [];
-        queue.push({ at: Date.now(), args: event.args });
-        pendingByName.set(key, queue);
+        pendingByCallId.set(event.toolCallId, { at: Date.now(), args: event.args });
         void emitAgentLog(
           {
             runId,
@@ -883,17 +902,14 @@ async function executeRun(
       },
       onPostToolUse: async (event) => {
         streamLogger?.flush();
-        const key = `${event.step}:${event.toolName}`;
-        const queue = pendingByName.get(key);
-        const pending = queue?.shift();
-        if (queue && queue.length === 0) {
-          pendingByName.delete(key);
-        }
-        recordToolMutationFromCall(event.toolName, pending?.args ?? event.args, event.result);
+        const pending = pendingByCallId.get(event.toolCallId);
+        pendingByCallId.delete(event.toolCallId);
+        const callArgs = event.args !== undefined ? event.args : pending?.args;
+        recordToolMutationFromCall(event.toolName, callArgs, event.result);
         toolCalls.push({
           at: pending?.at ?? Date.now(),
           name: event.toolName,
-          args: pending?.args ?? event.args,
+          args: callArgs,
           durationMs: event.durationMs,
           result: event.result,
         });
@@ -1000,7 +1016,9 @@ async function executeRun(
       status: 'ok',
       provider: cfg.provider,
       model: cfg.model,
-      summary: (result.text || '').slice(0, 200) || '(no output)',
+      summary:
+        (result.text || '').slice(0, 200) ||
+        (result.hitMaxIterations ? `(reached max iterations: ${result.steps} steps)` : '(no output)'),
       finalText: result.text,
       steps: result.steps,
       toolCalls,
@@ -1180,7 +1198,10 @@ function shouldPreInjectTabContext(
   if (!combined.trim()) return true;
   // Strip ```ui ... ``` blocks so UI labels alone don't force tab dumps
   const stripped = combined.replace(/```ui[\s\S]*?```/gi, '');
-  return /\b(tab_list|tab_group|tab_read|tab_close|tab_move|tab_pin|tab_mute|tab_open|tab_focus|tab_navigate|tab_screenshot|chrome\.tabs|chrome\.tabGroups|chrome\.windows|open tabs|browser tabs|active tab|tab group|workspace_diagnostic)\b/i.test(
+  if (customUserMessage && /omnibox/i.test(customUserMessage) && !/\b(tabs?|groups?|windows?)\b/i.test(customUserMessage)) {
+    return false;
+  }
+  return /\b(tab_list|tab_group|tab_close|tab_move|tab_pin|tab_mute|chrome\.tabs|chrome\.tabGroups|chrome\.windows|open tabs|browser tabs|all tabs|tab group|workspace_diagnostic)\b/i.test(
     stripped,
   );
 }
@@ -1189,9 +1210,9 @@ async function composeUserMessage(
   trigger: AuditEntry['trigger'],
   customUserMessage?: string,
   basePrompt?: string,
-  options?: { dryRun?: boolean },
+  options?: { dryRun?: boolean; cfg?: Config },
 ): Promise<{ userMessage: string; contextSummary: RunContextSummary }> {
-  const cfg = await getConfig();
+  const cfg = options?.cfg ?? (await getConfig());
 
   const bootstrapHint =
     trigger === 'install'
@@ -1301,6 +1322,12 @@ async function composeUserMessage(
       contextSummary.sampleDomains = Array.from(new Set(compactTabs.map((t) => t.domain).filter(Boolean))).slice(0, 4);
 
       if (activePerms.has('tabGroups') && chrome.tabGroups?.query) {
+        const groupCounts = new Map<number, number>();
+        for (const t of compactTabs) {
+          if (t.groupId !== undefined && t.groupId !== -1) {
+            groupCounts.set(t.groupId, (groupCounts.get(t.groupId) ?? 0) + 1);
+          }
+        }
         const allGroups = await chrome.tabGroups.query({});
         const compactGroups = allGroups.map((g) => ({
           id: g.id,
@@ -1308,7 +1335,7 @@ async function composeUserMessage(
           title: sanitizeUntrustedText(g.title || '', 80),
           color: g.color,
           collapsed: g.collapsed,
-          tabCount: compactTabs.filter((t) => t.groupId === g.id).length,
+          tabCount: groupCounts.get(g.id) ?? 0,
         }));
         browserStateChunks.push(
           `Current tab groups (${compactGroups.length}):\n\`\`\`json\n${JSON.stringify(compactGroups)}\n\`\`\``,
@@ -1566,6 +1593,8 @@ async function testProvider(patch: Partial<Config>): Promise<AuditEntry> {
   }
 }
 
+const cachedBundledPrompts = new Map<string, string>();
+
 async function loadPrompt(): Promise<string> {
   const baseStaticCfg = await getStaticConfig().catch(() => null);
   if (baseStaticCfg?.ui?.showStudio === true) {
@@ -1580,10 +1609,16 @@ async function loadPrompt(): Promise<string> {
     }
   }
   const promptPath = resolvePromptPath(baseStaticCfg);
+  const cached = cachedBundledPrompts.get(promptPath);
+  if (cached !== undefined) {
+    return cached;
+  }
   const url = chrome.runtime.getURL(promptPath);
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to load ${promptPath}: ${res.status}`);
-  return await res.text();
+  const text = await res.text();
+  cachedBundledPrompts.set(promptPath, text);
+  return text;
 }
 
 function log(...args: unknown[]): void {

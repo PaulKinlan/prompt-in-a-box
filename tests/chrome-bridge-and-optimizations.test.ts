@@ -381,6 +381,51 @@ describe('Universal Chrome MV3 Bridge (src/chrome-bridge.ts)', () => {
     assert.equal(mock._state.syncStore.theme, 'light');
     assert.equal('newKey' in mock._state.syncStore, false);
   });
+
+  it('enforces spec.methods allowlist, blocks event/prototype traversal, and rejects unsafe permission_request origins', async () => {
+    const mock = createMockChrome(['tabs', 'privacy']);
+    (mock as Record<string, unknown>).privacy = {
+      services: {
+        safeBrowsingEnabled: {
+          get: async () => ({ value: true }),
+          set: async () => {
+            throw new Error('safeBrowsingEnabled.set must never be callable');
+          },
+        },
+      },
+    };
+    (mock.tabs as Record<string, unknown>).onUpdated = {
+      addListener: () => {
+        throw new Error('onUpdated.addListener must never be callable');
+      },
+    };
+    (globalThis as { chrome?: unknown }).chrome = mock;
+
+    const sbSet = await invokeChromeApi('privacy.services.safeBrowsingEnabled.set', [{ value: false }]);
+    assert.equal(sbSet.ok, false);
+    assert.match(sbSet.error || '', /not in the allowed methods/i);
+
+    const onUpd = await invokeChromeApi('tabs.onUpdated.addListener', [() => {}]);
+    assert.equal(onUpd.ok, false);
+    assert.match(onUpd.error || '', /event object|blocked/i);
+
+    const protoCall = await invokeChromeApi('tabs.toString', []);
+    assert.equal(protoCall.ok, false);
+
+    // Unsafe origins rejected by permission_request
+    const { permissionRequestPrompt } = await import('../src/tools/chrome-api');
+    const badOriginRes = (await permissionRequestPrompt.execute({
+      permissions: [],
+      origins: ['file:///*', 'chrome://settings/*'],
+      reason: 'test',
+    })) as { ok: boolean; error?: string };
+    assert.equal(badOriginRes.ok, false);
+    assert.match(badOriginRes.error || '', /invalid or unsupported origin/i);
+
+    // Zero-width & Unicode Tag chars stripped by sanitizeUntrustedText
+    const { sanitizeUntrustedText } = await import('../src/security/untrusted');
+    assert.equal(sanitizeUntrustedText('a\u200Bb\uFEFFc\u{E0041}\u{E0042}d'), 'abcd');
+  });
 });
 
 describe('Capabilities inference, Content Script Guard, Prompt Caching & Smart Tool Scoping', () => {
@@ -457,6 +502,23 @@ describe('Capabilities inference, Content Script Guard, Prompt Caching & Smart T
     assert.equal(cached.system[0].cache_control?.type, 'ephemeral');
     assert.equal(cached.tools[0].cache_control, undefined);
     assert.equal(cached.tools[1].cache_control?.type, 'ephemeral');
+
+    // Must not move cache_control onto a deferred placeholder tool
+    const deferredPayload = {
+      model: 'claude-sonnet-5-5',
+      system: [{ type: 'text', text: 'System prompt' }],
+      tools: [
+        { name: 'code_mode', description: 'Run JS', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral', ttl: '1h' } },
+        { name: 'chrome_call', description: 'Call Chrome API', input_schema: { type: 'object' } },
+        { name: '_deferred_placeholder', description: 'placeholder', input_schema: { type: 'object' }, defer_loading: true },
+      ],
+    };
+    const deferredCached = withAnthropicPromptCaching(deferredPayload) as {
+      tools: Array<{ name: string; defer_loading?: boolean; cache_control?: { type: string; ttl?: string } }>;
+    };
+    assert.equal(deferredCached.tools[0].cache_control, undefined);
+    assert.deepEqual(deferredCached.tools[1].cache_control, { type: 'ephemeral', ttl: '1h' });
+    assert.equal(deferredCached.tools[2].cache_control, undefined);
   });
 
   it('scopes LLM tools by prompt while preserving full tool set for code_mode', async () => {

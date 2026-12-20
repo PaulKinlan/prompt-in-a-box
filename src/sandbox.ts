@@ -169,8 +169,30 @@ window.addEventListener('message', async (event) => {
         if (window.parent && window.parent !== window) {
           window.parent.postMessage({ execId, nonce, ...msg }, '*');
         }
-      } catch {
-        // Parent window gone
+      } catch (err) {
+        if (msg.type === 'pib:code-result' && err instanceof Error && err.name === 'DataCloneError') {
+          try {
+            const safeJson = JSON.parse(JSON.stringify(msg.result ?? null));
+            window.parent?.postMessage({ execId, nonce, ...msg, result: safeJson }, '*');
+            return;
+          } catch {
+            // Fall through to structured error
+          }
+          try {
+            window.parent?.postMessage(
+              {
+                execId,
+                nonce,
+                type: 'pib:code-error',
+                ok: false,
+                error: 'code_mode return value is not cloneable (e.g. contains functions, Proxies, or circular refs). Return plain JSON-serializable data.',
+              },
+              '*',
+            );
+          } catch {
+            // Parent window gone
+          }
+        }
       }
     };
 
@@ -234,13 +256,16 @@ window.addEventListener('message', async (event) => {
       });
     };
 
-    // Recursive callable Proxy exposing chrome.<namespace>.<method>(...args)
+    // Recursive callable Proxy exposing chrome.<namespace>.<method>(...args) with memoized children
+    const proxyCache = new Map<string, unknown>();
     const makeChromeProxy = (path: string[] = []): unknown => {
+      const cacheKey = path.join('.');
+      const cached = proxyCache.get(cacheKey);
+      if (cached) return cached;
       const callableTarget = function () {};
-      return new Proxy(callableTarget, {
+      const proxy = new Proxy(callableTarget, {
         get(_target, prop) {
           if (typeof prop === 'symbol') {
-            if (prop === Symbol.toStringTag) return undefined;
             return undefined;
           }
           if (
@@ -262,6 +287,8 @@ window.addEventListener('message', async (event) => {
           return callChromeApi(path.join('.'), argArray);
         },
       });
+      proxyCache.set(cacheKey, proxy);
+      return proxy;
     };
 
     const chromeProxy = makeChromeProxy();
@@ -274,14 +301,21 @@ window.addEventListener('message', async (event) => {
       },
     });
 
-    // Logging sink
+    // Logging sink (safe against circular objects & BigInt)
     const customLog = (...args: unknown[]) => {
       const text = args
-        .map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a)))
+        .map((a) => {
+          if (typeof a !== 'object' || a === null) return String(a);
+          try {
+            return JSON.stringify(a);
+          } catch {
+            return String(a);
+          }
+        })
         .join(' ');
       postToHost({
         type: 'pib:code-log',
-        text,
+        text: text.length > 4000 ? `${text.slice(0, 4000)}…` : text,
       });
     };
 
@@ -312,6 +346,7 @@ window.addEventListener('message', async (event) => {
     }
 
     // Bind convenience global tool identifiers (both snake_case and camelCase)
+    const installedGlobals: string[] = [];
     if (Array.isArray(toolNames)) {
       for (const name of toolNames) {
         const snake = camelToSnake(name);
@@ -320,8 +355,14 @@ window.addEventListener('message', async (event) => {
         scope[snake] = fn;
         scope[camel] = fn;
         try {
-          (window as any)[snake] = fn;
-          (window as any)[camel] = fn;
+          if (!(snake in window)) {
+            (window as any)[snake] = fn;
+            installedGlobals.push(snake);
+          }
+          if (!(camel in window)) {
+            (window as any)[camel] = fn;
+            installedGlobals.push(camel);
+          }
         } catch {
           // ignore
         }
@@ -354,6 +395,13 @@ window.addEventListener('message', async (event) => {
       });
     } finally {
       window.removeEventListener('message', onToolResult);
+      for (const g of installedGlobals) {
+        try {
+          delete (window as any)[g];
+        } catch {
+          // ignore
+        }
+      }
       if (installedWindowChrome) {
         try {
           delete (window as any).chrome;

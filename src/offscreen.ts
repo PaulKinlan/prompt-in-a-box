@@ -36,8 +36,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case 'clipboard-write-text': {
           const text = String(msg.text ?? '');
           let copied = false;
+          const ta = document.createElement('textarea');
           try {
-            const ta = document.createElement('textarea');
             ta.value = text;
             ta.setAttribute('readonly', '');
             ta.style.position = 'fixed';
@@ -48,9 +48,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ta.focus();
             ta.select();
             copied = document.execCommand('copy');
-            ta.remove();
           } catch {
             copied = false;
+          } finally {
+            ta.remove();
           }
           if (!copied && navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(text);
@@ -70,8 +71,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
           }
           if (text === null) {
+            const ta = document.createElement('textarea');
             try {
-              const ta = document.createElement('textarea');
               ta.style.position = 'fixed';
               ta.style.top = '-9999px';
               ta.style.left = '-9999px';
@@ -82,9 +83,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               if (pasted) {
                 text = ta.value;
               }
-              ta.remove();
             } catch {
               text = null;
+            } finally {
+              ta.remove();
             }
           }
           if (text === null) {
@@ -128,8 +130,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             osc.connect(gain);
             gain.connect(ctx.destination);
 
-            await new Promise<void>((resolve) => {
+            await new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => {
+                ctx.close().catch(() => {});
+                reject(new Error('Audio playback timed out'));
+              }, durationMs + 2000);
               osc.onended = () => {
+                clearTimeout(timer);
                 ctx.close().catch(() => {});
                 resolve();
               };
@@ -156,10 +163,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case 'parse-html': {
           const html = String(msg.html ?? '');
           const doc = new DOMParser().parseFromString(html, 'text/html');
+          doc.querySelectorAll('script, style, noscript, template').forEach((el) => el.remove());
           sendResponse({
             ok: true,
             title: doc.title,
-            text: doc.body?.innerText ?? '',
+            text: (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim(),
           });
           return;
         }
@@ -360,7 +368,8 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
         }
 
         case 'pib:code-log': {
-          const text = String(data.text ?? '');
+          if (logs.length >= 500) break;
+          const text = String(data.text ?? '').slice(0, 4000);
           logs.push(text);
           chrome.runtime
             .sendMessage({

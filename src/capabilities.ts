@@ -681,8 +681,6 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
     'commands',
     'omnibox',
     'permissions',
-    'sidePanel',
-    'storage',
     'ai',
   ]);
 
@@ -903,7 +901,13 @@ export function inferPermissionsFromPrompt(options: InferPermissionsOptions): Pe
       }
       try {
         const u = new URL(match.replace(/^\*:\/\//, 'https://'));
-        const hostPattern = `*://*.${u.hostname.replace(/^www\./, '')}/*`;
+        const hostname = u.hostname.replace(/^www\./, '');
+        const isIpOrLocal =
+          hostname === 'localhost' ||
+          hostname.endsWith('.localhost') ||
+          /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) ||
+          hostname.includes(':');
+        const hostPattern = isIpOrLocal ? `*://${hostname}/*` : `*://*.${hostname}/*`;
         foundSpecific.add(hostPattern);
         addHostReason(hostPattern, `Prompt references domain ${u.hostname}`);
       } catch {

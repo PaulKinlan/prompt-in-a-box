@@ -22,17 +22,24 @@ export type ToolRegistry = Record<string, ToolDefinition<any>>;
 /**
  * Defines a Chrome extension tool backed by zero-eval `@earendil-works/pi-schema`.
  */
+function createCoercingValidator<TParams extends Schema>(parameters: TParams) {
+  return compile(parameters, { coerce: true });
+}
+
 export function defineTool<TParams extends Schema>(spec: {
   description: string;
   parameters: TParams;
   execute: (args: Static<TParams>, options?: ToolExecuteOptions) => Promise<unknown>;
 }): ToolDefinition<TParams> {
-  const validator = compile(spec.parameters, { coerce: true });
+  let validator: ReturnType<typeof createCoercingValidator<TParams>> | null = null;
   return {
     description: spec.description,
     parameters: spec.parameters,
     execute: spec.execute,
     validate(args: unknown): ToolValidationResult<Static<TParams>> {
+      if (!validator) {
+        validator = createCoercingValidator(spec.parameters);
+      }
       const parsed = validator.parse(args ?? {});
       if (parsed.ok) {
         return { ok: true, data: parsed.value };

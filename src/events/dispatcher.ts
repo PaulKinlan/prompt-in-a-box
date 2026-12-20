@@ -342,9 +342,13 @@ try {
   });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName === 'local' && (changes.studioLiveOverride || changes[SAVED_SCRIPTS_KEY])) {
+      const seq = ++initSeq;
       initCompleted = false;
       initReady = refreshPromptTriggers().finally(() => {
-        initCompleted = true;
+        if (seq === initSeq) {
+          initCompleted = true;
+          syncListeners(false);
+        }
       });
     }
   });
@@ -352,6 +356,7 @@ try {
   // Not all runtimes support onAdded/onRemoved
 }
 
+let initSeq = 0;
 const activeMap = new Map<string, { source: EventSource; unsubscribe: () => void }>();
 
 function isPermPermitted(perm: string | null): boolean {
@@ -376,7 +381,10 @@ function syncListeners(optimisticTickZero = false): void {
     const permitted = optimisticTickZero
       ? !src.permission || !blockedPerms.has(src.permission)
       : isPermPermitted(src.permission);
-    const shouldSubscribe = permitted && src.isAvailable();
+    const subscribed =
+      optimisticTickZero ||
+      shouldEnqueueEvent(src.id, src.triggersRun, promptSubscription, savedScriptEvents);
+    const shouldSubscribe = permitted && subscribed && src.isAvailable();
     const currentlyActive = activeMap.has(src.id);
 
     if (shouldSubscribe && !currentlyActive) {
@@ -454,6 +462,7 @@ export async function startEvents(
   if (onFastPathEvent) {
     lastFastPathCallback = onFastPathEvent;
   }
+  const seq = ++initSeq;
   initCompleted = false;
   refreshSyncPerms();
 
@@ -467,9 +476,12 @@ export async function startEvents(
   ]).catch(() => {});
 
   await initReady;
+  if (seq !== initSeq) {
+    return;
+  }
   initCompleted = true;
 
-  // Prune any listeners that weren't actually granted or were policy-blocked
+  // Prune any listeners that weren't actually granted, policy-blocked, or unsubscribed
   syncListeners(false);
   console.log(
     '[events] active event sources:',

@@ -381,6 +381,7 @@ async function openViewer(artifactId: string): Promise<void> {
     // Render HTML in a sandboxed iframe.
     const iframe = document.createElement('iframe');
     iframe.id = 'sandbox-frame';
+    iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.src = 'sandbox.html';
     iframe.style.width = '100%';
     iframe.style.height = '500px';
@@ -439,7 +440,13 @@ function downloadOpenArtifact(): void {
   let filename: string;
   if (a.kind === 'image-png' || a.kind === 'image-jpeg') {
     const mime = a.kind === 'image-png' ? 'image/png' : 'image/jpeg';
-    const bin = atob(a.content);
+    let bin: string;
+    try {
+      bin = atob(a.content.replace(/\s+/g, ''));
+    } catch {
+      toast('Invalid or corrupted image payload.', 'error');
+      return;
+    }
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     blob = new Blob([bytes], { type: mime });
@@ -559,6 +566,9 @@ async function applyUIConfig(): Promise<void> {
   }
   if (cfg.ui?.allowDownloadArtifact === false) {
     try { $('v-download').style.display = 'none'; } catch {}
+  }
+  if (cfg.ui?.allowSettingsAccess === false) {
+    try { $('navSettings').style.display = 'none'; } catch {}
   }
 }
 

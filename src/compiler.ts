@@ -64,6 +64,7 @@ export interface ExtensionProjectData {
   oauth2?: Record<string, unknown>;
   content_scripts?: Array<Record<string, unknown>>;
   chrome_url_overrides?: Record<string, unknown>;
+  externally_connectable?: Record<string, unknown>;
   agentSettings?: any[];
   iconBrief?: IconBrief;
   uiConfig?: Record<string, boolean>;
@@ -269,27 +270,37 @@ export async function renderMasterIconCanvas(
 
   const imageUrl = brief?.aiImageDataUrl || brief?.customImageDataUrl;
   if (imageUrl && brief?.mode !== 'vector') {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = imageUrl;
-    await new Promise<void>((resolve, reject) => {
-      if (img.complete) return resolve();
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Failed to load icon image data'));
-    });
+    let sourceImg: CanvasImageSource;
+    if (typeof Image !== 'undefined') {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = imageUrl;
+      await new Promise<void>((resolve, reject) => {
+        if (img.complete) return resolve();
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to load icon image data'));
+      });
+      sourceImg = img;
+    } else if (typeof createImageBitmap === 'function') {
+      const res = await fetch(imageUrl);
+      const blob = await res.blob();
+      sourceImg = await createImageBitmap(blob);
+    } else {
+      throw new Error('No image decoder available in this environment');
+    }
 
     if (brief?.clipSquircle !== false) {
       ctx.save();
       traceSquirclePath(ctx, size);
       ctx.clip();
-      ctx.drawImage(img, 0, 0, size, size);
+      ctx.drawImage(sourceImg, 0, 0, size, size);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.lineWidth = Math.max(1, size * 0.02);
       traceSquirclePath(ctx, size);
       ctx.stroke();
       ctx.restore();
     } else {
-      ctx.drawImage(img, 0, 0, size, size);
+      ctx.drawImage(sourceImg, 0, 0, size, size);
     }
   } else {
     // Render modern gradient squircle scaled to 512x512 master
@@ -516,7 +527,7 @@ export function buildCompiledManifest(
       extension_pages:
         "script-src 'self'; object-src 'none'; frame-src 'self' about: blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com https://api.openai.com;",
       sandbox:
-        "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:;",
+        "sandbox allow-scripts allow-forms; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; child-src 'self'; connect-src 'none'; img-src data: blob:; form-action 'none';",
     },
     permissions: Array.from(corePerms),
     optional_permissions: Array.from(optPerms),
@@ -560,6 +571,14 @@ export function buildCompiledManifest(
     Object.keys(project.chrome_url_overrides).length > 0
   ) {
     manifestData.chrome_url_overrides = project.chrome_url_overrides;
+  }
+
+  if (
+    project.externally_connectable &&
+    typeof project.externally_connectable === 'object' &&
+    Object.keys(project.externally_connectable).length > 0
+  ) {
+    manifestData.externally_connectable = project.externally_connectable;
   }
 
   const baseHostPerms = [
@@ -813,11 +832,12 @@ export async function compileExtensionProject(
     };
   }
 
-  // 3. Compute Content Hash and Auto-Bump Version
+  // 3. Compute Content Hash (excluding version/pack_hash so unchanged re-exports never bump infinitely)
+  const { version: _ignoredVer, pack_hash: _ignoredHash, ...hashableConfig } = baseConfig;
   const rawHashPayload = JSON.stringify({
     name: project.name,
     prompt: project.prompt,
-    config: baseConfig,
+    config: hashableConfig,
     permissions: project.permissions,
     optional_permissions: project.optional_permissions,
     host_permissions: project.host_permissions,
@@ -829,6 +849,7 @@ export async function compileExtensionProject(
     oauth2: project.oauth2,
     content_scripts: project.content_scripts,
     chrome_url_overrides: project.chrome_url_overrides,
+    externally_connectable: project.externally_connectable,
     alarmMinutes: project.alarmMinutes,
     iconBrief: project.iconBrief,
   });

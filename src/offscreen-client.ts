@@ -71,9 +71,17 @@ export async function ensureOffscreen(
   creatingPromise = (async () => {
     try {
       if (await hasOffscreen()) return;
+      const allReasons = Array.from(
+        new Set<chrome.offscreen.Reason>([
+          reason,
+          chrome.offscreen.Reason.IFRAME_SCRIPTING,
+          chrome.offscreen.Reason.CLIPBOARD,
+          chrome.offscreen.Reason.DOM_PARSER,
+        ]),
+      );
       await chrome.offscreen.createDocument({
         url: OFFSCREEN_PATH,
-        reasons: [reason],
+        reasons: allReasons,
         justification:
           'DOM-dependent operations the service worker cannot perform itself (clipboard, HTML parsing, sandboxed iframe execution).',
       });

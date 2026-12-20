@@ -104,23 +104,13 @@ export async function pruneAuditIndex(
   return { kept, evicted };
 }
 
+const SAFE_RUN_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
 /**
  * Append a full audit entry. Writes the detailed record to OPFS and a
  * thin summary to the chrome.storage index, pruning any evicted OPFS files.
  */
 export async function writeAudit(entry: AuditEntry): Promise<void> {
-  try {
-    await opfs.writeText(
-      `${AUDIT_DIR}/${entry.runId}.json`,
-      JSON.stringify(entry, null, 2),
-    );
-  } catch (err) {
-    // OPFS failure shouldn't hide the run from the list. Fall through
-    // to updating the index anyway so the operator at least sees
-    // *something* happened.
-    console.warn('[audit] OPFS write failed, continuing:', err);
-  }
-
   const summary: AuditIndexEntry = {
     runId: entry.runId,
     startedAt: entry.startedAt,
@@ -136,6 +126,18 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
   };
 
   await withKeyLock(AUDIT_INDEX_LOCK, async () => {
+    try {
+      await opfs.writeText(
+        `${AUDIT_DIR}/${entry.runId}.json`,
+        JSON.stringify(entry, null, 2),
+      );
+    } catch (err) {
+      // OPFS failure shouldn't hide the run from the list. Fall through
+      // to updating the index anyway so the operator at least sees
+      // *something* happened.
+      console.warn('[audit] OPFS write failed, continuing:', err);
+    }
+
     const { [INDEX_KEY]: existing = [] } = await chrome.storage.local.get(INDEX_KEY);
     const { kept } = await pruneAuditIndex(
       [summary, ...(existing as AuditIndexEntry[])],
@@ -151,6 +153,7 @@ export async function getAuditIndex(): Promise<AuditIndexEntry[]> {
 }
 
 export async function getAuditEntry(runId: string): Promise<AuditEntry | null> {
+  if (!SAFE_RUN_ID_RE.test(runId)) return null;
   try {
     const raw = await opfs.readText(`${AUDIT_DIR}/${runId}.json`);
     return JSON.parse(raw) as AuditEntry;

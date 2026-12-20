@@ -877,10 +877,13 @@ async function fetchGeminiImageBase64(
   modelId: string,
   prompt: string
 ): Promise<{ base64: string; mimeType: string }> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: {
@@ -942,6 +945,7 @@ async function fetchOpenAIImageBase64(
       prompt,
       n: 1,
       size: '1024x1024',
+      ...(modelId.startsWith('dall-e') ? { response_format: 'b64_json' } : {}),
     }),
   });
 
@@ -964,13 +968,9 @@ async function fetchOpenAIImageBase64(
     return { base64: first.b64_json, mimeType: 'image/png' };
   }
   if (first?.url) {
-    const imgRes = await fetch(first.url);
-    if (!imgRes.ok) {
-      throw new Error(`Failed to fetch generated OpenAI image (${imgRes.status})`);
-    }
-    const contentType = imgRes.headers.get('content-type')?.split(';')[0] || 'image/png';
-    const bytes = new Uint8Array(await imgRes.arrayBuffer());
-    return { base64: uint8ArrayToBase64(bytes), mimeType: contentType };
+    throw new Error(
+      `OpenAI model ${modelId} returned an external image URL, which cannot be fetched under the extension Content Security Policy.`,
+    );
   }
 
   throw new Error(`OpenAI model ${modelId} returned no image data`);

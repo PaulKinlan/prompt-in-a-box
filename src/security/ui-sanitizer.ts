@@ -182,7 +182,7 @@ export function sanitizeCssColor(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 64) return null;
-  if (CSS_DANGEROUS_PATTERN.test(trimmed) || /[;{}]/.test(trimmed)) return null;
+  if (CSS_DANGEROUS_PATTERN.test(trimmed) || /[;{}\\]/.test(trimmed)) return null;
   if (HEX_COLOR_RE.test(trimmed) || FUNC_COLOR_RE.test(trimmed) || NAMED_COLOR_RE.test(trimmed)) {
     return trimmed;
   }
@@ -200,7 +200,7 @@ export function sanitizeCssGradient(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 360) return null;
-  if (CSS_DANGEROUS_PATTERN.test(trimmed) || /[;{}]/.test(trimmed)) return null;
+  if (CSS_DANGEROUS_PATTERN.test(trimmed) || /[;{}\\]/.test(trimmed)) return null;
   const match = trimmed.match(GRADIENT_WRAPPER_RE);
   if (!match) return null;
   const stripped = match[1].replace(NESTED_FUNC_COLOR_RE, '0');
@@ -285,11 +285,27 @@ export function sanitizeCustomCss(
       const val = part.slice(colonIdx + 1).trim();
 
       if (!prop || !val) continue;
-      if (CSS_DANGEROUS_PATTERN.test(val) || /[<>]/.test(val)) continue;
+      if (CSS_DANGEROUS_PATTERN.test(val) || /[<>\\]/.test(val)) continue;
 
       const isCustomVar = /^--ui-[a-z0-9-]+$/i.test(prop);
       if (!isCustomVar && !ALLOWED_CSS_PROPERTIES.has(prop)) {
         continue;
+      }
+      if (isCustomVar) {
+        const lower = val.toLowerCase();
+        const isSafeColor = lower === 'transparent' || lower === 'none' || Boolean(sanitizeCssColor(val));
+        const isSafeGradient = Boolean(sanitizeCssGradient(val));
+        const isSafeDimension = /^(?:\d{1,3}(?:\.\d{1,2})?px|\d{1,3}%|0)$/.test(val);
+        const isSafeUnitless = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(val);
+        if (prop.includes('gradient')) {
+          if (lower !== 'none' && !isSafeGradient && !isSafeColor) continue;
+        } else if (prop.includes('opacity')) {
+          if (!isSafeUnitless) continue;
+        } else if (prop.includes('radius') || prop.includes('blur') || prop.includes('size') || prop.includes('gap')) {
+          if (!isSafeDimension) continue;
+        } else if (!isSafeColor && !isSafeDimension && !isSafeUnitless && !isSafeGradient) {
+          continue;
+        }
       }
       if (prop === 'background-image') {
         if (val.toLowerCase() !== 'none' && !sanitizeCssGradient(val)) {

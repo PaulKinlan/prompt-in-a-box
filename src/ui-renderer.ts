@@ -654,17 +654,27 @@ export class UIRenderer {
   private runProgressStepsContainerEl: HTMLElement | null = null;
   private runProgressTimer: any = null;
   private runProgressStartTime = 0;
+  private runProgressStopBtnEl: HTMLButtonElement | null = null;
+  private runProgressStopDefaultHtml = '';
+  private readonly interactiveMode: 'live' | 'preview';
 
-  constructor(container: HTMLElement, viewName: string, options?: { logToConsole?: boolean }) {
+  constructor(
+    container: HTMLElement,
+    viewName: string,
+    options?: { logToConsole?: boolean; interactiveMode?: 'live' | 'preview' },
+  ) {
     this.container = container;
     this.viewName = viewName;
     this.logToConsole = options?.logToConsole ?? true;
+    this.interactiveMode = options?.interactiveMode ?? 'live';
     this.baseContainerClasses = Array.from(container.classList).filter(
       (c) => c !== 'ui-container' && !c.startsWith('theme-')
     );
-    this.setupHistoryListener();
-    this.setupLogListener();
-    this.setupStorageListener();
+    if (this.interactiveMode === 'live') {
+      this.setupHistoryListener();
+      this.setupLogListener();
+      this.setupStorageListener();
+    }
   }
 
   /**
@@ -777,6 +787,9 @@ export class UIRenderer {
     const { shortKey, fullKey } = resolveStateKey(rawKey);
     if (this.isBlockedBoundKey(rawKey, shortKey)) {
       console.warn(`[UIRenderer] Blocked writing reserved system key "${rawKey}".`);
+      return;
+    }
+    if (this.interactiveMode === 'preview') {
       return;
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -1108,8 +1121,8 @@ export class UIRenderer {
     }
     this.container.className = themeClasses.join(' ');
 
-    // Set data-ui-theme attribute on parent container if available
-    this.container.parentElement?.setAttribute('data-ui-theme', normalized);
+    // Set data-ui-theme on the rendered container itself so popup never leaks theme onto <body>
+    this.container.setAttribute('data-ui-theme', normalized);
 
     // If themeConfig provided, sanitize and apply CSS variables and scoped customCss (#19)
     const trustedConfigCss = (spec as UISchemaWithConfigCss)[CONFIG_CUSTOM_CSS_SYM];
@@ -1193,8 +1206,8 @@ export class UIRenderer {
 
     this.container.appendChild(componentWrapper);
 
-    // 3. Render Live Console Drawer ONLY if explicitly opted in via spec.showConsole or a 'console' component
-    if (spec.showConsole || hasExplicitConsole) {
+    // 3. Render Live Console Drawer ONLY if explicitly opted in via spec.showConsole (and not already placed as a component)
+    if (spec.showConsole && !hasExplicitConsole) {
       this.container.appendChild(this.createLiveConsoleDrawer());
     }
   }
@@ -3460,6 +3473,9 @@ export class UIRenderer {
 
     const row = this.createLogRow(ev);
     this.consoleLogListEl.appendChild(row);
+    while (this.consoleLogListEl.childElementCount > 100) {
+      this.consoleLogListEl.firstElementChild?.remove();
+    }
     this.consoleLogListEl.scrollTop = this.consoleLogListEl.scrollHeight;
 
     if (ev.channel === 'step-start' || ev.channel === 'tool-call' || ev.channel === 'run-complete') {
@@ -3588,12 +3604,15 @@ export class UIRenderer {
     stopBtn.className = 'ui-progress-stop-btn';
     stopBtn.title = 'Stop agent run';
     stopBtn.setAttribute('aria-label', 'Stop agent run');
-    stopBtn.innerHTML = `
+    const stopDefaultHtml = `
       <svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor">
         <rect width="18" height="18" x="3" y="3" rx="2" />
       </svg>
       <span>Stop</span>
     `;
+    stopBtn.innerHTML = stopDefaultHtml;
+    this.runProgressStopBtnEl = stopBtn;
+    this.runProgressStopDefaultHtml = stopDefaultHtml;
     stopBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       stopBtn.disabled = true;
@@ -3700,6 +3719,10 @@ export class UIRenderer {
     }
     if (this.runProgressFillEl) {
       this.runProgressFillEl.style.width = '20%';
+    }
+    if (this.runProgressStopBtnEl) {
+      this.runProgressStopBtnEl.disabled = false;
+      this.runProgressStopBtnEl.innerHTML = this.runProgressStopDefaultHtml;
     }
 
     if (this.runProgressStepsContainerEl) {

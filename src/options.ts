@@ -700,24 +700,42 @@ function wireEventHandlers(): void {
     });
   }
 
-  const exportBtn = $('exportAudit');
+  const exportBtn = $('exportAudit') as HTMLButtonElement | null;
   if (exportBtn) {
     exportBtn.addEventListener('click', async () => {
-      const detailed: AuditEntry[] = [];
-      for (const row of allAuditIndex) {
-        const entry = (await chrome.runtime.sendMessage({
-          type: 'get-audit-entry',
-          runId: row.runId,
-        })) as AuditEntry | null;
-        if (entry) detailed.push(entry);
+      exportBtn.disabled = true;
+      const origLabel = exportBtn.textContent || 'Export JSON';
+      exportBtn.textContent = 'Exporting…';
+      try {
+        const detailed: AuditEntry[] = [];
+        const BATCH_SIZE = 10;
+        for (let i = 0; i < allAuditIndex.length; i += BATCH_SIZE) {
+          const slice = allAuditIndex.slice(i, i + BATCH_SIZE);
+          const batch = await Promise.all(
+            slice.map((row) =>
+              chrome.runtime.sendMessage({
+                type: 'get-audit-entry',
+                runId: row.runId,
+              }) as Promise<AuditEntry | null>,
+            ),
+          );
+          for (const entry of batch) {
+            if (entry) detailed.push(entry);
+          }
+        }
+        const blob = new Blob([JSON.stringify(detailed, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `prompt-in-a-box-audit-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } finally {
+        exportBtn.disabled = false;
+        exportBtn.textContent = origLabel;
       }
-      const blob = new Blob([JSON.stringify(detailed, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `prompt-in-a-box-audit-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
     });
   }
 
@@ -844,16 +862,27 @@ function renderAuditRow(row: AuditIndexEntry): HTMLElement {
   btn.className = 'expand';
   btn.textContent = '▸';
   btn.title = 'Expand for full trace';
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-label', `Expand audit trace for ${trigger}`);
+  let loadingDetail = false;
   btn.addEventListener('click', async () => {
+    if (loadingDetail) return;
     const existing = wrapper.querySelector('.audit-detail');
     if (existing) {
       existing.remove();
       btn.textContent = '▸';
+      btn.setAttribute('aria-expanded', 'false');
       return;
     }
+    loadingDetail = true;
     btn.textContent = '▾';
-    const detail = await loadDetail(row.runId);
-    wrapper.appendChild(detail);
+    btn.setAttribute('aria-expanded', 'true');
+    try {
+      const detail = await loadDetail(row.runId);
+      wrapper.appendChild(detail);
+    } finally {
+      loadingDetail = false;
+    }
   });
   const btnCell = document.createElement('div');
   btnCell.appendChild(btn);

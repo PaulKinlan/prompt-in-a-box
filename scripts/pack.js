@@ -143,7 +143,12 @@ if (exampleName) {
     // 3. Zip inside the built standalone directory so all files are at the root level of the zip
     const zipArgs = ['-r', absoluteVersionedZipPath, '.', '-x', '*.map', '*.zip'];
     if (!withStudio) {
-      zipArgs.push('*studio*', 'dist/runtime-manifest.json');
+      zipArgs.push(
+        'dist/studio.html',
+        'dist/studio.js',
+        'dist/examples-catalog.json',
+        'dist/runtime-manifest.json',
+      );
     }
     execFileSync('zip', zipArgs, {
       cwd: absoluteBuiltDir,
@@ -222,7 +227,9 @@ if (exampleName) {
   ];
 
   const ICON_FILES = ['icon.png', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png'];
-  const missing = [...REQUIRED_DIST, ...ICON_FILES, 'prompt.md', 'manifest.json'].filter((f) => !existsSync(f));
+  const missing = [...REQUIRED_DIST, 'dist/chunks', ...ICON_FILES, 'prompt.md', 'manifest.json'].filter(
+    (f) => !existsSync(f),
+  );
   if (missing.length) {
     console.error('\n❌ Error: Missing required files for default pack.');
     for (const f of missing) console.error('  -', f);

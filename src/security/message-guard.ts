@@ -107,11 +107,41 @@ export function checkMessagePolicy(
 
   switch (msgType) {
     case 'run-now':
+    case 'stop-run':
     case 'ui-interaction':
       if (ui.allowManualRun === false) {
         return {
           allowed: false,
           error: 'Manual agent runs are disabled by extension configuration.',
+        };
+      }
+      return { allowed: true };
+
+    case 'undo-action':
+    case 'action-toast-undo':
+      if (ui.allowManualRun === false && ui.showHistory === false) {
+        return {
+          allowed: false,
+          error: 'Undo actions are disabled by extension configuration.',
+        };
+      }
+      return { allowed: true };
+
+    case 'get-action-history':
+      if (ui.showHistory === false) {
+        return {
+          allowed: false,
+          error: 'Action history access is disabled by extension configuration.',
+        };
+      }
+      return { allowed: true };
+
+    case 'get-live-logs':
+    case 'clear-live-logs':
+      if (ui.showAuditLog === false && ui.showToolCallDetails === false) {
+        return {
+          allowed: false,
+          error: 'Live log access is disabled by extension configuration.',
         };
       }
       return { allowed: true };

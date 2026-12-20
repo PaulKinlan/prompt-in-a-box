@@ -640,11 +640,6 @@ export const QUEUED_SOURCES: EventSource[] = [
     (emit) => {
       const api = (chrome as unknown as { idle?: typeof chrome.idle }).idle;
       if (!api?.onStateChanged) return () => {};
-      try {
-        api.setDetectionInterval?.(60);
-      } catch {
-        // ignore
-      }
       const h = (state: `${chrome.idle.IdleState}`) => {
         emit({ state, isIdleWake: state === 'idle' });
       };

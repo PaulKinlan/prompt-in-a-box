@@ -287,17 +287,17 @@ const TAB_MANAGEMENT_GENERAL_RE =
 
 const TAB_TOOL_KEYWORDS: Record<string, RegExp> = {
   tab_close:
-    /\b(?:close\s+(?:the\s+|all\s+|non-pinned\s+|stale\s+|duplicate\s+|distract\w*\s+|idle\s+)?tabs?|closing\s+tabs?|dedupe\s+tabs?|stale\s+tabs?|distraction\s+domain|prune\s+tabs?)\b|tab_close/i,
+    /\b(?:close\s+(?:the\s+|all\s+|non-pinned\s+|stale\s+|duplicate\s+|distract\w*\s+|idle\s+)?(?:tabs?|them|pages?)|closing\s+tabs?|dedupe\s+tabs?|stale\s+tabs?|distraction\s+domain|prune\s+tabs?|dismiss\s+(?:inactive|stale|old)\s+pages?|shut\s+down\s+duplicate)\b|tab_close/i,
   tab_open:
-    /\b(?:open\s+(?:a\s+|the\s+)?(?:new\s+)?tab|new\s+tab|create\s+(?:a\s+)?tab|reopen\s+tab|launch\s+tab)\b|tab_open/i,
+    /\b(?:open\s+(?:a\s+|the\s+|each\s+)?(?:new\s+)?(?:tabs?|urls?|links?)|new\s+tab|create\s+(?:a\s+)?tab|reopen\s+tab|launch\s+(?:tab|https?:\/\/))\b|tab_open/i,
   tab_focus:
     /\b(?:focus\s+(?:a\s+|the\s+)?tab|switch\s+(?:to\s+)?(?:a\s+|the\s+)?tab|activate\s+(?:a\s+|the\s+)?tab|bring\s+tab\s+to\s+front)\b|tab_focus/i,
   tab_navigate:
-    /\b(?:navigate\s+(?:a\s+|the\s+)?tab|redirect\s+(?:a\s+|the\s+)?tab|load\s+url\s+in\s+tab)\b|tab_navigate/i,
+    /\b(?:navigate\s+(?:a\s+|the\s+)?tab|redirect\s+(?:a\s+|the\s+|distract\w*\s+)?(?:tabs?|sites?)|load\s+url\s+in\s+tab|reload\s+(?:the\s+)?page)\b|tab_navigate/i,
   tab_duplicate: /\b(?:duplicate\s+(?:a\s+|the\s+)?tab|clone\s+tab)\b|tab_duplicate/i,
   tab_move:
     /\b(?:move\s+(?:a\s+|the\s+)?tabs?|reorder\s+tabs?|rearrange\s+tabs?|sort\s+tabs?)\b|tab_move/i,
-  tab_mute: /\b(?:mute|unmute)\s+(?:a\s+|the\s+)?tabs?\b|tab_mute/i,
+  tab_mute: /\b(?:(?:mute|unmute)\s+(?:a\s+|the\s+|audible\s+)?(?:tabs?|sites?|pages?)|silence\s+(?:noisy|audible))\b|tab_mute/i,
   tab_pin:
     /\b(?:auto[- ]?pin|pin(?:ned|ning)?\s+(?:a\s+|the\s+|favorite\s+|favourite\s+)?tabs?|unpin\s+tabs?|automatically\s+pinned|manage\s+pins)\b|tab_pin/i,
 };
@@ -322,7 +322,7 @@ const PAGE_ACTION_DOM_RE =
   /\b(?:click\s+(?:the|a|on)|fill\s+(?:in|out)|type\s+(?:text|into)|select\s+option|scroll\s+(?:the\s+)?page|css\s+selector|queryselector|dom\s+elements?|extract\s+tables?|web\s+form|submit\s+(?:the\s+)?form|page\s+elements?|interact\s+with\s+(?:the\s+)?page)\b|find_elements|click_element|type_text|select_option|scroll_page|wait_for|extract_tables/i;
 
 const WINDOW_TOOLS_RE =
-  /\b(?:browser\s+windows?|multi-window|new\s+window|resize\s+window|popup\s+window|windowid|all\s+windows|across\s+windows)\b|window_(?:list|create|close|focus|resize)/i;
+  /\b(?:browser\s+windows?|multi-window|new\s+window|resize\s+window|popup\s+window|windowid|all\s+windows|across\s+windows|tile\s+windows?|snap\s+(?:current\s+)?window)\b|window_(?:list|create|close|focus|resize)/i;
 
 const BUCKET_SCOPE_PATTERNS: Record<string, RegExp> = {
   tabGroups:
@@ -334,7 +334,7 @@ const BUCKET_SCOPE_PATTERNS: Record<string, RegExp> = {
   history:
     /\b(?:browsing\s+history|browser\s+history|visit(?:ed)?\s+history|recently\s+visited|daily\s+summary|chrome\.history)\b|history_search|`history`/i,
   alarms:
-    /\b(?:set\s+an?\s+alarm|create\s+an?\s+alarm|clear\s+(?:an?\s+)?alarm|one-shot\s+alarm|chrome\.alarms|snooze|timers?)\b|alarm_(?:set|list|clear)/i,
+    /\b(?:set\s+an?\s+alarm|create\s+an?\s+alarm|clear\s+(?:an?\s+)?alarm|one-shot\s+alarm|scheduled\s+alarms?|schedule\s+a\s+reminder|wake\s+up\s+in|chrome\.alarms|snooze|timers?)\b|alarm_(?:set|list|clear)/i,
   downloads: /\b(?:downloads?|downloaded|downloading|downloads\.onCreated)\b|download_|`downloads`/i,
   contextMenus:
     /\b(?:context\s*menus?|contextmenus?|right[- ]click|menu\s*item|contextMenus\.onClicked)\b|context_menu_|`contextMenus`/i,
@@ -467,7 +467,13 @@ export async function buildToolSet(
             }
           },
         };
-      } else if (promptLower && (promptLower.includes(toolName.toLowerCase()) || promptLower.includes(perm.toLowerCase()))) {
+      } else if (
+        promptLower &&
+        perm !== '__always__' &&
+        (promptLower.includes(toolName.toLowerCase()) ||
+          promptLower.includes(`chrome.${perm.toLowerCase()}`) ||
+          new RegExp(`\`${perm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\``, 'i').test(promptLower))
+      ) {
         // Only include helpful ungranted fallback stubs if the prompt actually mentions this tool or permission
         const errorReason = isPolicyBlocked
           ? `The tool '${toolName}' is blocked by extension configuration policy (${perm}).`

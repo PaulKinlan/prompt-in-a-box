@@ -13,7 +13,7 @@ import { defineTool } from './define';
 
 export const codeMode = defineTool({
   description:
-    'Execute sandboxed JavaScript to batch, chain, and parallelize extension tools in a single turn (e.g. analyzing 20 tabs in parallel with Promise.all, or grouping multiple clusters and setting state at once). Inside the script, ONLY tools.<name>(args) (supporting both snake_case and camelCase, e.g. tools.tab_read or tools.readPage), callTool(name, args), input, and log(...args) are exposed. No direct network or raw chrome.* APIs are accessible. Returns whatever the async function returns.',
+    'Execute sandboxed JavaScript to batch, chain, and parallelize extension tools in a single turn (e.g. analyzing 20 tabs in parallel with Promise.all, or grouping multiple clusters and setting state at once). Inside the script, tools.<name>(args) (snake_case and camelCase), callTool(name, args), chrome.<namespace>.<method>(...) (routed through the permission-gated, policy-enforced MV3 bridge), chromeDiscover(), input, and log(...args) are exposed. Direct fetch/XHR/WebSocket network access is blocked. Returns whatever the async function returns.',
   parameters: obj({
     code: opt(
       str({
@@ -59,16 +59,19 @@ export const codeMode = defineTool({
       }),
     ),
   }),
-  execute: async ({
-    code,
-    input,
-    saveAs,
-    description,
-    onEvents,
-    scriptName,
-    timeoutMs,
-    maxToolCalls,
-  }) => {
+  execute: async (
+    {
+      code,
+      input,
+      saveAs,
+      description,
+      onEvents,
+      scriptName,
+      timeoutMs,
+      maxToolCalls,
+    },
+    options,
+  ) => {
     return await executeCodeMode({
       code,
       input,
@@ -78,6 +81,7 @@ export const codeMode = defineTool({
       scriptName,
       timeoutMs,
       maxToolCalls,
+      signal: options?.signal,
     });
   },
 });

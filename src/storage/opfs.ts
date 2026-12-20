@@ -12,7 +12,10 @@ export class OPFS {
 
   private async root(): Promise<FileSystemDirectoryHandle> {
     if (!this.rootPromise) {
-      this.rootPromise = navigator.storage.getDirectory();
+      this.rootPromise = navigator.storage.getDirectory().catch((err) => {
+        this.rootPromise = null;
+        throw err;
+      });
     }
     return this.rootPromise;
   }
@@ -66,18 +69,28 @@ export class OPFS {
     const [parent, name] = await this.resolveParent(path, true);
     const fh = await parent.getFileHandle(name, { create: true });
     const w = await fh.createWritable();
-    await w.write(content);
-    await w.close();
+    try {
+      await w.write(content);
+      await w.close();
+    } catch (err) {
+      await w.abort().catch(() => {});
+      throw err;
+    }
   }
 
   async writeBytes(path: string, bytes: Uint8Array): Promise<void> {
     const [parent, name] = await this.resolveParent(path, true);
     const fh = await parent.getFileHandle(name, { create: true });
     const w = await fh.createWritable();
-    // Cast through Blob to dodge the ArrayBuffer/SharedArrayBuffer
-    // variance issue in TS's lib.dom types — runtime is fine either way.
-    await w.write(new Blob([bytes as unknown as BlobPart]));
-    await w.close();
+    try {
+      // Cast through Blob to dodge the ArrayBuffer/SharedArrayBuffer
+      // variance issue in TS's lib.dom types — runtime is fine either way.
+      await w.write(new Blob([bytes as unknown as BlobPart]));
+      await w.close();
+    } catch (err) {
+      await w.abort().catch(() => {});
+      throw err;
+    }
   }
 
   async readBytes(path: string): Promise<Uint8Array> {

@@ -10,6 +10,8 @@
 export const EVENT_QUEUE_PATH = 'events/queue.jsonl';
 export const MAX_EVENTS_PER_BATCH = 50;
 const MAX_QUEUE_BYTES = 1024 * 1024; // 1 MB cap; oldest lines get dropped beyond this.
+const MAX_SINGLE_EVENT_BYTES = 64 * 1024; // Prevent one huge event from wiping the queue.
+const encoder = new TextEncoder();
 
 export interface QueuedEvent {
   at: number;
@@ -59,10 +61,36 @@ export function takeEventBatchFromJsonl(
   };
 }
 
-async function getQueueFile(): Promise<FileSystemFileHandle> {
+let cachedQueueHandle: FileSystemFileHandle | null = null;
+
+async function getQueueFile(forceRefresh = false): Promise<FileSystemFileHandle> {
+  if (cachedQueueHandle && !forceRefresh) {
+    return cachedQueueHandle;
+  }
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle('events', { create: true });
-  return await dir.getFileHandle('queue.jsonl', { create: true });
+  cachedQueueHandle = await dir.getFileHandle('queue.jsonl', { create: true });
+  return cachedQueueHandle;
+}
+
+async function writeSafe(
+  fh: FileSystemFileHandle,
+  data: string | Uint8Array,
+  options?: { keepExistingData?: boolean; seekOffset?: number },
+): Promise<void> {
+  const w = await fh.createWritable(
+    options?.keepExistingData ? { keepExistingData: true } : undefined,
+  );
+  try {
+    if (options?.seekOffset !== undefined && options.seekOffset > 0) {
+      await w.seek(options.seekOffset);
+    }
+    await w.write(data as unknown as FileSystemWriteChunkType);
+    await w.close();
+  } catch (err) {
+    await w.abort().catch(() => {});
+    throw err;
+  }
 }
 
 let queueLock: Promise<unknown> = Promise.resolve();
@@ -73,23 +101,60 @@ function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function serializeBoundedEventLine(event: QueuedEvent): Uint8Array {
+  let line = JSON.stringify(event) + '\n';
+  let bytes = encoder.encode(line);
+  if (bytes.byteLength > MAX_SINGLE_EVENT_BYTES) {
+    const truncated: QueuedEvent = {
+      at: event.at,
+      source: event.source,
+      triggersRun: event.triggersRun,
+      payload: { _truncated: true, _note: `Event payload exceeded ${MAX_SINGLE_EVENT_BYTES} bytes.` },
+    };
+    line = JSON.stringify(truncated) + '\n';
+    bytes = encoder.encode(line);
+  }
+  return bytes;
+}
+
 export async function enqueueEvent(event: QueuedEvent): Promise<void> {
   return withQueueLock(async () => {
-    const line = JSON.stringify(event) + '\n';
-    const fh = await getQueueFile();
-    const file = await fh.getFile();
-    const existing = await file.text();
-    let next = existing + line;
-    // Trim from the front if we blow the cap. Dropping the oldest events
-    // is the least-bad option when the agent hasn't been running.
-    if (next.length > MAX_QUEUE_BYTES) {
-      const overflow = next.length - MAX_QUEUE_BYTES;
-      const cutAt = next.indexOf('\n', overflow) + 1;
-      next = next.slice(cutAt);
+    const lineBytes = serializeBoundedEventLine(event);
+    let fh = await getQueueFile();
+    let file: File;
+    try {
+      file = await fh.getFile();
+    } catch {
+      fh = await getQueueFile(true);
+      file = await fh.getFile();
     }
-    const w = await fh.createWritable();
-    await w.write(next);
-    await w.close();
+
+    // Fast path: append without reading/rewriting the entire queue file
+    if (file.size + lineBytes.byteLength <= MAX_QUEUE_BYTES) {
+      try {
+        await writeSafe(fh, lineBytes, { keepExistingData: true, seekOffset: file.size });
+        return;
+      } catch {
+        // Retry once with refreshed handle / full rewrite below
+        fh = await getQueueFile(true);
+        file = await fh.getFile();
+      }
+    }
+
+    const existing = await file.text();
+    const lineText = new TextDecoder().decode(lineBytes);
+    let next = existing + lineText;
+    // Trim from the front if we blow the cap.
+    if (encoder.encode(next).byteLength > MAX_QUEUE_BYTES) {
+      const overflow = Math.max(0, next.length - MAX_QUEUE_BYTES);
+      const nlIdx = next.indexOf('\n', overflow);
+      if (nlIdx !== -1 && nlIdx + 1 < next.length) {
+        next = next.slice(nlIdx + 1);
+      } else {
+        next = lineText;
+      }
+    }
+    await writeSafe(fh, next);
   });
 }
 
@@ -101,15 +166,19 @@ export async function drainEventsBatch(
   maxCount = MAX_EVENTS_PER_BATCH,
 ): Promise<DrainBatchResult> {
   return withQueueLock(async () => {
-    const fh = await getQueueFile();
-    const file = await fh.getFile();
+    let fh = await getQueueFile();
+    let file: File;
+    try {
+      file = await fh.getFile();
+    } catch {
+      fh = await getQueueFile(true);
+      file = await fh.getFile();
+    }
     const text = await file.text();
     if (!text) return { events: [], remainingCount: 0 };
 
     const { events, remainingText, remainingCount } = takeEventBatchFromJsonl(text, maxCount);
-    const w = await fh.createWritable();
-    await w.write(remainingText);
-    await w.close();
+    await writeSafe(fh, remainingText);
     return { events, remainingCount };
   });
 }

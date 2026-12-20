@@ -223,6 +223,25 @@ export function withNativeProviderTools(
     const existing = Array.isArray(record.tools) ? record.tools : [];
     const toAdd = nativeTools.filter((t) => !isDuplicateToolEntry(existing, t, api));
     if (toAdd.length === 0) return payload;
+    if (api === 'anthropic-messages') {
+      const firstDeferredIdx = existing.findIndex(
+        (entry) =>
+          Boolean(entry) &&
+          typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          (entry as Record<string, unknown>).defer_loading === true,
+      );
+      if (firstDeferredIdx >= 0) {
+        return {
+          ...record,
+          tools: [
+            ...existing.slice(0, firstDeferredIdx),
+            ...toAdd,
+            ...existing.slice(firstDeferredIdx),
+          ],
+        };
+      }
+    }
     return {
       ...record,
       tools: [...existing, ...toAdd],
@@ -326,7 +345,12 @@ export function withAnthropicPromptCaching(payload: unknown): unknown {
     let lastToolIdx = -1;
     for (let i = record.tools.length - 1; i >= 0; i--) {
       const entry = record.tools[i];
-      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        (entry as Record<string, unknown>).defer_loading !== true
+      ) {
         lastToolIdx = i;
         break;
       }
@@ -341,6 +365,7 @@ export function withAnthropicPromptCaching(payload: unknown): unknown {
             entry &&
             typeof entry === 'object' &&
             !Array.isArray(entry) &&
+            (entry as Record<string, unknown>).defer_loading !== true &&
             'cache_control' in (entry as Record<string, unknown>)
           ) {
             preservedCacheControl = (entry as Record<string, unknown>).cache_control;
@@ -353,6 +378,9 @@ export function withAnthropicPromptCaching(payload: unknown): unknown {
             return entry;
           }
           const rec = entry as Record<string, unknown>;
+          if (rec.defer_loading === true) {
+            return entry;
+          }
           if (idx === lastToolIdx) {
             return { ...rec, cache_control: preservedCacheControl };
           }

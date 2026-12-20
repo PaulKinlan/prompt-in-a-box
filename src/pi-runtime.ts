@@ -42,7 +42,7 @@ const FALLBACK_PRICING: Record<string, { input: number; output: number }> = {
   'claude-opus-5-5': { input: 4.0, output: 20.0 },
   'claude-opus-5': { input: 5.0, output: 25.0 },
   'claude-sonnet-5-5': { input: 2.0, output: 10.0 },
-  'claude-sonnet-5': { input: 3.0, output: 15.0 },
+  'claude-sonnet-5': { input: 2.0, output: 10.0 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5 },
   'claude-opus-4-8': { input: 5.0, output: 25.0 },
   'claude-opus-4-7': { input: 5.0, output: 25.0 },
@@ -51,12 +51,12 @@ const FALLBACK_PRICING: Record<string, { input: number; output: number }> = {
   'gemini-4-carbon': { input: 4.0, output: 20.0 },
   'gemini-4-neon': { input: 3.0, output: 15.0 },
   'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
-  'gemini-4-argon': { input: 2.0, output: 10.0 },
+  'gemini-4-argon': { input: 4.0, output: 20.0 },
   'gemini-3.8-flash': { input: 0.75, output: 3.75 },
   'gemini-3.7-flash': { input: 0.75, output: 3.75 },
   'gemini-3.6-flash': { input: 0.5, output: 3.0 },
-  'gemini-3.5-flash': { input: 0.5, output: 3.0 },
-  'gemini-3.5-flash-lite': { input: 0.25, output: 1.5 },
+  'gemini-3.5-flash': { input: 1.5, output: 9.0 },
+  'gemini-3.5-flash-lite': { input: 0.3, output: 2.5 },
   'gemini-3.1-pro-preview': { input: 2.0, output: 10.0 },
   'gemini-3.1-flash-lite': { input: 0.25, output: 1.5 },
   'gpt-6.3': { input: 2.0, output: 10.0 },
@@ -67,7 +67,7 @@ const FALLBACK_PRICING: Record<string, { input: number; output: number }> = {
   'gpt-6-astra': { input: 10.0, output: 50.0 },
   'gpt-6-sol': { input: 2.0, output: 10.0 },
   'gpt-6-luna': { input: 0.1, output: 0.5 },
-  'gpt-5.6-sol': { input: 2.0, output: 10.0 },
+  'gpt-5.6-sol': { input: 4.0, output: 20.0 },
   'gpt-5.6-terra': { input: 1.0, output: 5.0 },
   'gpt-5.6-luna': { input: 0.1, output: 0.5 },
   'gpt-5.6': { input: 2.5, output: 15.0 },
@@ -180,6 +180,8 @@ export function resolveExtensionModel(
 
   const defaults = AD_HOC_PROVIDER_DEFAULTS[provider];
   const fallbackRate = lookupFallbackRate(trimmedId);
+  const inputRate = fallbackRate?.input ?? 0;
+  const outputRate = fallbackRate?.output ?? 0;
   return {
     id: trimmedId,
     name: trimmedId,
@@ -191,10 +193,10 @@ export function resolveExtensionModel(
     contextWindow: 1_000_000,
     maxTokens: 64_000,
     cost: {
-      input: fallbackRate?.input ?? 0,
-      output: fallbackRate?.output ?? 0,
-      cacheRead: 0,
-      cacheWrite: 0,
+      input: inputRate,
+      output: outputRate,
+      cacheRead: inputRate > 0 ? inputRate * 0.1 : 0,
+      cacheWrite: inputRate > 0 && provider !== 'google' ? inputRate * 1.25 : 0,
     },
   };
 }
@@ -272,6 +274,7 @@ export interface RunPiAgentLoopOptions {
 export interface RunPiAgentLoopResult {
   text: string;
   steps: number;
+  hitMaxIterations?: boolean;
   usage: {
     totalInputTokens: number;
     totalOutputTokens: number;
@@ -315,6 +318,7 @@ export async function runPiAgentLoop(
 
   let currentStep = -1;
   let completedSteps = 0;
+  let hitMaxIterations = false;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalCost = 0;
@@ -331,6 +335,8 @@ export async function runPiAgentLoop(
       models.streamSimple(m, ctx, {
         ...opts,
         apiKey,
+        maxRetries: opts?.maxRetries ?? 2,
+        maxRetryDelayMs: opts?.maxRetryDelayMs ?? 15_000,
         ...(m.provider === 'anthropic' && opts?.cacheRetention === undefined
           ? { cacheRetention: 'short' as const }
           : {}),
@@ -372,6 +378,7 @@ export async function runPiAgentLoop(
     finishTurn: async () => {
       completedSteps += 1;
       if (completedSteps >= maxIterations) {
+        hitMaxIterations = true;
         return { action: 'end' };
       }
       return undefined;
@@ -463,6 +470,7 @@ export async function runPiAgentLoop(
   return {
     text,
     steps,
+    ...(hitMaxIterations ? { hitMaxIterations: true } : {}),
     usage,
   };
 }

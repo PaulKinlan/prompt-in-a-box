@@ -385,7 +385,15 @@ export async function syncCachedOptionalPermissions(): Promise<string[]> {
     new Set(rawPerms.filter((p): p is string => typeof p === 'string' && !required.has(p))),
   );
 
+  const sorted = [...perms].sort();
+  const prevSorted = [...memoryCachedOptPerms].sort();
+  const unchanged =
+    sorted.length === prevSorted.length && sorted.every((p, i) => p === prevSorted[i]);
+
   memoryCachedOptPerms = perms;
+  if (unchanged) {
+    return perms;
+  }
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
       await chrome.storage.local.set({ [GRANTED_OPT_PERMS_KEY]: perms });

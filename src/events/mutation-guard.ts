@@ -33,7 +33,9 @@ function pruneExpired<K>(map: Map<K, number>, now: number): void {
 
 function recordEntries<K>(map: Map<K, number>, keys: Iterable<K>, ttlMs: number): void {
   const now = Date.now();
-  pruneExpired(map, now);
+  if (map.size > 64) {
+    pruneExpired(map, now);
+  }
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return;
   const expiresAt = now + ttlMs;
   for (const key of keys) {
@@ -46,9 +48,13 @@ function recordEntries<K>(map: Map<K, number>, keys: Iterable<K>, ttlMs: number)
 
 function hasActiveEntry<K>(map: Map<K, number>, key: K): boolean {
   const now = Date.now();
-  pruneExpired(map, now);
   const expiresAt = map.get(key);
-  return expiresAt !== undefined && expiresAt > now;
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    map.delete(key);
+    return false;
+  }
+  return true;
 }
 
 function normalizeUrlForGuard(rawUrl: string): string {

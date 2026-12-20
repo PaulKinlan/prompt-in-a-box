@@ -7,6 +7,10 @@
  */
 
 import { withKeyLock } from './storage/mutex';
+import {
+  markAgentTabMutation,
+  markAgentGroupMutation,
+} from './events/mutation-guard';
 
 export type TabGroupColor = 'grey' | 'blue' | 'red' | 'yellow' | 'green' | 'pink' | 'purple' | 'cyan' | 'orange';
 
@@ -482,6 +486,8 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
           const newGroupId = await chrome.tabs.group({
             tabIds: prevGroup.tabIds as [number, ...number[]],
           });
+          markAgentGroupMutation(newGroupId);
+          markAgentTabMutation(prevGroup.tabIds);
           if (prevGroup.title || prevGroup.color || prevGroup.collapsed !== undefined) {
             await chrome.tabGroups.update(newGroupId, {
               title: prevGroup.title,
@@ -497,9 +503,13 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
     }
 
     case 'tab_move': {
-      // Move tabs back to their previous indices and windows
-      for (const pos of undo.previousPositions) {
+      // Move tabs back in ascending index order per window to prevent index shifts
+      const sorted = [...undo.previousPositions].sort((a, b) =>
+        a.windowId !== b.windowId ? a.windowId - b.windowId : a.index - b.index,
+      );
+      for (const pos of sorted) {
         try {
+          markAgentTabMutation(pos.tabId);
           await chrome.tabs.move(pos.tabId, {
             index: pos.index,
             windowId: pos.windowId,
@@ -513,6 +523,7 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
 
     case 'tab_pin': {
       try {
+        markAgentTabMutation(undo.tabId);
         await chrome.tabs.update(undo.tabId, { pinned: undo.wasPinned });
       } catch {
         // Tab might be gone
@@ -522,6 +533,7 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
 
     case 'tab_mute': {
       try {
+        markAgentTabMutation(undo.tabId);
         await chrome.tabs.update(undo.tabId, { muted: undo.wasMuted });
       } catch {
         // Tab might be gone
@@ -731,7 +743,10 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
         }
         await cookiesApi.set(details);
       } else {
-        await cookiesApi.remove({ url: undo.url, name: undo.name });
+        await cookiesApi.remove({
+          url: undo.url,
+          name: undo.name,
+        });
       }
       break;
     }

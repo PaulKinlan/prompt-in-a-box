@@ -292,8 +292,15 @@ const dashboardTelemetry = mountDashboardTelemetry(dashboardProgressMount, dashb
 function setRunButtonState(running: boolean, label = 'Running agent…'): void {
   const btn = $('runNow') as HTMLButtonElement | null;
   if (!btn) return;
+  const isCurrentlyRunning = btn.dataset.running === 'true';
   if (running) {
     btn.disabled = true;
+    if (isCurrentlyRunning) {
+      const span = btn.querySelector('span');
+      if (span) span.textContent = label;
+      return;
+    }
+    btn.dataset.running = 'true';
     btn.innerHTML = `
       <svg class="spin-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
@@ -301,7 +308,9 @@ function setRunButtonState(running: boolean, label = 'Running agent…'): void {
       <span>${escapeHtml(label)}</span>
     `;
   } else {
-    btn.disabled = false;
+    btn.dataset.running = 'false';
+    const hasConfiguredKey = btn.dataset.hasKey !== 'false';
+    btn.disabled = !hasConfiguredKey;
     btn.innerHTML = `
       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
         <polygon points="5 3 19 12 5 21 5 3"></polygon>
@@ -517,7 +526,11 @@ dynamicTab.addEventListener('click', (e) => {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'ui-state-updated') {
-    void checkDynamicUI();
+    if (msg.ui && $('dynamicPopup')?.style.display !== 'none' && renderer) {
+      renderer.render(msg.ui);
+    } else {
+      void checkDynamicUI();
+    }
   } else if (msg?.type === 'permission-request-updated') {
     void checkPermissionRequest();
   } else if (msg?.type === 'agent-log' && msg.event) {

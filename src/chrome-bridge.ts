@@ -809,6 +809,7 @@ function enforceUrlSafety(namespace: string, method: string, args: unknown[]): s
       case 'bookmarks.create':
       case 'readingList.addEntry':
       case 'readingList.updateEntry':
+      case 'readingList.removeEntry':
       case 'identity.launchWebAuthFlow':
       case 'history.addUrl': {
         const opts = args[0];
@@ -816,6 +817,29 @@ function enforceUrlSafety(namespace: string, method: string, args: unknown[]): s
           const rec = opts as Record<string, unknown>;
           validateUrlField(rec.url, 'url');
           validateUrlField(rec.urls, 'urls');
+        }
+        return null;
+      }
+
+      case 'notifications.create':
+      case 'notifications.update': {
+        const opts =
+          args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+            ? (args[0] as Record<string, unknown>)
+            : args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])
+              ? (args[1] as Record<string, unknown>)
+              : null;
+        if (opts) {
+          for (const key of ['iconUrl', 'imageUrl'] as const) {
+            const val = opts[key];
+            if (typeof val === 'string' && val.length > 0) {
+              if (/^[a-z][a-z0-9+.-]*:/i.test(val)) {
+                if (!val.startsWith('data:image/') && !val.startsWith('chrome-extension:')) {
+                  assertSafeHttpUrl(val);
+                }
+              }
+            }
+          }
         }
         return null;
       }
@@ -1030,6 +1054,15 @@ export function isMutatingChromeMethod(namespace: string, method: string): boole
   // Built-in AI inference does not mutate browser state
   if (ns === 'ai') return false;
 
+  // Specific methods whose names look read-only but trigger UI/navigation/state changes
+  if (
+    (ns === 'search' && rawMethod === 'query') ||
+    (ns === 'identity' && rawMethod === 'getAuthToken') ||
+    (ns === 'tabCapture' && rawMethod === 'getMediaStreamId')
+  ) {
+    return true;
+  }
+
   // Use leaf method name for nested APIs (e.g. proxy.settings.get -> get, contentSettings.cookies.set -> set)
   const leaf = (rawMethod.split('.').pop() || rawMethod).trim();
   const lower = leaf.toLowerCase();
@@ -1131,9 +1164,11 @@ function sanitizeValue(
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_PATH_SEGMENTS.has(k)) continue;
+      const safeKey = sanitizeUntrustedText(k, 256);
       const sanitized = sanitizeValue(v, depth + 1, seen);
-      if (sanitized !== undefined) {
-        out[k] = sanitized;
+      if (sanitized !== undefined && !FORBIDDEN_PATH_SEGMENTS.has(safeKey)) {
+        out[safeKey] = sanitized;
       }
     }
     return out;
@@ -1255,6 +1290,29 @@ function parseApiPath(rawPath: string): {
     };
   }
 
+  const twoSeg = segments.length >= 2 ? `${segments[0]}.${segments[1]}` : '';
+  const matchedNs =
+    twoSeg && Object.prototype.hasOwnProperty.call(CHROME_API_NAMESPACES, twoSeg)
+      ? twoSeg
+      : Object.prototype.hasOwnProperty.call(CHROME_API_NAMESPACES, segments[0])
+        ? segments[0]
+        : null;
+
+  if (matchedNs) {
+    if (cleaned === matchedNs) {
+      return {
+        error: `Chrome API path "${cleaned}" refers to a namespace, not a method. Specify "<namespace>.<method>".`,
+        normalizedApi: cleaned,
+      };
+    }
+    return {
+      normalizedApi: cleaned,
+      namespace: matchedNs,
+      method: cleaned.slice(matchedNs.length + 1),
+      spec: CHROME_API_NAMESPACES[matchedNs],
+    };
+  }
+
   for (const ns of SORTED_NAMESPACE_KEYS) {
     if (cleaned === ns) {
       return {
@@ -1373,8 +1431,17 @@ async function hasChromePermission(permission: string | null): Promise<boolean> 
     }
   }
 
-  // Graceful fallback for Node test mocks where chrome.permissions is omitted
-  return true;
+  // Fail closed when chrome.permissions is absent: only allow permissions
+  // explicitly declared in the extension manifest.
+  try {
+    const manifestPerms = chrome.runtime?.getManifest?.()?.permissions;
+    if (Array.isArray(manifestPerms)) {
+      return (manifestPerms as readonly string[]).includes(permission);
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 async function listAllGrantedPermissions(): Promise<Set<string> | null> {
@@ -1478,13 +1545,38 @@ function inspectRuntimeMethods(namespace: string, spec: ChromeNamespaceSpec): st
 
     if (typeof val === 'function') {
       found.add(key);
-    } else if (val && typeof val === 'object' && !key.startsWith('on')) {
-      // Support nested ChromeSetting-style objects (e.g. proxy.settings.get, contentSettings.cookies.get)
-      for (const subKey of ['get', 'set', 'clear']) {
-        if (typeof (val as Record<string, unknown>)[subKey] === 'function') {
-          const full = `${key}.${subKey}`;
-          if (!denied.has(full) && (!allowed || allowed.has(full))) {
-            found.add(full);
+    } else if (val && typeof val === 'object') {
+      if (namespace === 'declarativeContent' && key === 'onPageChanged') {
+        for (const subKey of ['getRules', 'addRules', 'removeRules']) {
+          if (typeof (val as Record<string, unknown>)[subKey] === 'function') {
+            const full = `${key}.${subKey}`;
+            if (!denied.has(full) && (!allowed || allowed.has(full))) {
+              found.add(full);
+            }
+          }
+        }
+      } else if (!key.startsWith('on')) {
+        // Support 1- and 2-level nested ChromeSetting objects (e.g. proxy.settings.get, privacy.services.safeBrowsingEnabled.get)
+        for (const subKey of ['get', 'set', 'clear']) {
+          if (typeof (val as Record<string, unknown>)[subKey] === 'function') {
+            const full = `${key}.${subKey}`;
+            if (!denied.has(full) && (!allowed || allowed.has(full))) {
+              found.add(full);
+            }
+          }
+        }
+        for (const subKey of Object.keys(val as Record<string, unknown>)) {
+          if (FORBIDDEN_PATH_SEGMENTS.has(subKey) || subKey.startsWith('on')) continue;
+          const nested = (val as Record<string, unknown>)[subKey];
+          if (nested && typeof nested === 'object') {
+            for (const leafKey of ['get', 'set', 'clear']) {
+              if (typeof (nested as Record<string, unknown>)[leafKey] === 'function') {
+                const full = `${key}.${subKey}.${leafKey}`;
+                if (!denied.has(full) && (!allowed || allowed.has(full))) {
+                  found.add(full);
+                }
+              }
+            }
           }
         }
       }
@@ -1494,8 +1586,20 @@ function inspectRuntimeMethods(namespace: string, spec: ChromeNamespaceSpec): st
   return Array.from(found).sort();
 }
 
-function isMethodAllowedBySpec(method: string, spec: ChromeNamespaceSpec): string | null {
-  const firstSeg = method.split('.')[0];
+function isMethodAllowedBySpec(namespace: string, method: string, spec: ChromeNamespaceSpec): string | null {
+  const parts = method.split('.');
+  const firstSeg = parts[0];
+
+  if (parts.some((p) => FORBIDDEN_PATH_SEGMENTS.has(p))) {
+    return `Method "${method}" contains a forbidden path segment.`;
+  }
+
+  // Block event listener objects (e.g. tabs.onUpdated.addListener) except declarativeContent.onPageChanged rules
+  if (parts.some((p) => p.startsWith('on') && p.length > 2 && p[2] === p[2].toUpperCase())) {
+    if (!(namespace === 'declarativeContent' && firstSeg === 'onPageChanged')) {
+      return `Event object access via "${method}" is blocked.`;
+    }
+  }
 
   if (spec.allowMethods && !spec.allowMethods.includes(method) && !spec.allowMethods.includes(firstSeg)) {
     return `Method "${method}" is not in the allowlist (${spec.allowMethods.join(', ')}).`;
@@ -1503,7 +1607,25 @@ function isMethodAllowedBySpec(method: string, spec: ChromeNamespaceSpec): strin
   if (spec.denyMethods && (spec.denyMethods.includes(method) || spec.denyMethods.includes(firstSeg))) {
     return `Method "${method}" is blocked for security reasons.`;
   }
+  if (!spec.allowMethods && Array.isArray(spec.methods) && spec.methods.length > 0) {
+    if (!spec.methods.includes(method)) {
+      return `Method "${method}" is not in the allowed methods for "${namespace}" (${spec.methods.join(', ')}).`;
+    }
+  }
   return null;
+}
+
+function resolveRequiredPermissionForCall(
+  namespace: string,
+  method: string,
+  spec: ChromeNamespaceSpec,
+): string | null {
+  if (namespace === 'accessibilityFeatures') {
+    const leaf = method.split('.').pop() || '';
+    if (leaf === 'set' || leaf === 'clear') return 'accessibilityFeatures.modify';
+    return 'accessibilityFeatures.read';
+  }
+  return spec.permission;
 }
 
 // ─── Virtual / Offscreen Dispatchers ──────────────────────────────────────
@@ -1740,11 +1862,45 @@ async function invokeVirtualApi(
 
 // ─── Native Chrome Method Invocation (Promise + Callback Interop) ─────────
 
+const CALLBACK_ONLY_METHODS = new Set<string>([
+  'desktopCapture.chooseDesktopMedia',
+  'contextMenus.create',
+  'contextMenus.update',
+  'contextMenus.remove',
+  'contextMenus.removeAll',
+]);
+
 async function callChromeMethod(
+  namespace: string,
+  method: string,
   parent: unknown,
   fn: (...a: unknown[]) => unknown,
   args: unknown[],
 ): Promise<unknown> {
+  const full = `${namespace}.${method}`;
+  if (CALLBACK_ONLY_METHODS.has(full)) {
+    return await new Promise<unknown>((resolve, reject) => {
+      try {
+        const ret = fn.apply(parent, [
+          ...args,
+          (...cbArgs: unknown[]) => {
+            const lastErr = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : undefined;
+            if (lastErr) {
+              reject(new Error(lastErr.message || String(lastErr)));
+              return;
+            }
+            resolve(cbArgs.length <= 1 ? cbArgs[0] : cbArgs);
+          },
+        ]);
+        if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+          (ret as Promise<unknown>).then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
   try {
     const ret = fn.apply(parent, args);
     if (ret && typeof (ret as Promise<unknown>).then === 'function') {
@@ -1753,8 +1909,8 @@ async function callChromeMethod(
     return ret;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // Retry with callback only if Chrome rejected due to a missing callback argument
-    if (/callback|invocation of form/i.test(msg)) {
+    // Retry with callback only on Chrome's exact signature-mismatch error
+    if (/Invocation of form .* doesn't match definition/i.test(msg)) {
       return await new Promise<unknown>((resolve, reject) => {
         try {
           fn.apply(parent, [
@@ -1829,8 +1985,8 @@ export async function discoverChromeApis(options?: {
 
     const mergedMethods = Array.from(
       new Set<string>([
-        ...spec.methods.filter((m) => isMethodAllowedBySpec(m, spec) === null),
-        ...runtimeMethods,
+        ...spec.methods.filter((m) => isMethodAllowedBySpec(namespace, m, spec) === null),
+        ...runtimeMethods.filter((m) => isMethodAllowedBySpec(namespace, m, spec) === null),
       ]),
     );
 
@@ -1935,39 +2091,8 @@ async function prepareBridgeUndoFinalizer(
     }
 
     if (full === 'cookies.set' || full === 'cookies.remove') {
-      const details = (callArgs[0] && typeof callArgs[0] === 'object' ? callArgs[0] : null) as {
-        url?: string;
-        name?: string;
-        storeId?: string;
-      } | null;
-      if (!details?.url || !details?.name) return null;
-      const cookiesApi = (globalThis as { chrome?: typeof chrome }).chrome?.cookies;
-      let previousCookie: chrome.cookies.Cookie | null = null;
-      if (cookiesApi && typeof cookiesApi.get === 'function') {
-        previousCookie =
-          (await cookiesApi.get({
-            url: details.url,
-            name: details.name,
-            ...(details.storeId ? { storeId: details.storeId } : {}),
-          })) ?? null;
-      }
-      const cookieUrl = details.url;
-      const cookieName = details.name;
-
-      return async () => {
-        await recordChromeBridgeUndo({
-          toolName: 'chrome_call',
-          apiPath: full,
-          label: `${method === 'set' ? 'Set' : 'Removed'} cookie "${cookieName}"`,
-          detail: cookieUrl,
-          undo: {
-            kind: 'cookie_change',
-            url: cookieUrl,
-            name: cookieName,
-            previousCookie,
-          },
-        });
-      };
+      // Do not persist plaintext cookie values into __pib_action_history in chrome.storage.local.
+      return null;
     }
 
     if (
@@ -1997,6 +2122,16 @@ async function prepareBridgeUndoFinalizer(
         } else if (method === 'set') {
           removedKeys.push(k);
         }
+      }
+
+      // Enforce 32 KB cap on undo snapshots to protect chrome.storage.local quota
+      try {
+        const serialized = JSON.stringify(previousValues);
+        if (serialized && serialized.length > 32 * 1024) {
+          return null;
+        }
+      } catch {
+        return null;
       }
 
       return async () => {
@@ -2038,7 +2173,7 @@ export async function invokeChromeApi(
   const callArgs = Array.isArray(args) ? args : args === undefined ? [] : [args];
 
   // 1. Method allowlist / denylist check
-  const methodErr = isMethodAllowedBySpec(method, spec);
+  const methodErr = isMethodAllowedBySpec(namespace, method, spec);
   if (methodErr) {
     return {
       ok: false,
@@ -2066,25 +2201,32 @@ export async function invokeChromeApi(
   }
 
   // 2. Policy check (static config blocked / allowed)
+  const requiredPerm = resolveRequiredPermissionForCall(namespace, method, spec);
   const policy = await getPolicySnapshot();
-  if (isBlockedByPolicy(namespace, spec, policy)) {
+  if (
+    isBlockedByPolicy(namespace, spec, policy) ||
+    (requiredPerm && policy.blocked.has(requiredPerm))
+  ) {
     return {
       ok: false,
       api: normalizedApi,
-      error: `Chrome API "${namespace}" is blocked by extension policy${spec.permission ? ` (${spec.permission})` : ''}.`,
+      error: `Chrome API "${namespace}" is blocked by extension policy${requiredPerm ? ` (${requiredPerm})` : ''}.`,
       tier: spec.tier,
     };
   }
 
   // 3. Permission check
-  if (spec.permission !== null) {
-    const granted = await hasChromePermission(spec.permission);
+  if (requiredPerm !== null) {
+    let granted = await hasChromePermission(requiredPerm);
+    if (!granted && requiredPerm === 'accessibilityFeatures.read') {
+      granted = await hasChromePermission('accessibilityFeatures.modify');
+    }
     if (!granted) {
       return {
         ok: false,
         api: normalizedApi,
-        error: `Chrome permission "${spec.permission}" is required for "${normalizedApi}" but is not currently granted.`,
-        missingPermission: spec.permission,
+        error: `Chrome permission "${requiredPerm}" is required for "${normalizedApi}" but is not currently granted.`,
+        missingPermission: requiredPerm,
         tier: spec.tier,
       };
     }
@@ -2134,6 +2276,24 @@ export async function invokeChromeApi(
 
     if (spec.virtual) {
       rawResult = await invokeVirtualApi(namespace, method, callArgs);
+    } else if (namespace === 'nativeMessaging' && method === 'sendNativeMessage') {
+      const runtimeObj = resolveNamespaceObject('runtime') as Record<string, unknown> | undefined;
+      const sendNative = runtimeObj?.sendNativeMessage;
+      if (typeof sendNative !== 'function') {
+        return {
+          ok: false,
+          api: normalizedApi,
+          error: 'chrome.runtime.sendNativeMessage is unavailable in this browser context.',
+          tier: spec.tier,
+        };
+      }
+      rawResult = await callChromeMethod(
+        namespace,
+        method,
+        runtimeObj,
+        sendNative as (...a: unknown[]) => unknown,
+        callArgs,
+      );
     } else {
       const nsObj = resolveNamespaceObject(namespace);
       if (!nsObj || typeof nsObj !== 'object') {
@@ -2150,7 +2310,13 @@ export async function invokeChromeApi(
       let target: unknown = nsObj;
 
       for (const part of methodParts) {
-        if (!target || typeof target !== 'object' || !(part in target)) {
+        if (
+          !target ||
+          typeof target !== 'object' ||
+          FORBIDDEN_PATH_SEGMENTS.has(part) ||
+          part in Object.prototype ||
+          !(part in target)
+        ) {
           return {
             ok: false,
             api: normalizedApi,
@@ -2172,6 +2338,8 @@ export async function invokeChromeApi(
       }
 
       rawResult = await callChromeMethod(
+        namespace,
+        method,
         parent,
         target as (...a: unknown[]) => unknown,
         callArgs,

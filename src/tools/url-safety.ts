@@ -54,6 +54,16 @@ export function assertSafeHttpUrl(rawUrl: string): string {
     );
   }
 
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    /^::ffff:(?:169\.254\.|a9fe:)/i.test(host)
+  ) {
+    throw new Error(`Cloud metadata host "${parsed.hostname}" is blocked.`);
+  }
+
   return parsed.href;
 }
 
@@ -81,8 +91,19 @@ function isBlockedDownloadHost(hostname: string): boolean {
     return true;
   }
 
-  // IPv4 loopback (127.0.0.0/8) and link-local / IMDS (169.254.0.0/16)
-  if (/^127\./.test(normalized) || /^169\.254\./.test(normalized)) {
+  // IPv4 loopback (127.0.0.0/8), link-local / IMDS (169.254.0.0/16), and RFC 1918 private LAN ranges
+  if (
+    /^127\./.test(normalized) ||
+    /^169\.254\./.test(normalized) ||
+    /^10\./.test(normalized) ||
+    /^192\.168\./.test(normalized) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(normalized)
+  ) {
+    return true;
+  }
+
+  // IPv6 link-local (fe80::/10) and ULA (fc00::/7)
+  if (/^fe[89ab][0-9a-f]?:/i.test(normalized) || /^f[cd][0-9a-f]{2}:/i.test(normalized)) {
     return true;
   }
 
@@ -92,6 +113,9 @@ function isBlockedDownloadHost(hostname: string): boolean {
     /^::ffff:127\./i.test(normalized) ||
     /^::ffff:a9fe:/i.test(normalized) ||
     /^::ffff:169\.254\./i.test(normalized) ||
+    /^::ffff:10\./i.test(normalized) ||
+    /^::ffff:192\.168\./i.test(normalized) ||
+    /^::ffff:172\.(?:1[6-9]|2\d|3[01])\./i.test(normalized) ||
     /^::ffff:0:0$/i.test(normalized) ||
     /^::ffff:0\.0\.0\.0$/i.test(normalized)
   ) {
