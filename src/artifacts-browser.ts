@@ -397,10 +397,36 @@ async function openViewer(artifactId: string): Promise<void> {
   }
 
   $('viewer').hidden = false;
+  document.addEventListener('keydown', handleViewerFocusTrap);
   $('v-close').focus();
 }
 
+function handleViewerFocusTrap(ev: KeyboardEvent): void {
+  if (ev.key !== 'Tab') return;
+  const viewer = $('viewer');
+  if (!viewer || viewer.hidden) return;
+  const focusable = Array.from(
+    viewer.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (ev.shiftKey) {
+    if (!active || !viewer.contains(active) || active === first) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (!active || !viewer.contains(active) || active === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
 function closeViewer(): void {
+  document.removeEventListener('keydown', handleViewerFocusTrap);
   $('viewer').hidden = true;
   openArtifact = null;
   // Clear both ?id= query param and #hash without reloading

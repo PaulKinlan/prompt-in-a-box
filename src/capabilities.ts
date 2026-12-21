@@ -29,6 +29,11 @@ export const NON_OPTIONAL_PERMISSIONS: ReadonlySet<string> = new Set([
   'proxy',
 ]);
 
+/** Returns false for Chrome MV3 permissions forbidden in `optional_permissions`. */
+export function isOptionalPermissionAllowed(permission: string): boolean {
+  return !NON_OPTIONAL_PERMISSIONS.has(permission);
+}
+
 export interface Capability {
   id: string;
   group: CapabilityGroup['id'];

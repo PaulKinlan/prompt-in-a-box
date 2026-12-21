@@ -85,7 +85,7 @@ Three always-available tools bridge **54 Chrome MV3 API namespaces** (`CHROME_AP
 
 - **`chrome_discover`**: Inspects namespaces, methods, granted/optional permissions, and policy status (including methods not wrapped by a curated tool).
 - **`chrome_call`**: Invokes any granted, policy-allowed `chrome.<namespace>.<method>(...args)` with storage/URL safety guards, permission checks, and automatic **dry-run simulation** when Studio Dry-Run mode is enabled.
-- **`permission_request`**: Guides users to grant missing optional permissions at runtime via the extension UI (skipping `NON_OPTIONAL_PERMISSIONS` such as `debugger`, `declarativeNetRequest`, and `proxy`, which Chrome MV3 requires statically in `manifest.json`).
+- **`permission_request`**: Displays a one-click **Grant & Retry** banner in the Popup and Side Panel (`src/ui-shared.ts`) so users can grant missing optional permissions at runtime and retry the operation (skipping `NON_OPTIONAL_PERMISSIONS` such as `debugger`, `declarativeNetRequest`, and `proxy`, which Chrome MV3 requires statically in `manifest.json`).
 
 Inside `code_mode`, scripts also receive a proxied `chrome.<ns>.<method>()` API routed through the same nonce-verified RPC and policy gate (`src/chrome-bridge.ts`). Mutating bridge calls capture best-effort **universal undo snapshots** into `src/action-history.ts` so supported mutations can be reverted via `action_undo` or the popup Undo toast.
 
@@ -115,7 +115,7 @@ MV3 service workers have no DOM. `ensureOffscreen()` creates `dist/offscreen.htm
 
 At service-worker tick 0, `startEvents()` synchronously attaches listeners (`src/events/dispatcher.ts`) for every available Chrome event source so cold-wake events are never missed, then prunes ungranted or policy-blocked sources once `chrome.permissions.getAll()` and `config.json` resolve. Runtime `chrome.permissions.onAdded` / `onRemoved` events re-sync listeners dynamically.
 
-`src/events/registry.ts` wires **43 Chrome event sources** (**7 immediate** + **36 queued**), plus the synthetic `contentScript.message` event handled in `src/events/dispatcher.ts`:
+The runtime wires **44 events**: **43 Chrome event sources** in `src/events/registry.ts` (**7 immediate** + **36 queued**), plus the synthetic `contentScript.message` event handled in `src/events/dispatcher.ts`:
 
 | Category | Event IDs | Permission Gate | Behavior |
 | --- | --- | --- | --- |

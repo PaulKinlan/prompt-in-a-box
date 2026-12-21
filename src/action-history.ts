@@ -176,11 +176,12 @@ export async function recordAction(params: {
   toolName: string;
   label: string;
   detail?: string;
+  runId?: string;
   undo: UndoPayload;
 }): Promise<ActionHistoryEntry> {
   const entry: ActionHistoryEntry = {
     id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    runId: currentRunId,
+    runId: params.runId || currentRunId,
     timestamp: Date.now(),
     toolName: params.toolName,
     label: params.label,
@@ -220,6 +221,7 @@ export async function recordAction(params: {
 export async function recordChromeBridgeUndo(params: {
   toolName?: string;
   apiPath?: string;
+  runId?: string;
   label: string;
   detail?: string;
   undo: UndoPayload;
@@ -231,6 +233,7 @@ export async function recordChromeBridgeUndo(params: {
     toolName,
     label: params.label,
     detail: params.detail,
+    runId: params.runId,
     undo: params.undo,
   });
 }
@@ -346,6 +349,14 @@ export async function undoLastRun(): Promise<{ ok: boolean; undoneCount: number;
 async function executeInverse(undo: UndoPayload): Promise<void> {
   switch (undo.kind) {
     case 'tab_group': {
+      let attempted = 0;
+      let failed = 0;
+      let lastError: unknown;
+      const trackFail = (err: unknown) => {
+        failed++;
+        lastError = err;
+      };
+
       // Restore previous group assignments
       const ungroupTabIds: number[] = [];
       interface RegroupEntry {
@@ -377,10 +388,11 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
       }
 
       if (ungroupTabIds.length > 0) {
+        attempted++;
         try {
           await chrome.tabs.ungroup(ungroupTabIds as [number, ...number[]]);
-        } catch {
-          // Tabs might have moved or closed
+        } catch (err) {
+          trackFail(err);
         }
       }
 
@@ -390,6 +402,7 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
         try {
           const cur = await chrome.tabs.get(t.tabId);
           if (cur.windowId !== t.windowId) {
+            attempted++;
             await chrome.tabs.move(t.tabId, {
               windowId: t.windowId,
               index: typeof t.index === 'number' ? t.index : -1,
@@ -403,6 +416,7 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
       const restoredGroups: Array<{ groupId: number; title?: string; color?: TabGroupColor; collapsed?: boolean }> = [];
 
       for (const [prevGroupId, groupInfo] of regroupMap.entries()) {
+        attempted++;
         try {
           // Try adding back to original group ID
           await chrome.tabs.group({
@@ -429,8 +443,8 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
               color: groupInfo.color,
               collapsed: groupInfo.collapsed,
             });
-          } catch {
-            // best effort
+          } catch (err) {
+            trackFail(err);
           }
         }
       }
@@ -438,13 +452,14 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
       // Restore original tab indices (and windows) if available
       const orderedTabs = [...undo.previousTabs].filter((t: any) => typeof t.index === 'number').sort((a: any, b: any) => a.index - b.index);
       for (const t of orderedTabs as any[]) {
+        attempted++;
         try {
           await chrome.tabs.move(t.tabId, {
             index: t.index,
             ...(typeof t.windowId === 'number' ? { windowId: t.windowId } : {}),
           });
-        } catch {
-          // tab might be gone
+        } catch (err) {
+          trackFail(err);
         }
       }
 
@@ -465,23 +480,33 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
 
       // If we updated metadata of an existing group, restore previous metadata
       if (undo.groupId && undo.previousGroupMeta) {
+        attempted++;
         try {
           await chrome.tabGroups.update(undo.groupId, {
             title: undo.previousGroupMeta.title,
             color: undo.previousGroupMeta.color,
             collapsed: undo.previousGroupMeta.collapsed,
           });
-        } catch {
-          // Ignore
+        } catch (err) {
+          trackFail(err);
         }
+      }
+      if (attempted > 0 && failed === attempted) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error(String(lastError ?? 'Failed to revert tab group action'));
       }
       break;
     }
 
     case 'tab_ungroup': {
+      let attempted = 0;
+      let failed = 0;
+      let lastError: unknown;
       // Re-group tabs into their previous groups
       for (const prevGroup of undo.previousGroups) {
         if (prevGroup.tabIds.length === 0) continue;
+        attempted++;
         try {
           const newGroupId = await chrome.tabs.group({
             tabIds: prevGroup.tabIds as [number, ...number[]],
@@ -495,49 +520,57 @@ async function executeInverse(undo: UndoPayload): Promise<void> {
               collapsed: prevGroup.collapsed,
             });
           }
-        } catch {
-          // Ignore
+        } catch (err) {
+          failed++;
+          lastError = err;
         }
+      }
+      if (attempted > 0 && failed === attempted) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error(String(lastError ?? 'Failed to revert tab ungroup action'));
       }
       break;
     }
 
     case 'tab_move': {
+      let attempted = 0;
+      let failed = 0;
+      let lastError: unknown;
       // Move tabs back in ascending index order per window to prevent index shifts
       const sorted = [...undo.previousPositions].sort((a, b) =>
         a.windowId !== b.windowId ? a.windowId - b.windowId : a.index - b.index,
       );
       for (const pos of sorted) {
+        attempted++;
         try {
           markAgentTabMutation(pos.tabId);
           await chrome.tabs.move(pos.tabId, {
             index: pos.index,
             windowId: pos.windowId,
           });
-        } catch {
-          // Ignore
+        } catch (err) {
+          failed++;
+          lastError = err;
         }
+      }
+      if (attempted > 0 && failed === attempted) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error(String(lastError ?? 'Failed to revert tab move action'));
       }
       break;
     }
 
     case 'tab_pin': {
-      try {
-        markAgentTabMutation(undo.tabId);
-        await chrome.tabs.update(undo.tabId, { pinned: undo.wasPinned });
-      } catch {
-        // Tab might be gone
-      }
+      markAgentTabMutation(undo.tabId);
+      await chrome.tabs.update(undo.tabId, { pinned: undo.wasPinned });
       break;
     }
 
     case 'tab_mute': {
-      try {
-        markAgentTabMutation(undo.tabId);
-        await chrome.tabs.update(undo.tabId, { muted: undo.wasMuted });
-      } catch {
-        // Tab might be gone
-      }
+      markAgentTabMutation(undo.tabId);
+      await chrome.tabs.update(undo.tabId, { muted: undo.wasMuted });
       break;
     }
 

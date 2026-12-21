@@ -161,3 +161,40 @@ describe('service worker sender guard, UI flags, and config wiring (#26)', () =>
     );
   });
 });
+
+describe('Batch 5 UI renderer & accessibility hardening', () => {
+  it('scopes form IDs, guards preview RPCs, and avoids nested interactive console controls', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const rendererSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'ui-renderer.ts'),
+      'utf8',
+    );
+    const rendererCss = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'ui-renderer.css'),
+      'utf8',
+    );
+    const artifactsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'artifacts-browser.ts'),
+      'utf8',
+    );
+
+    // Namespaced DOM IDs
+    assert.match(rendererSrc, /pib-ui-\$\{this\.viewName\}-\$\{safe\}/);
+    assert.match(rendererSrc, /private async sendRuntimeMessage</);
+    // Only the helper itself and module-level fetchLiveLogs() call chrome.runtime.sendMessage directly
+    assert.equal((rendererSrc.match(/chrome\.runtime\.sendMessage\(/g) || []).length, 2);
+
+    // Non-nested console header toggle button
+    assert.match(rendererSrc, /ui-console-toggle-btn/);
+    assert.match(rendererCss, /\.ui-console-toggle-btn\s*\{/);
+    assert.match(rendererSrc, /aria-expanded/);
+    assert.match(rendererSrc, /role="switch"|setAttribute\('role', 'switch'\)/);
+    assert.match(rendererSrc, /radiogroup/);
+    assert.match(rendererSrc, /aria-labelledby/);
+
+    // Artifact viewer focus trap
+    assert.match(artifactsSrc, /handleViewerFocusTrap/);
+    assert.match(artifactsSrc, /removeEventListener\('keydown', handleViewerFocusTrap\)/);
+  });
+});

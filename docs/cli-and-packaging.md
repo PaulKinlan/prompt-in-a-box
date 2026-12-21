@@ -46,7 +46,7 @@ Prompt in a Box ships Node scripts (`engines.node >= 22`) for building the exten
 - **Zero-`eval` Validation**: Tool and CLI schemas use `@earendil-works/pi-schema`, compiling pure-JS JSON Schema validators with zero `eval` or `new Function` calls — no runtime CSP banners or JITless workarounds are required.
 - **Browser-Native SDK Shims (`src/sdk-shims/*`)**: At bundle time, `build.js` aliases `@google/genai`, `openai`, and `@anthropic-ai/sdk` to lightweight native `fetch` shims (`src/sdk-shims/{google-genai,openai,anthropic,sse}.ts`), saving ~1 MB minified with zero runtime dependency on those SDKs inside the extension. Pass `--full-sdks` to bundle the upstream packages instead.
 - **Zero Node.js Stubs**: `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai/providers/{anthropic,google,openai}`, and `@earendil-works/pi-schema` bundle cleanly with `platform: 'browser'` for Chrome MV3 service workers without `node:*` or MCP SDK shims.
-- **Catalog Generation**: Every `build.js` invocation scans `examples/*` and writes `src/generated-examples.json`. When Studio is included (`includeStudio`), it also writes `dist/examples-catalog.json` (tracked under `studioFiles` in `dist/runtime-manifest.json`); standalone non-Studio example builds omit `examples-catalog.json`.
+- **Catalog Generation**: Every `build.js` invocation scans `examples/*` and writes `src/generated-examples.json`. When Studio is included (`includeStudio`), `copyAndOptimizeStaticAssets()` also writes `dist/examples-catalog.json` (minified JSON on `--prod`, copied as-is otherwise; tracked under `studioFiles` in `dist/runtime-manifest.json`). Standalone non-Studio example builds omit `examples-catalog.json`.
 
 ### Build CLI Flags
 
@@ -145,7 +145,7 @@ Two generation modes:
 
 `npm test` executes `scripts/run-tests.js`, which uses `esbuild` to transpile `tests/*.test.ts` into an isolated temporary directory under `os.tmpdir()` and runs them with Node's native test runner (`node --test`). No browser or Chrome process is launched.
 
-Current test suites in `tests/` (12 suites on disk):
+Current test suites in `tests/` (13 suites on disk):
 
 - `tests/chrome-bridge-and-optimizations.test.ts` — Universal `chrome.*` Bridge guards, discovery, dry-run simulation, undo snapshot capture, and optimization checks.
 - `tests/compiler-and-codemode.test.ts` — Compiler CRC32/PKZIP archive builder, `resolveRuntimeDistFiles`, `NON_OPTIONAL_PERMISSIONS` stripping, `code_mode` RPC guards, and wakeable event trigger detection.
@@ -159,3 +159,4 @@ Current test suites in `tests/` (12 suites on disk):
 - `tests/security-and-runtime.test.ts` — Runtime security boundary and guard tests.
 - `tests/tooling.test.ts` — `manifest-merge` hardening, TypeScript Compiler API tool/event registry scanner, `inspirationAnalysisSchema` validation, and `extractPermissionsFromPrompt`.
 - `tests/ui-security.test.ts` — `chrome-api` allowlists, SVG/icon/image sanitization, CSS & model `customCss` stripping, `message-guard` sender/policy verification, `resolvePromptPath`, and `agentSettings` key resolution.
+- `tests/voice-input.test.ts` — Web Speech dictation helpers and voice-input state checks for Studio quick-create.

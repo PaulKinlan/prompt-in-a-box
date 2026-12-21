@@ -741,6 +741,43 @@ export class UIRenderer {
     return `${prefix}-${this.viewName}-${this.idCounter}`;
   }
 
+  /**
+   * Namespaces rendered DOM `id` attributes so untrusted/model-supplied `comp.id`
+   * values cannot collide with host extension elements (`#toast`, `#spRecentRuns`, etc.).
+   */
+  private scopedDomId(rawId: string | undefined, prefix: string): string {
+    if (rawId && rawId.trim()) {
+      const safe = rawId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      return `pib-ui-${this.viewName}-${safe}`;
+    }
+    return this.nextControlId(prefix);
+  }
+
+  /**
+   * Sends a runtime message to the background service worker, or simulates it
+   * safely in-memory when `interactiveMode === 'preview'`.
+   */
+  private async sendRuntimeMessage<T = any>(
+    msg: Record<string, unknown>,
+    actionLabel?: string,
+  ): Promise<T | undefined> {
+    if (this.interactiveMode === 'preview') {
+      console.info(
+        `[UIRenderer preview] Simulated action (${actionLabel || String(msg.type || 'interaction')})`,
+      );
+      return { ok: true, preview: true } as unknown as T;
+    }
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      return undefined;
+    }
+    try {
+      return (await chrome.runtime.sendMessage(msg)) as T;
+    } catch (err) {
+      console.warn('[UIRenderer] sendMessage failed:', err);
+      return undefined;
+    }
+  }
+
   private setupStorageListener(): void {
     if (this.listeningForStorage) return;
     this.listeningForStorage = true;
@@ -834,8 +871,8 @@ export class UIRenderer {
 
   private emitChangeInteraction(comp: UIComponent, val: any): void {
     if (!comp.triggerOnChange) return;
-    try {
-      chrome.runtime.sendMessage({
+    void this.sendRuntimeMessage(
+      {
         type: 'ui-interaction',
         componentId: comp.id || 'unnamed',
         action: 'change',
@@ -843,10 +880,9 @@ export class UIRenderer {
           value: val,
           formValues: this.formValues,
         },
-      }).catch(() => {});
-    } catch {
-      // Ignored
-    }
+      },
+      `change:${comp.id || 'unnamed'}`,
+    );
   }
 
   public setupLogListener(): void {
@@ -1065,11 +1101,14 @@ export class UIRenderer {
         btn.textContent = 'Initializing...';
         (btn as HTMLButtonElement).disabled = true;
         try {
-          await chrome.runtime.sendMessage({
-            type: 'ui-opened',
-            view: this.viewName,
-            explicit: true,
-          });
+          await this.sendRuntimeMessage(
+            {
+              type: 'ui-opened',
+              view: this.viewName,
+              explicit: true,
+            },
+            'ui-opened',
+          );
         } finally {
           btn.textContent = text;
           (btn as HTMLButtonElement).disabled = false;
@@ -1542,7 +1581,7 @@ export class UIRenderer {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper';
 
-        const inputId = comp.id || this.nextControlId('ui-input');
+        const inputId = this.scopedDomId(comp.id, 'ui-input');
         const label = document.createElement('label');
         label.setAttribute('for', inputId);
         label.textContent = comp.text || comp.title || comp.label || '';
@@ -1634,10 +1673,13 @@ export class UIRenderer {
                 undoBtn.disabled = true;
                 undoBtn.textContent = 'Undoing...';
                 try {
-                  const res = (await chrome.runtime.sendMessage({
-                    type: 'undo-action',
-                    actionId: item.id,
-                  })) as { ok?: boolean } | undefined;
+                  const res = await this.sendRuntimeMessage<{ ok?: boolean }>(
+                    {
+                      type: 'undo-action',
+                      actionId: item.id,
+                    },
+                    'undo-action',
+                  );
                   if (res?.ok) {
                     row.classList.add('action-undone');
                     const pill = document.createElement('span');
@@ -1701,7 +1743,7 @@ export class UIRenderer {
       case 'textarea': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-textarea-wrapper';
-        const taId = comp.id || this.nextControlId('ui-textarea');
+        const taId = this.scopedDomId(comp.id, 'ui-textarea');
         const taLabel = comp.text || comp.title || comp.label;
         if (taLabel) {
           const label = document.createElement('label');
@@ -1739,7 +1781,7 @@ export class UIRenderer {
       case 'secret': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-password-wrapper';
-        const pwId = comp.id || this.nextControlId('ui-password');
+        const pwId = this.scopedDomId(comp.id, 'ui-password');
         const pwLabel = comp.text || comp.title || comp.label;
         if (pwLabel) {
           const label = document.createElement('label');
@@ -1791,7 +1833,7 @@ export class UIRenderer {
       case 'select': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-select-wrapper';
-        const selId = comp.id || this.nextControlId('ui-select');
+        const selId = this.scopedDomId(comp.id, 'ui-select');
         const selLabel = comp.text || comp.title || comp.label;
         if (selLabel) {
           const label = document.createElement('label');
@@ -1877,8 +1919,12 @@ export class UIRenderer {
         }
         const groupContainer = document.createElement('div');
         groupContainer.className = comp.variant === 'segmented' ? 'ui-segmented-control' : 'ui-radio-group';
+        groupContainer.setAttribute('role', 'radiogroup');
+        if (radioLabel) {
+          groupContainer.setAttribute('aria-label', radioLabel);
+        }
 
-        const name = comp.id || `radio_${Math.random().toString(36).substring(2, 8)}`;
+        const name = this.scopedDomId(comp.id, 'ui-radio');
         const opts = comp.options || [];
         let dynamicRadioOptions = false;
         const baseInitial = comp.value !== undefined ? comp.value : comp.defaultValue;
@@ -1901,12 +1947,18 @@ export class UIRenderer {
             if (comp.variant === 'segmented') {
               const btn = document.createElement('button');
               btn.type = 'button';
+              btn.setAttribute('role', 'radio');
+              btn.setAttribute('aria-checked', val === activeVal ? 'true' : 'false');
               btn.className = `ui-segment-btn ${val === activeVal ? 'active' : ''}`;
               btn.textContent = text;
               btn.onclick = () => {
                 activeRadioVal = val;
-                groupContainer.querySelectorAll('.ui-segment-btn').forEach((b) => b.classList.remove('active'));
+                groupContainer.querySelectorAll('.ui-segment-btn').forEach((b) => {
+                  b.classList.remove('active');
+                  b.setAttribute('aria-checked', 'false');
+                });
                 btn.classList.add('active');
+                btn.setAttribute('aria-checked', 'true');
                 if (comp.id) this.formValues[comp.id] = val;
                 if (!dynamicRadioOptions) {
                   this.persistBoundValue(comp, val);
@@ -2022,7 +2074,7 @@ export class UIRenderer {
           lbl.className = 'ui-checkbox-label single';
           const chk = document.createElement('input');
           chk.type = 'checkbox';
-          if (comp.id) chk.id = comp.id;
+          if (comp.id) chk.id = this.scopedDomId(comp.id, 'ui-checkbox');
           chk.checked = Boolean(comp.checked ?? comp.value ?? comp.defaultValue);
           if (comp.id) this.formValues[comp.id] = chk.checked;
           chk.addEventListener('change', () => {
@@ -2047,7 +2099,7 @@ export class UIRenderer {
       case 'toggle': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-switch-wrapper';
-        const switchId = comp.id || this.nextControlId('ui-switch');
+        const switchId = this.scopedDomId(comp.id, 'ui-switch');
 
         const textCol = document.createElement('div');
         textCol.className = 'ui-switch-text-col';
@@ -2072,6 +2124,7 @@ export class UIRenderer {
 
         const chk = document.createElement('input');
         chk.type = 'checkbox';
+        chk.setAttribute('role', 'switch');
         chk.id = switchId;
         chk.checked = Boolean(comp.checked ?? comp.value ?? comp.defaultValue);
         if (comp.id) this.formValues[comp.id] = chk.checked;
@@ -2100,7 +2153,7 @@ export class UIRenderer {
       case 'range': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-slider-wrapper';
-        const sliderId = comp.id || this.nextControlId('ui-slider');
+        const sliderId = this.scopedDomId(comp.id, 'ui-slider');
 
         const headerRow = document.createElement('div');
         headerRow.className = 'ui-slider-header';
@@ -2154,7 +2207,7 @@ export class UIRenderer {
       case 'date-time': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-input-wrapper ui-datetime-wrapper';
-        const dtId = comp.id || this.nextControlId('ui-datetime');
+        const dtId = this.scopedDomId(comp.id, 'ui-datetime');
         const dtLabel = comp.text || comp.title || comp.label;
         if (dtLabel) {
           const label = document.createElement('label');
@@ -2188,7 +2241,7 @@ export class UIRenderer {
       case 'file': {
         const wrapper = document.createElement('div');
         wrapper.className = 'ui-file-wrapper';
-        const fileId = comp.id || this.nextControlId('ui-file');
+        const fileId = this.scopedDomId(comp.id, 'ui-file');
         const fileLabel = comp.text || comp.title || comp.label;
         if (fileLabel) {
           const label = document.createElement('label');
@@ -2237,19 +2290,26 @@ export class UIRenderer {
           }
         };
 
+        const MAX_FILE_BYTES = 2 * 1024 * 1024;
         const handleFile = (f: File) => {
+          if (f.size > MAX_FILE_BYTES) {
+            preview.textContent = `⚠️ File too large (${Math.round(f.size / 1024)} KB). Max 2 MB.`;
+            return;
+          }
           preview.textContent = `📄 ${f.name} (${Math.round(f.size / 1024)} KB)`;
           const reader = new FileReader();
           reader.onload = () => {
+            const payload = {
+              name: f.name,
+              size: f.size,
+              type: f.type,
+              content: reader.result,
+            };
             if (comp.id) {
-              this.formValues[comp.id] = {
-                name: f.name,
-                size: f.size,
-                type: f.type,
-                content: reader.result,
-              };
+              this.formValues[comp.id] = payload;
             }
-            this.emitChangeInteraction(comp, this.formValues[comp.id!]);
+            this.persistBoundValue(comp, payload);
+            this.emitChangeInteraction(comp, payload);
           };
           reader.readAsText(f);
         };
@@ -2332,15 +2392,18 @@ export class UIRenderer {
           input.value = '';
 
           try {
-            await chrome.runtime.sendMessage({
-              type: 'ui-interaction',
-              componentId: comp.id || 'chat',
-              action: 'chat-message',
-              payload: {
-                message: text,
-                formValues: this.formValues,
+            await this.sendRuntimeMessage(
+              {
+                type: 'ui-interaction',
+                componentId: comp.id || 'chat',
+                action: 'chat-message',
+                payload: {
+                  message: text,
+                  formValues: this.formValues,
+                },
               },
-            });
+              'chat-message',
+            );
           } catch (err) {
             console.error('Failed to send chat message:', err);
           }
@@ -2601,12 +2664,15 @@ export class UIRenderer {
               btn.className = 'ui-btn btn-intent-info';
               btn.textContent = slide.actionLabel;
               btn.onclick = () => {
-                chrome.runtime.sendMessage({
-                  type: 'ui-interaction',
-                  componentId: comp.id || 'carousel',
-                  action: slide.action || 'click',
-                  payload: slide.payload,
-                });
+                void this.sendRuntimeMessage(
+                  {
+                    type: 'ui-interaction',
+                    componentId: comp.id || 'carousel',
+                    action: slide.action || 'click',
+                    payload: slide.payload,
+                  },
+                  slide.action || 'carousel-click',
+                );
               };
               body.appendChild(btn);
             }
@@ -2683,7 +2749,10 @@ export class UIRenderer {
         const header = document.createElement('div');
         header.className = 'ui-dialog-header';
         const h3 = document.createElement('h3');
+        const dialogTitleId = this.scopedDomId(comp.id ? `${comp.id}-title` : undefined, 'ui-dialog-title');
+        h3.id = dialogTitleId;
         h3.textContent = comp.dialogTitle || comp.title || 'Dialog';
+        dialogEl.setAttribute('aria-labelledby', dialogTitleId);
         header.appendChild(h3);
 
         const closeX = document.createElement('button');
@@ -2724,12 +2793,15 @@ export class UIRenderer {
             btn.onclick = () => {
               dialogEl.close();
               if (b.action) {
-                chrome.runtime.sendMessage({
-                  type: 'ui-interaction',
-                  componentId: comp.id || 'dialog',
-                  action: b.action,
-                  payload: { formValues: this.formValues },
-                });
+                void this.sendRuntimeMessage(
+                  {
+                    type: 'ui-interaction',
+                    componentId: comp.id || 'dialog',
+                    action: b.action,
+                    payload: { formValues: this.formValues },
+                  },
+                  b.action,
+                );
               }
             };
             footer.appendChild(btn);
@@ -2779,12 +2851,15 @@ export class UIRenderer {
           }
           btn.onclick = () => {
             if (item.action) {
-              chrome.runtime.sendMessage({
-                type: 'ui-interaction',
-                componentId: item.id || comp.id || 'menu',
-                action: item.action,
-                payload: item.payload,
-              });
+              void this.sendRuntimeMessage(
+                {
+                  type: 'ui-interaction',
+                  componentId: item.id || comp.id || 'menu',
+                  action: item.action,
+                  payload: item.payload,
+                },
+                item.action,
+              );
             }
           };
           bar.appendChild(btn);
@@ -2855,7 +2930,8 @@ export class UIRenderer {
         el.textContent = comp.text || comp.label || comp.title || 'Button';
 
         if (comp.id) {
-          el.setAttribute('id', comp.id);
+          el.setAttribute('id', this.scopedDomId(comp.id, 'ui-btn'));
+          el.setAttribute('data-component-id', comp.id);
         }
 
         // Click interaction logic
@@ -2877,12 +2953,18 @@ export class UIRenderer {
                 window.open(url, '_blank');
               }
             } else if (comp.action === 'undo-last') {
-              const res = await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
+              const res = await this.sendRuntimeMessage<{ ok?: boolean; error?: string }>(
+                { type: 'action-toast-undo' },
+                'undo-last',
+              );
               if (res && (res.ok === false || res.error)) {
                 throw new Error(res.error || 'Undo failed');
               }
             } else if (comp.action === 'undo-action' && comp.actionId) {
-              const res = await chrome.runtime.sendMessage({ type: 'undo-action', actionId: comp.actionId });
+              const res = await this.sendRuntimeMessage<{ ok?: boolean; error?: string }>(
+                { type: 'undo-action', actionId: comp.actionId },
+                `undo-action:${comp.actionId}`,
+              );
               if (res && (res.ok === false || res.error)) {
                 throw new Error(res.error || 'Undo failed');
               }
@@ -2905,7 +2987,7 @@ export class UIRenderer {
               this.startRunProgress(`${cleanTaskTitle}...`);
               if (this.consoleDrawerEl) {
                 this.consoleDrawerEl.classList.add('expanded');
-                const hdr = this.consoleDrawerEl.querySelector('.ui-console-header');
+                const hdr = this.consoleDrawerEl.querySelector('.ui-console-toggle-btn, .ui-console-header');
                 hdr?.setAttribute('aria-expanded', 'true');
               }
               this.updateLiveStatus({
@@ -2919,12 +3001,15 @@ export class UIRenderer {
                 ...comp.payload,
                 formValues: this.formValues
               };
-              const res = await chrome.runtime.sendMessage({
-                type: 'ui-interaction',
-                componentId: comp.id || 'unnamed',
-                action: comp.action,
-                payload
-              });
+              const res = await this.sendRuntimeMessage<{ ok?: boolean; error?: string; status?: string; summary?: string }>(
+                {
+                  type: 'ui-interaction',
+                  componentId: comp.id || 'unnamed',
+                  action: comp.action,
+                  payload,
+                },
+                comp.action,
+              );
               if (res && (res.ok === false || res.error || res.status === 'error')) {
                 throw new Error(res.error || res.summary || 'Action failed');
               }
@@ -3024,12 +3109,15 @@ export class UIRenderer {
             window.open(url, '_blank');
           }
         } else {
-          await chrome.runtime.sendMessage({
-            type: 'ui-interaction',
-            componentId: cardData.id || 'card',
-            action: cardData.action || 'click',
-            payload: cardData.payload,
-          });
+          await this.sendRuntimeMessage(
+            {
+              type: 'ui-interaction',
+              componentId: cardData.id || 'card',
+              action: cardData.action || 'click',
+              payload: cardData.payload,
+            },
+            cardData.action || 'card-click',
+          );
         }
       };
       footer.appendChild(btn);
@@ -3102,7 +3190,7 @@ export class UIRenderer {
         const oldText = undoAllBtn.textContent;
         undoAllBtn.textContent = 'Reverting...';
         try {
-          await chrome.runtime.sendMessage({ type: 'action-toast-undo' });
+          await this.sendRuntimeMessage({ type: 'action-toast-undo' }, 'action-toast-undo');
           await this.populateActionHistory(container, comp);
         } catch (err) {
           console.error('Failed to undo all:', err);
@@ -3213,7 +3301,10 @@ export class UIRenderer {
         undoBtn.disabled = true;
         undoBtn.textContent = 'Undoing...';
         try {
-          await chrome.runtime.sendMessage({ type: 'undo-action', actionId: entry.id });
+          await this.sendRuntimeMessage(
+            { type: 'undo-action', actionId: entry.id },
+            `undo-action:${entry.id}`,
+          );
           await this.populateActionHistory(parentContainer, comp);
         } catch (err) {
           console.error('Failed to undo action:', err);
@@ -3306,12 +3397,12 @@ export class UIRenderer {
 
     const header = document.createElement('div');
     header.className = 'ui-console-header';
-    header.setAttribute('role', 'button');
-    header.setAttribute('tabindex', '0');
-    header.setAttribute('aria-expanded', 'false');
 
-    const left = document.createElement('div');
-    left.className = 'ui-console-status-left';
+    const left = document.createElement('button');
+    left.type = 'button';
+    left.className = 'ui-console-status-left ui-console-toggle-btn';
+    left.setAttribute('aria-expanded', 'false');
+    left.setAttribute('aria-label', 'Toggle live console drawer');
 
     const dot = document.createElement('span');
     dot.className = `ui-console-dot ${this.liveStatus.active ? 'active' : ''}`;
@@ -3428,16 +3519,10 @@ export class UIRenderer {
 
     const toggleDrawer = () => {
       const expanded = drawer.classList.toggle('expanded');
-      header.setAttribute('aria-expanded', String(expanded));
+      left.setAttribute('aria-expanded', String(expanded));
     };
-    header.addEventListener('click', toggleDrawer);
-    header.addEventListener('keydown', (e) => {
-      if (e.target !== header && (e.target as HTMLElement)?.closest('button')) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        toggleDrawer();
-      }
-    });
+    left.addEventListener('click', toggleDrawer);
+    chevron.addEventListener('click', toggleDrawer);
 
     drawer.appendChild(header);
 
@@ -3618,7 +3703,7 @@ export class UIRenderer {
       stopBtn.disabled = true;
       stopBtn.textContent = 'Stopping…';
       try {
-        await chrome.runtime.sendMessage({ type: 'stop-run' });
+        await this.sendRuntimeMessage({ type: 'stop-run' }, 'stop-run');
       } catch (err) {
         console.warn('Failed to send stop-run:', err);
       }
@@ -3749,13 +3834,14 @@ export class UIRenderer {
       }
       tickCount++;
       if (tickCount > 15 && tickCount % 15 === 0) {
-        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          chrome.runtime.sendMessage({ type: 'get-run-status' }).then((res) => {
-            if (res && res.active === false && this.runProgressEl?.classList.contains('status-running')) {
+        if (this.interactiveMode !== 'preview') {
+          void this.sendRuntimeMessage<{ active?: boolean }>(
+            { type: 'get-run-status' },
+            'get-run-status',
+          ).then((res) => {
+            if ((!res || res.active === false) && this.runProgressEl?.classList.contains('status-running')) {
               this.resetRunProgress();
             }
-          }).catch(() => {
-            this.resetRunProgress();
           });
         }
       }

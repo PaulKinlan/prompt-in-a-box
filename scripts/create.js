@@ -6,7 +6,7 @@
  * - Latest Gemini 4 (gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen) models with automatic fallback.
  * - Multimodal inspiration analysis from images (screenshots/mockups/diagrams), SVGs, PDFs,
  *   documents, directories, or URLs.
- * - Complete, canonical project capability scanning (79 curated tools, 43+ Chrome events, and the Universal chrome.* Bridge across 54 MV3 namespaces).
+ * - Complete, canonical project capability scanning (79 curated tools, 44 events [43 Chrome + synthetic contentScript.message], and the Universal chrome.* Bridge across 54 MV3 namespaces).
  * - Ultra-robust prompt generation incorporating declarative UI (```ui), code_mode batching,
  *   multi-window safety, agentSettings, action history & undo toasts.
  * - Deterministic manifest.json and config.json generation matching Manifest V3 security standards.
@@ -141,8 +141,8 @@ Your task is to write the complete, production-grade \`prompt.md\` file for a ne
    - Differentiate storage tiers: \`storage_get\` / \`storage_set\` for small state, \`opfs_read\` / \`opfs_write\` for large data, and \`artifact_create\` for user-facing deliverables.
 
 7. **Tool Fidelity & Universal \`chrome.*\` Bridge**:
-   - ONLY reference real tools from the Capability Reference below, or use the Universal \`chrome.*\` Bridge (\`chrome_discover\`, \`chrome_call\`, \`permission_request\`, and \`chrome.<ns>.<method>()\` inside \`code_mode\`) for any Chrome MV3 namespace/method not covered by a curated tool.
-   - When an optional permission is required at runtime, instruct the agent to surface it cleanly via \`permission_request\` rather than failing silently. Never invent curated tool names or parameters.
+   - Reference only real tools from the 79-tool Capability Reference below and the 44 supported events (43 Chrome event sources + synthetic \`contentScript.message\`), or use the Universal \`chrome.*\` Bridge (\`chrome_discover\`, \`chrome_call\`, \`permission_request\`, and \`chrome.<ns>.<method>()\` inside \`code_mode\`) for any Chrome MV3 namespace/method not covered by a curated tool.
+   - When an optional permission is required at runtime, instruct the agent to surface it cleanly via \`permission_request\` (which displays a one-click Grant & Retry banner in the Popup and Side Panel) rather than failing silently. Never invent curated tool names or parameters.
 
 ---
 ${capabilityReference}

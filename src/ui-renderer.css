@@ -674,6 +674,16 @@
   flex: 1;
 }
 
+.ui-console-toggle-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .ui-console-dot {
   width: 8px;
   height: 8px;

@@ -149,7 +149,7 @@ At runtime (`src/config.ts`), configuration values resolve in this order:
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `version` | `string` | `"1.0.0"` (root repo: `"0.7.28"`) | Extension package version. Auto-bumped on build/pack when content hash changes. |
+| `version` | `string` | `"1.0.0"` (root repo: `"0.8.0"`) | Extension package version. Auto-bumped on build/pack when content hash changes. |
 | `prompt` | `string` | `"prompt.md"` | Relative path to the markdown file defining the agent's prompt and logic. Path traversal (`..`) and URLs are rejected by `resolvePromptPath()`. |
 | `pack_hash` | `string` | `""` | SHA-256 fingerprint of extension contents used for change detection (`scripts/version.js`). |
 | `showAgentUI` | `boolean` | `true` | When `false`, hides the **Agent UI** tab (`#dynamicPopup` and the `Dashboard \| Agent UI` view switcher) from the popup, locking the view to the standard **Dashboard** (`#standardPopup`). Can also be set under `ui` or `features` (alias: `showAuditUI`). |

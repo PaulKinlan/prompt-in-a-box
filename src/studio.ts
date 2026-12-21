@@ -13,7 +13,7 @@ import {
   type Config,
   type Provider,
 } from './config';
-import { CAPABILITIES, CAPABILITY_GROUPS, NON_OPTIONAL_PERMISSIONS, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
+import { CAPABILITIES, CAPABILITY_GROUPS, isOptionalPermissionAllowed, inferPermissionsFromPrompt, type PermissionInferenceResult } from './capabilities';
 import { UIRenderer, extractUIBlockFromPrompt, sanitizeJsonStringLiterals, normalizeThemeName } from './ui-renderer';
 import {
   compileExtensionProject,
@@ -23,6 +23,7 @@ import {
   type ExtensionProjectData,
   type IconBrief,
 } from './compiler';
+import { escapeHtml } from './ui-shared';
 import {
   generateExtensionFromInspiration,
   refinePromptWithAI,
@@ -241,7 +242,7 @@ function normalizeProjectPermissions(p: ExtensionProjectData): ExtensionProjectD
   }
 
   p.permissions = Array.from(req);
-  p.optional_permissions = opt.filter((x) => !req.has(x) && !NON_OPTIONAL_PERMISSIONS.has(x));
+  p.optional_permissions = opt.filter((x) => !req.has(x) && isOptionalPermissionAllowed(x));
   return p;
 }
 
@@ -282,18 +283,20 @@ function buildStarterTemplates(catalog: any[]): ExtensionProjectData[] {
 
 let ALL_STARTER_TEMPLATES: ExtensionProjectData[] = buildStarterTemplates([]);
 
-async function loadExamplesCatalog(): Promise<void> {
+async function loadExamplesCatalog(): Promise<boolean> {
   try {
     const url = chrome.runtime.getURL('dist/examples-catalog.json');
     const res = await fetch(url);
-    if (!res.ok) return;
+    if (!res.ok) return false;
     const data = await res.json();
     if (Array.isArray(data) && data.length > 0) {
       ALL_STARTER_TEMPLATES = buildStarterTemplates(data);
+      return true;
     }
   } catch {
     // Gracefully fall back to STARTER_PROJECTS when catalog is unavailable
   }
+  return false;
 }
 
 let slugManuallyEdited = false;
@@ -301,8 +304,28 @@ let uiTitleManuallyEdited = false;
 let loadedProjectId: string | null = null;
 let nameUndoTimer: ReturnType<typeof setTimeout> | null = null;
 let titleUndoTimer: ReturnType<typeof setTimeout> | null = null;
+let editorUndoTimer: ReturnType<typeof setTimeout> | null = null;
 let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let savedIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+let iconRenderSeq = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleSaveProject(delayMs = 450): void {
+  if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = setTimeout(() => {
+    saveDebounceTimer = null;
+    void saveProject();
+  }, delayMs);
+}
+
+async function flushPendingSave(): Promise<void> {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+    await saveProject();
+  }
+}
 
 function inferProviderFromModel(modelId: string, fallback: Provider): Provider {
   const id = (modelId || '').trim().toLowerCase();
@@ -443,7 +466,6 @@ async function initStudio(): Promise<void> {
   activeStudioOverride = Boolean(liveOverride?.enabled && liveOverride.projectId === currentProject.id);
 
   setupPermissionsList();
-  await loadExamplesCatalog();
   renderProjectDropdown();
   loadProjectIntoUI(currentProject);
   updateActiveOverrideButton();
@@ -457,6 +479,11 @@ async function initStudio(): Promise<void> {
   updateUndoRedoButtons();
   renderRunnerLogs();
   renderChatMessages();
+
+  // Hydrate full examples catalog asynchronously without overwriting any selected/loaded project
+  void loadExamplesCatalog().then((loaded) => {
+    if (loaded) renderProjectDropdown();
+  });
 }
 
 // ─── Permissions List Rendering ────────────────────────────────────────
@@ -534,7 +561,7 @@ function savePermissionsFromCheckboxes(): void {
       for (const p of cap.permissions) required.add(p);
     } else {
       for (const p of cap.permissions) {
-        if (!required.has(p) && cap.optionalAllowed !== false && !NON_OPTIONAL_PERMISSIONS.has(p)) {
+        if (!required.has(p) && cap.optionalAllowed !== false && isOptionalPermissionAllowed(p)) {
           optional.add(p);
         }
       }
@@ -587,7 +614,7 @@ function updatePermissionInferenceUI(applyImmediately = false): void {
     }
     currentProject.permissions = Array.from(existingReq);
     currentProject.optional_permissions = (currentProject.optional_permissions || []).filter(
-      (p) => !existingReq.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
+      (p) => !existingReq.has(p) && isOptionalPermissionAllowed(p),
     );
 
     const existingHosts = new Set(currentProject.host_permissions || []);
@@ -900,7 +927,9 @@ async function saveProject(): Promise<void> {
 function flashSavedIndicator(): void {
   const el = $('projectSavedIndicator');
   el.style.display = 'inline';
-  setTimeout(() => {
+  if (savedIndicatorTimer) clearTimeout(savedIndicatorTimer);
+  savedIndicatorTimer = setTimeout(() => {
+    savedIndicatorTimer = null;
     el.style.display = 'none';
   }, 1500);
 }
@@ -1248,7 +1277,20 @@ function updateLiveUiPreview(): void {
 
 // ─── Icon Generation & Canvas Preview ──────────────────────────────────
 
+let renderIconsTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleRenderIcons(delayMs = 200): void {
+  if (renderIconsTimer) {
+    clearTimeout(renderIconsTimer);
+  }
+  renderIconsTimer = setTimeout(() => {
+    renderIconsTimer = null;
+    renderIcons();
+  }, delayMs);
+}
+
 function renderIcons(): void {
+  const seq = ++iconRenderSeq;
   const brief: IconBrief = currentProject.iconBrief || {
     symbol: $select('iconSymbolSelect').value,
     colors: [$input('iconColor1').value, $input('iconColor2').value],
@@ -1274,17 +1316,23 @@ function renderIcons(): void {
     c.style.height = `${displaySize}px`;
 
     renderIconPngBlob(size, brief).then((png) => {
+      if (seq !== iconRenderSeq) return;
       const blob = new Blob([png as any], { type: 'image/png' });
       const url = URL.createObjectURL(blob);
       const img = new Image();
       img.onload = () => {
-        const ctx = c.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, c.width, c.height);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, 0, 0, c.width, c.height);
+        if (seq === iconRenderSeq) {
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.clearRect(0, 0, c.width, c.height);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, c.width, c.height);
+          }
         }
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => {
         URL.revokeObjectURL(url);
       };
       img.src = url;
@@ -1713,6 +1761,7 @@ function setupStudioChromeAndDrawers(): void {
     if (!drawer) return;
     const isOpen = Boolean(panelId);
     drawer.classList.toggle('collapsed', !isOpen);
+    (drawer as HTMLElement & { inert: boolean }).inert = !isOpen;
 
     if (panelId && drawerTitle) {
       drawerTitle.textContent = PANEL_TITLES[panelId] || panelId;
@@ -1756,6 +1805,7 @@ function setupStudioChromeAndDrawers(): void {
   // Position native [popover] menus cleanly below their trigger button
   const triggerToPopover = new Map<HTMLElement, HTMLElement>();
   const popoverToTrigger = new Map<HTMLElement, HTMLElement>();
+  const popoverPositioners = new Map<HTMLElement, () => void>();
 
   document.querySelectorAll<HTMLElement>('[popovertarget]').forEach((trigger) => {
     const targetId = trigger.getAttribute('popovertarget');
@@ -1787,6 +1837,7 @@ function setupStudioChromeAndDrawers(): void {
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
     };
+    popoverPositioners.set(pop, positionPopover);
 
     pop.addEventListener('toggle', (ev: Event) => {
       const toggleEv = ev as Event & { newState?: string };
@@ -1797,17 +1848,9 @@ function setupStudioChromeAndDrawers(): void {
   });
 
   window.addEventListener('resize', () => {
-    popoverToTrigger.forEach((trigger, pop) => {
+    popoverPositioners.forEach((reposition, pop) => {
       if (pop.matches(':popover-open')) {
-        const triggerRect = trigger.getBoundingClientRect();
-        const popRect = pop.getBoundingClientRect();
-        const margin = 8;
-        let left = triggerRect.left;
-        if (left + popRect.width > window.innerWidth - margin) {
-          left = Math.max(margin, triggerRect.right - popRect.width);
-        }
-        pop.style.left = `${Math.round(Math.max(margin, left))}px`;
-        pop.style.top = `${Math.round(Math.max(margin, triggerRect.bottom + 6))}px`;
+        reposition();
       }
     });
   });
@@ -1838,8 +1881,9 @@ function setupStudioChromeAndDrawers(): void {
 
 async function handleFiles(files: File[]): Promise<void> {
   for (const f of files) {
-    const isImage = f.type.startsWith('image/');
-    const isText = f.name.endsWith('.md') || f.name.endsWith('.txt') || f.name.endsWith('.json') || f.name.endsWith('.svg');
+    const isSvg = f.name.toLowerCase().endsWith('.svg') || f.type === 'image/svg+xml';
+    const isImage = !isSvg && f.type.startsWith('image/');
+    const isText = isSvg || f.name.endsWith('.md') || f.name.endsWith('.txt') || f.name.endsWith('.json');
 
     if (isImage) {
       const dataUrl = await new Promise<string>((resolve) => {
@@ -2003,7 +2047,9 @@ async function handleAiRefine(): Promise<void> {
     });
 
     currentProject.prompt = updatedPrompt;
-    $textarea('codeEditor').value = updatedPrompt;
+    if (activeEditorTab === 'prompt') {
+      $textarea('codeEditor').value = updatedPrompt;
+    }
     await saveProject();
     updateLiveUiPreview();
     updateEditorStatus();
@@ -2064,17 +2110,26 @@ async function handleExportFolder(): Promise<void> {
 // ─── Live Test Runner & Structured Console ──────────────────────────────
 
 async function runLiveTest(): Promise<void> {
+  await flushPendingSave();
   const trigger = $select('runnerTriggerSelect').value;
   const customUserMessage = $input('runnerCustomMessage').value.trim() || undefined;
   const dryRun = Boolean($input('runnerDryRunToggle')?.checked);
 
-  // Make sure live override is active so background executes this project's prompt
+  // Snapshot existing live override so Dry-Run never permanently overwrites the live extension
+  const prevOverrideState = dryRun
+    ? await chrome.storage.local.get('studioLiveOverride').catch(() => ({} as Record<string, unknown>))
+    : null;
+  const prevActiveOverride = activeStudioOverride;
+
   await applyLiveOverride(true);
-  activeStudioOverride = true;
-  updateActiveOverrideButton();
+  if (!dryRun) {
+    activeStudioOverride = true;
+    updateActiveOverrideButton();
+  }
 
   $btn('btnRunLiveTest').disabled = true;
   runnerLogEntries.length = 0;
+  renderRunnerLogs();
   appendRunnerLog({
     id: `log-${Date.now()}`,
     runId: 'test-run',
@@ -2132,9 +2187,40 @@ async function runLiveTest(): Promise<void> {
       title: `${dryRun ? '[DRY-RUN] ' : ''}Failed to execute: ${(err as Error).message}`,
     });
   } finally {
-    $btn('btnRunLiveTest').disabled = false;
+    if (dryRun) {
+      if (prevOverrideState && 'studioLiveOverride' in prevOverrideState && prevOverrideState.studioLiveOverride !== undefined) {
+        await chrome.storage.local.set({ studioLiveOverride: prevOverrideState.studioLiveOverride }).catch(() => {});
+      } else {
+        await chrome.storage.local.remove('studioLiveOverride').catch(() => {});
+      }
+      activeStudioOverride = prevActiveOverride;
+      updateActiveOverrideButton();
+      try {
+        await chrome.runtime.sendMessage({ type: 'reschedule-alarm' });
+      } catch {
+        // Ignore
+      }
+    }
+    const runBtn = $btn('btnRunLiveTest');
+    runBtn.disabled = false;
+    runBtn.textContent = $input('runnerDryRunToggle')?.checked ? 'Run Dry Test' : 'Run Live Test';
     updateLiveUiPreview();
   }
+}
+
+function matchesRunnerLogFilter(log: AgentLogEvent): boolean {
+  const filterChannel = ($select('logFilterSelect')?.value || 'all') as string;
+  const filterSearch = ($input('logSearchInput')?.value || '').toLowerCase().trim();
+  if (filterChannel === 'error' && log.channel !== 'error') return false;
+  if (filterChannel === 'tools' && log.channel !== 'tool-call' && log.channel !== 'tool-result') return false;
+  if (filterChannel === 'steps' && log.channel !== 'step-start' && log.channel !== 'run-complete' && log.channel !== 'assistant') return false;
+  if (filterSearch) {
+    const matchTitle = (log.title || '').toLowerCase().includes(filterSearch);
+    const matchBody = (log.body || '').toLowerCase().includes(filterSearch);
+    const matchData = log.data ? JSON.stringify(log.data).toLowerCase().includes(filterSearch) : false;
+    if (!matchTitle && !matchBody && !matchData) return false;
+  }
+  return true;
 }
 
 function appendRunnerLog(event: AgentLogEvent): void {
@@ -2142,7 +2228,17 @@ function appendRunnerLog(event: AgentLogEvent): void {
   if (runnerLogEntries.length > 200) {
     runnerLogEntries.shift();
   }
-  renderRunnerLogs();
+  const consoleEl = $('runnerConsole');
+  if (!consoleEl || !matchesRunnerLogFilter(event)) return;
+  if (runnerLogEntries.length === 1 || consoleEl.firstElementChild?.classList.contains('log-card') !== true) {
+    renderRunnerLogs();
+    return;
+  }
+  consoleEl.appendChild(buildRunnerLogCard(event));
+  while (consoleEl.childElementCount > 200) {
+    consoleEl.firstElementChild?.remove();
+  }
+  consoleEl.scrollTop = consoleEl.scrollHeight;
 }
 
 function tryParseJson(str: unknown): unknown {
@@ -2156,15 +2252,6 @@ function tryParseJson(str: unknown): unknown {
     }
   }
   return undefined;
-}
-
-function escapeHtml(text: string): string {
-  return String(text)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function buildJsonTreeElement(data: unknown, keyName?: string, depth = 0, defaultOpen = true): HTMLElement {
@@ -2263,27 +2350,133 @@ function buildJsonTreeElement(data: unknown, keyName?: string, depth = 0, defaul
   return fallback;
 }
 
+function buildRunnerLogCard(log: AgentLogEvent): HTMLElement {
+  const card = document.createElement('div');
+  card.className = `log-card channel-${log.channel || 'step-start'}`;
+
+  const header = document.createElement('div');
+  header.className = 'log-card-header';
+
+  const meta = document.createElement('div');
+  meta.className = 'log-meta';
+
+  const badge = document.createElement('span');
+  badge.className = `log-badge badge-${log.channel || 'step-start'}`;
+  badge.textContent = log.channel || 'LOG';
+  meta.appendChild(badge);
+
+  if (typeof log.title === 'string' && log.title.includes('[DRY-RUN]')) {
+    const dryBadge = document.createElement('span');
+    dryBadge.className = 'dry-run-badge';
+    dryBadge.textContent = 'DRY-RUN';
+    meta.appendChild(dryBadge);
+  }
+
+  if (log.step !== undefined) {
+    const stepBadge = document.createElement('span');
+    stepBadge.className = 'badge-tag';
+    stepBadge.style.cssText = 'background: #27272a; color: #a1a1aa; font-size: 9.5px;';
+    stepBadge.textContent = `Step ${log.step}`;
+    meta.appendChild(stepBadge);
+  }
+
+  if (log.durationMs !== undefined) {
+    const durBadge = document.createElement('span');
+    durBadge.className = 'badge-tag';
+    durBadge.style.cssText = 'background: #27272a; color: #a1a1aa; font-size: 9.5px;';
+    durBadge.textContent = `${log.durationMs}ms`;
+    meta.appendChild(durBadge);
+  }
+
+  const time = document.createElement('span');
+  time.className = 'log-time';
+  time.textContent = new Date(log.timestamp || Date.now()).toLocaleTimeString();
+  meta.appendChild(time);
+
+  header.appendChild(meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'log-actions';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'log-btn';
+  copyBtn.title = 'Copy this log entry';
+  copyBtn.textContent = 'Copy';
+  copyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const payload = {
+      channel: log.channel,
+      step: log.step,
+      durationMs: log.durationMs,
+      title: log.title,
+      body: log.body,
+      data: log.data,
+    };
+    navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => {
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+    });
+  });
+  actions.appendChild(copyBtn);
+
+  if (log.channel === 'error' || (typeof log.title === 'string' && log.title.toLowerCase().includes('error'))) {
+    const fixBtn = document.createElement('button');
+    fixBtn.className = 'log-btn fix-chat';
+    fixBtn.title = 'Fix this error in AI Refine Chat';
+    fixBtn.textContent = 'Fix in Chat';
+    fixBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openChatWithError(log);
+    });
+    actions.appendChild(fixBtn);
+  }
+
+  header.appendChild(actions);
+  card.appendChild(header);
+
+  const title = document.createElement('div');
+  title.className = 'log-title';
+  title.textContent = log.title || '';
+  card.appendChild(title);
+
+  if (log.body) {
+    const parsedBody = tryParseJson(log.body);
+    if (parsedBody && typeof parsedBody === 'object') {
+      const tree = document.createElement('div');
+      tree.className = 'json-tree';
+      tree.appendChild(buildJsonTreeElement(parsedBody, undefined, 0, true));
+      card.appendChild(tree);
+    } else if (log.body.length > 200 || log.body.includes('\n')) {
+      const bodyDetails = document.createElement('details');
+      bodyDetails.className = 'json-node';
+      bodyDetails.innerHTML = `
+        <summary class="json-summary">Details (${log.body.length} chars)</summary>
+        <pre style="margin: 4px 0 0; padding: 6px; background: #0d0d10; border-radius: 4px; font-size: 11px; white-space: pre-wrap; color: #cbd5e1;">${escapeHtml(log.body)}</pre>
+      `;
+      card.appendChild(bodyDetails);
+    } else {
+      const b = document.createElement('div');
+      b.style.cssText = 'font-size: 11px; color: #a1a1aa; white-space: pre-wrap;';
+      b.textContent = log.body;
+      card.appendChild(b);
+    }
+  }
+
+  if (log.data !== undefined && log.data !== null) {
+    const tree = document.createElement('div');
+    tree.className = 'json-tree';
+    tree.appendChild(buildJsonTreeElement(log.data, undefined, 0, true));
+    card.appendChild(tree);
+  }
+
+  return card;
+}
+
 function renderRunnerLogs(): void {
   const consoleEl = $('runnerConsole');
   if (!consoleEl) return;
 
-  const filterChannel = ($select('logFilterSelect')?.value || 'all') as string;
-  const filterSearch = ($input('logSearchInput')?.value || '').toLowerCase().trim();
-
-  const filtered = runnerLogEntries.filter((log) => {
-    if (filterChannel === 'error' && log.channel !== 'error') return false;
-    if (filterChannel === 'tools' && log.channel !== 'tool-call' && log.channel !== 'tool-result') return false;
-    if (filterChannel === 'steps' && log.channel !== 'step-start' && log.channel !== 'run-complete' && log.channel !== 'assistant') return false;
-
-    if (filterSearch) {
-      const matchTitle = (log.title || '').toLowerCase().includes(filterSearch);
-      const matchBody = (log.body || '').toLowerCase().includes(filterSearch);
-      const matchData = log.data ? JSON.stringify(log.data).toLowerCase().includes(filterSearch) : false;
-      if (!matchTitle && !matchBody && !matchData) return false;
-    }
-    return true;
-  });
-
+  const filtered = runnerLogEntries.filter(matchesRunnerLogFilter);
   if (filtered.length === 0) {
     consoleEl.innerHTML = `<div style="color: #71717a; font-style: italic; padding: 12px;">${runnerLogEntries.length === 0 ? 'Live agent telemetry console ready. Click "Run Live Test" to simulate execution against real browser tabs & tools.' : 'No logs match current filter.'}</div>`;
     return;
@@ -2291,130 +2484,7 @@ function renderRunnerLogs(): void {
 
   consoleEl.innerHTML = '';
   for (const log of filtered) {
-    const card = document.createElement('div');
-    card.className = `log-card channel-${log.channel || 'step-start'}`;
-
-    // Header
-    const header = document.createElement('div');
-    header.className = 'log-card-header';
-
-    const meta = document.createElement('div');
-    meta.className = 'log-meta';
-
-    const badge = document.createElement('span');
-    badge.className = `log-badge badge-${log.channel || 'step-start'}`;
-    badge.textContent = log.channel || 'LOG';
-    meta.appendChild(badge);
-
-    if (typeof log.title === 'string' && log.title.includes('[DRY-RUN]')) {
-      const dryBadge = document.createElement('span');
-      dryBadge.className = 'dry-run-badge';
-      dryBadge.textContent = 'DRY-RUN';
-      meta.appendChild(dryBadge);
-    }
-
-    if (log.step !== undefined) {
-      const stepBadge = document.createElement('span');
-      stepBadge.className = 'badge-tag';
-      stepBadge.style.cssText = 'background: #27272a; color: #a1a1aa; font-size: 9.5px;';
-      stepBadge.textContent = `Step ${log.step}`;
-      meta.appendChild(stepBadge);
-    }
-
-    if (log.durationMs !== undefined) {
-      const durBadge = document.createElement('span');
-      durBadge.className = 'badge-tag';
-      durBadge.style.cssText = 'background: #27272a; color: #a1a1aa; font-size: 9.5px;';
-      durBadge.textContent = `${log.durationMs}ms`;
-      meta.appendChild(durBadge);
-    }
-
-    const time = document.createElement('span');
-    time.className = 'log-time';
-    time.textContent = new Date(log.timestamp || Date.now()).toLocaleTimeString();
-    meta.appendChild(time);
-
-    header.appendChild(meta);
-
-    // Actions
-    const actions = document.createElement('div');
-    actions.className = 'log-actions';
-
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'log-btn';
-    copyBtn.title = 'Copy this log entry';
-    copyBtn.innerHTML = '📋 Copy';
-    copyBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const payload = {
-        channel: log.channel,
-        step: log.step,
-        durationMs: log.durationMs,
-        title: log.title,
-        body: log.body,
-        data: log.data,
-      };
-      navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => {
-        copyBtn.textContent = 'Copied!';
-        setTimeout(() => { copyBtn.innerHTML = '📋 Copy'; }, 1500);
-      });
-    });
-    actions.appendChild(copyBtn);
-
-    if (log.channel === 'error' || (typeof log.title === 'string' && log.title.toLowerCase().includes('error'))) {
-      const fixBtn = document.createElement('button');
-      fixBtn.className = 'log-btn fix-chat';
-      fixBtn.title = 'Fix this error in AI Refine Chat';
-      fixBtn.innerHTML = '🔧 Fix in Chat';
-      fixBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openChatWithError(log);
-      });
-      actions.appendChild(fixBtn);
-    }
-
-    header.appendChild(actions);
-    card.appendChild(header);
-
-    // Title
-    const title = document.createElement('div');
-    title.className = 'log-title';
-    title.textContent = log.title || '';
-    card.appendChild(title);
-
-    // Body
-    if (log.body) {
-      const parsedBody = tryParseJson(log.body);
-      if (parsedBody && typeof parsedBody === 'object') {
-        const tree = document.createElement('div');
-        tree.className = 'json-tree';
-        tree.appendChild(buildJsonTreeElement(parsedBody, undefined, 0, true));
-        card.appendChild(tree);
-      } else if (log.body.length > 200 || log.body.includes('\n')) {
-        const bodyDetails = document.createElement('details');
-        bodyDetails.className = 'json-node';
-        bodyDetails.innerHTML = `
-          <summary class="json-summary">Details (${log.body.length} chars)</summary>
-          <pre style="margin: 4px 0 0; padding: 6px; background: #0d0d10; border-radius: 4px; font-size: 11px; white-space: pre-wrap; color: #cbd5e1;">${escapeHtml(log.body)}</pre>
-        `;
-        card.appendChild(bodyDetails);
-      } else {
-        const b = document.createElement('div');
-        b.style.cssText = 'font-size: 11px; color: #a1a1aa; white-space: pre-wrap;';
-        b.textContent = log.body;
-        card.appendChild(b);
-      }
-    }
-
-    // Data (Tree view)
-    if (log.data !== undefined && log.data !== null) {
-      const tree = document.createElement('div');
-      tree.className = 'json-tree';
-      tree.appendChild(buildJsonTreeElement(log.data, undefined, 0, true));
-      card.appendChild(tree);
-    }
-
-    consoleEl.appendChild(card);
+    consoleEl.appendChild(buildRunnerLogCard(log));
   }
 }
 
@@ -2569,7 +2639,7 @@ async function sendChatMessage(customText?: string): Promise<void> {
         ]);
         currentProject.permissions = Array.from(mergedReq);
         currentProject.optional_permissions = (currentProject.optional_permissions || []).filter(
-          (p) => !mergedReq.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p),
+          (p) => !mergedReq.has(p) && isOptionalPermissionAllowed(p),
         );
         updatePermissionsCheckboxes();
       }
@@ -3309,10 +3379,15 @@ function setupEventListeners(): void {
   for (const id of metaInputs) {
     const el = $(id);
     if (!el) continue;
+    const debouncedIconIds = new Set(['extDescInput', 'iconStyleInput', 'iconColor1', 'iconColor2']);
     const eventName = el.tagName === 'SELECT' || (el as HTMLInputElement).type === 'checkbox' || (el as HTMLInputElement).type === 'color' ? 'change' : 'input';
     el.addEventListener(eventName, () => {
       saveProject();
-      renderIcons();
+      if (debouncedIconIds.has(id)) {
+        scheduleRenderIcons(200);
+      } else {
+        renderIcons();
+      }
       if (activeEditorTab === 'config') renderCodeEditor();
     });
   }
@@ -3755,8 +3830,13 @@ function setupEventListeners(): void {
     });
   });
 
-  // Code editor typing
+  // Code editor typing (debounced undo snapshots + manifest metadata sync)
   $textarea('codeEditor').addEventListener('input', () => {
+    if (editorUndoTimer) clearTimeout(editorUndoTimer);
+    editorUndoTimer = setTimeout(() => {
+      editorUndoTimer = null;
+      pushEditorUndoSnapshot();
+    }, 500);
     if (activeEditorTab === 'prompt') {
       currentProject.prompt = $textarea('codeEditor').value;
       scheduleLiveUiPreview();
@@ -3764,6 +3844,18 @@ function setupEventListeners(): void {
       try {
         const parsed = JSON.parse($textarea('codeEditor').value);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (typeof parsed.name === 'string' && parsed.name.trim()) {
+            currentProject.name = parsed.name;
+            $input('extNameInput').value = parsed.name;
+          }
+          if (typeof parsed.description === 'string') {
+            currentProject.description = parsed.description;
+            $textarea('extDescInput').value = parsed.description;
+          }
+          if (typeof parsed.version === 'string' && parsed.version.trim()) {
+            currentProject.version = parsed.version.trim();
+            $('versionIndicator').textContent = `v${currentProject.version}`;
+          }
           if (Array.isArray(parsed.permissions)) {
             currentProject.permissions = parsed.permissions;
           }
@@ -3848,7 +3940,11 @@ function setupEventListeners(): void {
       }
     }
     updateEditorStatus();
-    saveProject();
+    scheduleSaveProject();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    void flushPendingSave();
   });
 
   // Snippet buttons (toolbar + Insert popover)

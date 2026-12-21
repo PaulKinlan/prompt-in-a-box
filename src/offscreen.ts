@@ -233,9 +233,29 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
     document.body.appendChild(iframe);
 
     let timer: ReturnType<typeof setTimeout>;
+    let logFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const pendingLogBatch: string[] = [];
+
+    const flushLogBatch = () => {
+      if (logFlushTimer) {
+        clearTimeout(logFlushTimer);
+        logFlushTimer = null;
+      }
+      if (pendingLogBatch.length === 0) return;
+      const batchedText = pendingLogBatch.splice(0, pendingLogBatch.length).join('\n');
+      chrome.runtime
+        .sendMessage({
+          type: 'code-mode-log',
+          execId: opts.execId,
+          nonce: opts.nonce,
+          text: batchedText,
+        })
+        .catch(() => {});
+    };
 
     const cleanup = () => {
       clearTimeout(timer);
+      flushLogBatch();
       activeSandboxes.delete(opts.execId);
       window.removeEventListener('message', onMessage);
       try {
@@ -371,14 +391,10 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
           if (logs.length >= 500) break;
           const text = String(data.text ?? '').slice(0, 4000);
           logs.push(text);
-          chrome.runtime
-            .sendMessage({
-              type: 'code-mode-log',
-              execId: opts.execId,
-              nonce: opts.nonce,
-              text,
-            })
-            .catch(() => {});
+          pendingLogBatch.push(text);
+          if (!logFlushTimer) {
+            logFlushTimer = setTimeout(flushLogBatch, 100);
+          }
           break;
         }
 
@@ -414,6 +430,12 @@ function executeCodeInSandbox(opts: SandboxRunOptions): Promise<{
     };
 
     iframe.addEventListener('load', sendExecute);
+    iframe.onerror = () => {
+      settle({
+        ok: false,
+        error: 'Failed to load sandbox iframe',
+      });
+    };
   });
 }
 

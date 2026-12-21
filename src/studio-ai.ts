@@ -497,7 +497,7 @@ You have full authority to update prompt.md (including declarative \`\`\`ui bloc
 2. When updating prompt.md:
    - Always preserve or improve the \`\`\`ui ... \`\`\` block. You can specify theme ("compact", "warm-paper", "dark", "default"), themeConfig ({ accentColor, backgroundGradient, blurPx, cardOpacity, borderRadiusPx }), layoutMode ("stack", "bento-grid", "two-column", "tabbed", "chat-first", "compact-feed"), and rich components: select, switch, radio, checkbox, textarea, password, date-time, file, slider, chat, task-list, summary, card, carousel, metrics, table, dialog, menu, alert, icon, button, action-history (using storageKey for dynamic chrome.storage data persistence).
    - Preserve multi-window isolation (\`windowId\` scoping) and undo toasts.
-3. Tool Fidelity: Only reference real tools from the Capability Reference.
+3. Tool Fidelity & Universal \`chrome.*\` Bridge: Only reference real tools from the Capability Reference, or use the Universal \`chrome.*\` Bridge: \`chrome_discover\` (inspect available \`chrome.*\` APIs/permissions), \`chrome_call\` (invoke \`chrome.<namespace>.<method>(...)\`), \`permission_request\` (request missing runtime permissions — manifest-only perms like \`debugger\`, \`declarativeNetRequest\`, and \`proxy\` must be declared in \`permissions\`), and \`await chrome.<namespace>.<method>(...)\` inside \`code_mode\`.
 
 ${capabilitySummary}
 

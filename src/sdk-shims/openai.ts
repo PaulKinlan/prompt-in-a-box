@@ -8,7 +8,7 @@
 
 import {
   APIError,
-  bindFetch,
+  wrapFetch,
   composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
@@ -84,7 +84,7 @@ export class OpenAI {
     this.apiKey = options.apiKey ?? null;
     this.baseURL = (options.baseURL || 'https://api.openai.com/v1').replace(/\/+$/, '');
     this.defaultHeaders = options.defaultHeaders ? { ...options.defaultHeaders } : {};
-    this.fetchImpl = bindFetch(options.fetch);
+    this.fetchImpl = wrapFetch(options.fetch);
 
     this.responses = {
       create: (params, requestOptions) => this.postJson('/responses', params, requestOptions),

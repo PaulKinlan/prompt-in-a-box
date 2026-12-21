@@ -107,7 +107,23 @@ export async function sendToOffscreen<T = unknown>(message: OffscreenMessage): P
   } else {
     await ensureOffscreen(reasonForKind(message.kind));
   }
-  const reply = (await chrome.runtime.sendMessage(message)) as T | { error?: string };
+  const timeoutMs =
+    message.kind === 'execute-sandbox-code'
+      ? (typeof message.timeoutMs === 'number' && message.timeoutMs > 0
+          ? message.timeoutMs
+          : 60_000) + 15_000
+      : 15_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reply = (await Promise.race([
+    chrome.runtime.sendMessage(message).finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Offscreen message "${message.kind}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }),
+  ])) as T | { error?: string };
   if (reply && typeof reply === 'object' && 'error' in reply && typeof reply.error === 'string') {
     throw new Error(reply.error);
   }

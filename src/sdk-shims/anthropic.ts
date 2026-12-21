@@ -8,7 +8,7 @@
 
 import {
   APIError,
-  bindFetch,
+  wrapFetch,
   composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
@@ -164,7 +164,7 @@ export class Anthropic {
         headers['anthropic-beta'] = mergedBeta;
       }
 
-      const fetchFn = bindFetch(this.options.fetch);
+      const fetchFn = wrapFetch(this.options.fetch);
       const { signal, clearHeaderTimeout, cleanup } = composeAbortSignal(
         requestOptions.signal,
         requestOptions.timeout,

@@ -50,10 +50,12 @@ export class APIError extends Error implements ApiHttpError {
   }
 }
 
-export function bindFetch(customFetch?: typeof globalThis.fetch): typeof globalThis.fetch {
+export function wrapFetch(customFetch?: typeof globalThis.fetch): typeof globalThis.fetch {
   return (...args: Parameters<typeof globalThis.fetch>) =>
     customFetch ? customFetch(...args) : globalThis.fetch(...args);
 }
+
+export const bindFetch = wrapFetch;
 
 export function createApiHttpError(
   status: number,

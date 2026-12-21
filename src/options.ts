@@ -22,7 +22,7 @@ import {
 import {
   CAPABILITY_GROUPS,
   CAPABILITIES,
-  NON_OPTIONAL_PERMISSIONS,
+  isOptionalPermissionAllowed,
   isRequiredCapability,
   checkCapability,
   requestCapability,
@@ -188,7 +188,7 @@ async function renderOptionalPermissions(): Promise<void> {
       const isManifestOnly =
         !isReq &&
         (cap.optionalAllowed === false ||
-          cap.permissions.some((p) => NON_OPTIONAL_PERMISSIONS.has(p)));
+          !cap.permissions.every(isOptionalPermissionAllowed));
       const isGranted = isReq || (await checkCapability(cap.id));
 
       const wrap = document.createElement('div');
@@ -240,7 +240,7 @@ async function renderOptionalPermissions(): Promise<void> {
           : '';
 
       const manifestOnlyHint = isManifestOnly
-        ? `<div style="font-size: 11px; margin-top: 4px; color: var(--color-warning, #b45309);">Manifest-only — enable in Studio &amp; export</div>`
+        ? `<div style="font-size: 11px; margin-top: 4px; color: var(--color-warning, #b45309);">Manifest-only (enable at build / Studio export)</div>`
         : '';
 
       label.innerHTML = `

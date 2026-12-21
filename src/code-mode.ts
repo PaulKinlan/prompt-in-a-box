@@ -690,14 +690,16 @@ export async function executeCodeMode(
     };
   }
 
-  // 2. Save script if requested
-  if (options.saveAs) {
-    await saveScript(options.saveAs, scriptCode, options.description, options.onEvents);
-  } else if (
-    options.scriptName &&
-    (options.onEvents !== undefined || options.description !== undefined)
-  ) {
-    await saveScript(options.scriptName, scriptCode, options.description, options.onEvents);
+  // 2. Save script if requested (skipped in dry-run mode)
+  if (!getChromeBridgeDryRun()) {
+    if (options.saveAs) {
+      await saveScript(options.saveAs, scriptCode, options.description, options.onEvents);
+    } else if (
+      options.scriptName &&
+      (options.onEvents !== undefined || options.description !== undefined)
+    ) {
+      await saveScript(options.scriptName, scriptCode, options.description, options.onEvents);
+    }
   }
 
   const runId = effectiveContext?.runId || `run_${Date.now()}`;
@@ -887,47 +889,49 @@ export async function tryRunSavedEventScripts(
     tools,
   };
 
-  const prevRunId = getCurrentRunId();
-  setCurrentRunId(fastPathContext.runId);
+  return await withKeyLock('__pib_fast_path_scripts', async () => {
+    const prevRunId = getCurrentRunId();
+    setCurrentRunId(fastPathContext.runId);
 
-  try {
-    for (const entry of matching) {
-      // Stop if an LLM run became active between matching scripts
-      if (activeRunContext !== null) {
-        return { handled: false };
-      }
+    try {
+      for (const entry of matching) {
+        // Stop if an LLM run became active between matching scripts
+        if (activeRunContext !== null) {
+          return { handled: false };
+        }
 
-      const outcome = await executeCodeMode({
-        scriptName: entry.name,
-        input: { event, now: Date.now() },
-        timeoutMs: 8000,
-        maxToolCalls: 30,
-        runContext: fastPathContext,
-      });
+        const outcome = await executeCodeMode({
+          scriptName: entry.name,
+          input: { event, now: Date.now() },
+          timeoutMs: 8000,
+          maxToolCalls: 30,
+          runContext: fastPathContext,
+        });
 
-      if (outcome.ok) {
-        const res = outcome.result;
-        const explicitlyUnhandled =
-          typeof res === 'object' &&
-          res !== null &&
-          (res as Record<string, unknown>).handled === false;
+        if (outcome.ok) {
+          const res = outcome.result;
+          const explicitlyUnhandled =
+            typeof res === 'object' &&
+            res !== null &&
+            (res as Record<string, unknown>).handled === false;
 
-        if (Boolean(res) && !explicitlyUnhandled) {
-          return {
-            handled: true,
-            scriptName: entry.name,
-            result: res,
-          };
+          if (Boolean(res) && !explicitlyUnhandled) {
+            return {
+              handled: true,
+              scriptName: entry.name,
+              result: res,
+            };
+          }
         }
       }
-    }
 
-    return { handled: false };
-  } finally {
-    if (getCurrentRunId() === fastPathContext.runId) {
-      setCurrentRunId(prevRunId);
+      return { handled: false };
+    } finally {
+      if (getCurrentRunId() === fastPathContext.runId) {
+        setCurrentRunId(prevRunId);
+      }
     }
-  }
+  });
 }
 
 // ─── Dynamic Runtime Code Mode Prompt Generator ───────────────────────

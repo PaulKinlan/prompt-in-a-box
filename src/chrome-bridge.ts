@@ -613,7 +613,7 @@ export function getChromeBridgeDryRun(): boolean {
   return chromeBridgeDryRun;
 }
 
-export const MUTATING_CURATED_TOOLS = new Set<string>([
+export const MUTATING_CURATED_TOOLS: ReadonlySet<string> = new Set<string>([
   'tab_close',
   'tab_open',
   'tab_focus',
@@ -658,6 +658,7 @@ export const MUTATING_CURATED_TOOLS = new Set<string>([
   'sessions_restore',
   'browser_search',
   'page_capture_mhtml',
+  'permission_request',
 ]);
 
 export function isDryRunSimulatedTool(toolName: string, args: unknown): boolean {
@@ -1184,7 +1185,7 @@ function redactCookieValues(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const rec = value as Record<string, unknown>;
     if (typeof rec.value === 'string') {
-      return { ...rec, value: `[redacted, length=${rec.value.length}]` };
+      return { ...rec, value: `[redacted, length=${rec.value.length}]`, redacted: true };
     }
     return rec;
   }
@@ -1444,6 +1445,34 @@ async function hasChromePermission(permission: string | null): Promise<boolean> 
   return false;
 }
 
+const PERMISSION_CACHE_TTL_MS = 30_000;
+const grantedPermissionsCache = new WeakMap<
+  object,
+  { perms: Set<string>; expiresAt: number }
+>();
+const permissionListenersBound = new WeakSet<object>();
+
+function bindPermissionCacheInvalidation(chromeObj: object): boolean {
+  if (permissionListenersBound.has(chromeObj)) return true;
+  const permsApi = (chromeObj as typeof chrome).permissions;
+  if (!permsApi || typeof permsApi.onAdded?.addListener !== 'function') {
+    return false;
+  }
+  try {
+    const invalidate = () => {
+      grantedPermissionsCache.delete(chromeObj);
+    };
+    permsApi.onAdded.addListener(invalidate);
+    if (typeof permsApi.onRemoved?.addListener === 'function') {
+      permsApi.onRemoved.addListener(invalidate);
+    }
+    permissionListenersBound.add(chromeObj);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function listAllGrantedPermissions(): Promise<Set<string> | null> {
   if (typeof chrome === 'undefined') return null;
   const permsApi = chrome.permissions as
@@ -1456,6 +1485,14 @@ async function listAllGrantedPermissions(): Promise<Set<string> | null> {
 
   if (typeof permsApi?.getAll !== 'function') {
     return null;
+  }
+
+  const canCache = bindPermissionCacheInvalidation(chrome);
+  if (canCache) {
+    const cached = grantedPermissionsCache.get(chrome);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.perms;
+    }
   }
 
   try {
@@ -1485,7 +1522,14 @@ async function listAllGrantedPermissions(): Promise<Set<string> | null> {
         }
       }
     });
-    return new Set(result?.permissions ?? []);
+    const perms = new Set(result?.permissions ?? []);
+    if (canCache && result !== null) {
+      grantedPermissionsCache.set(chrome, {
+        perms,
+        expiresAt: Date.now() + PERMISSION_CACHE_TTL_MS,
+      });
+    }
+    return perms;
   } catch {
     return null;
   }
@@ -2023,6 +2067,7 @@ async function prepareBridgeUndoFinalizer(
   namespace: string,
   method: string,
   callArgs: unknown[],
+  runId?: string,
 ): Promise<UndoFinalizer | null> {
   try {
     const full = `${namespace}.${method}`;
@@ -2058,6 +2103,7 @@ async function prepareBridgeUndoFinalizer(
         await recordChromeBridgeUndo({
           toolName: 'chrome_call',
           apiPath: full,
+          runId,
           label: `Updated ${scope} network rules (+${addedRuleIds.length} / -${previousRules.length})`,
           undo: {
             kind: 'dnr_update_rules',
@@ -2080,6 +2126,7 @@ async function prepareBridgeUndoFinalizer(
         await recordChromeBridgeUndo({
           toolName: 'chrome_call',
           apiPath: full,
+          runId,
           label: `Registered ${registeredIds.length} content script(s)`,
           detail: registeredIds.join(', '),
           undo: {
@@ -2138,6 +2185,7 @@ async function prepareBridgeUndoFinalizer(
         await recordChromeBridgeUndo({
           toolName: 'chrome_call',
           apiPath: full,
+          runId,
           label: `${method === 'set' ? 'Updated' : 'Removed'} ${targetKeys.length} key(s) in storage.${area}`,
           detail: targetKeys.slice(0, 5).join(', '),
           undo: {
@@ -2189,13 +2237,12 @@ export async function invokeChromeApi(
     method === 'setEnabled' &&
     typeof chrome !== 'undefined' &&
     chrome?.runtime?.id &&
-    callArgs[0] === chrome.runtime.id &&
-    callArgs[1] === false
+    callArgs[0] === chrome.runtime.id
   ) {
     return {
       ok: false,
       api: normalizedApi,
-      error: 'Disabling this extension via management.setEnabled is blocked.',
+      error: 'Disabling or modifying this extension via management.setEnabled is blocked.',
       tier: spec.tier,
     };
   }
@@ -2270,7 +2317,12 @@ export async function invokeChromeApi(
   }
 
   // 7. Execute virtual/offscreen or live Chrome MV3 API
-  const undoFinalizer = await prepareBridgeUndoFinalizer(namespace, method, callArgs);
+  const undoFinalizer = await prepareBridgeUndoFinalizer(
+    namespace,
+    method,
+    callArgs,
+    options?.runId,
+  );
   try {
     let rawResult: unknown;
 
@@ -2379,10 +2431,10 @@ export async function invokeChromeApi(
         ok: true,
         api: normalizedApi,
         result: {
-          kind: 'blob',
-          type: rawResult.type,
+          blob: true,
           size: rawResult.size,
-          note: 'Binary Blob returned; use page_capture_mhtml to save MHTML as an artifact.',
+          type: rawResult.type,
+          note: 'Binary Blob cannot be JSON-serialized directly; use page_capture_mhtml to persist MHTML.',
         },
       };
     }

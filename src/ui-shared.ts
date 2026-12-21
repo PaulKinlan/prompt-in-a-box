@@ -3,7 +3,7 @@
  * artifacts browser, and declarative UIRenderer).
  */
 
-import { NON_OPTIONAL_PERMISSIONS } from './capabilities';
+import { isOptionalPermissionAllowed } from './capabilities';
 import {
   readAgentSettingsValues,
   writeAgentSettingsValues,
@@ -267,8 +267,8 @@ export async function renderPermissionRequestBanner(
     ? req.origins.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
     : [];
 
-  const requestablePerms = perms.filter((p) => !NON_OPTIONAL_PERMISSIONS.has(p));
-  const manifestOnlyPerms = perms.filter((p) => NON_OPTIONAL_PERMISSIONS.has(p));
+  const requestablePerms = perms.filter((p) => isOptionalPermissionAllowed(p));
+  const manifestOnlyPerms = perms.filter((p) => !isOptionalPermissionAllowed(p));
   const canRequestRuntime = requestablePerms.length > 0 || origins.length > 0;
 
   if (!req || (perms.length === 0 && origins.length === 0)) {
@@ -328,7 +328,7 @@ export async function renderPermissionRequestBanner(
   badgesRow.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px;';
 
   for (const perm of perms) {
-    const isManifestOnly = NON_OPTIONAL_PERMISSIONS.has(perm);
+    const isManifestOnly = !isOptionalPermissionAllowed(perm);
     const badge = document.createElement('span');
     badge.textContent = isManifestOnly ? `${perm} (manifest-only)` : perm;
     if (isManifestOnly) {

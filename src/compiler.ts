@@ -10,7 +10,7 @@
  * - Directly writes unpacked extension folders to disk via showDirectoryPicker()
  */
 
-import { CAPABILITIES, NON_OPTIONAL_PERMISSIONS } from './capabilities';
+import { CAPABILITIES, isOptionalPermissionAllowed } from './capabilities';
 import { PROVIDER_DEFAULTS, PROVIDER_MODELS, type Provider } from './config';
 
 export type IconArtStyle =
@@ -124,21 +124,42 @@ async function compressDeflate(data: Uint8Array): Promise<Uint8Array> {
  * Builds a valid PKZIP file from a map or array of files in pure TypeScript.
  */
 export async function buildZipArchive(entries: ZipEntry[]): Promise<Blob> {
+  const textEncoder = new TextEncoder();
+  const prepared = await Promise.all(
+    entries.map(async (entry) => {
+      const filenameBytes = textEncoder.encode(entry.name);
+      const uncompressedData = entry.data;
+      const uncompressedSize = uncompressedData.length;
+      const crc = crc32(uncompressedData);
+      const compressedData = await compressDeflate(uncompressedData);
+      const isDeflated = compressedData.length < uncompressedSize;
+      const finalData = isDeflated ? compressedData : uncompressedData;
+      const compressionMethod = isDeflated ? 8 : 0;
+      return {
+        entry,
+        filenameBytes,
+        uncompressedSize,
+        crc,
+        finalData,
+        compressionMethod,
+        compressedSize: finalData.length,
+      };
+    }),
+  );
+
   const parts: Uint8Array[] = [];
   const centralRecords: Uint8Array[] = [];
   let offset = 0;
 
-  for (const entry of entries) {
-    const filenameBytes = new TextEncoder().encode(entry.name);
-    const uncompressedData = entry.data;
-    const uncompressedSize = uncompressedData.length;
-    const crc = crc32(uncompressedData);
-
-    const compressedData = await compressDeflate(uncompressedData);
-    const isDeflated = compressedData.length < uncompressedSize;
-    const finalData = isDeflated ? compressedData : uncompressedData;
-    const compressionMethod = isDeflated ? 8 : 0;
-    const compressedSize = finalData.length;
+  for (const {
+    entry,
+    filenameBytes,
+    uncompressedSize,
+    crc,
+    finalData,
+    compressionMethod,
+    compressedSize,
+  } of prepared) {
 
     const date = entry.modDate || new Date();
     const dosTime =
@@ -482,9 +503,9 @@ export function buildCompiledManifest(
     const cap = CAPABILITIES.find((c) => c.id === p);
     if (cap) {
       for (const cp of cap.permissions) {
-        if (!corePerms.has(cp) && !NON_OPTIONAL_PERMISSIONS.has(cp)) optPerms.add(cp);
+        if (!corePerms.has(cp) && isOptionalPermissionAllowed(cp)) optPerms.add(cp);
       }
-    } else if (!corePerms.has(p) && !NON_OPTIONAL_PERMISSIONS.has(p)) {
+    } else if (!corePerms.has(p) && isOptionalPermissionAllowed(p)) {
       optPerms.add(p);
     }
   }
@@ -628,7 +649,7 @@ const STATIC_DIST_FILES = [
   'dist/sandbox.js',
 ];
 
-const STATIC_STUDIO_FILES = ['dist/studio.html', 'dist/studio.js'];
+const STATIC_STUDIO_FILES = ['dist/studio.html', 'dist/studio.js', 'dist/examples-catalog.json'];
 
 const STUDIO_ONLY_DIST_FILES = new Set([
   'dist/studio.html',
@@ -718,23 +739,28 @@ export async function compileExtensionProject(
   // 1. Fetch base templates and runtime dist files (including shared ESM chunks) from the running Master Extension
   const DIST_FILES = await resolveRuntimeDistFiles(Boolean(project.includeStudio));
 
-  for (const f of DIST_FILES) {
-    let res: Response;
-    try {
-      const url = chrome.runtime.getURL(f);
-      res = await fetch(url);
-    } catch (err) {
-      throw new Error(
-        `Failed to fetch required extension runtime file "${f}": ${(err as Error)?.message || String(err)}`
-      );
-    }
-    if (!res.ok) {
-      throw new Error(
-        `Failed to bundle required extension runtime file "${f}": HTTP ${res.status} ${res.statusText || ''}`.trim()
-      );
-    }
-    const buf = await res.arrayBuffer();
-    files.set(f, new Uint8Array(buf));
+  const fetchedEntries = await Promise.all(
+    DIST_FILES.map(async (f) => {
+      let res: Response;
+      try {
+        const url = chrome.runtime.getURL(f);
+        res = await fetch(url);
+      } catch (err) {
+        throw new Error(
+          `Failed to fetch required extension runtime file "${f}": ${(err as Error)?.message || String(err)}`
+        );
+      }
+      if (!res.ok) {
+        throw new Error(
+          `Failed to bundle required extension runtime file "${f}": HTTP ${res.status} ${res.statusText || ''}`.trim()
+        );
+      }
+      const buf = await res.arrayBuffer();
+      return [f, new Uint8Array(buf)] as const;
+    }),
+  );
+  for (const [f, data] of fetchedEntries) {
+    files.set(f, data);
   }
 
   // 2. Build config.json

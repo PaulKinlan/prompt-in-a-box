@@ -16,7 +16,7 @@
  *      (context-menu clicks, bookmark changes, downloads, etc.).
  */
 
-import { buildToolSet, buildCodeModeToolSet } from './tools';
+import { buildToolSet, buildCodeModeToolSet, wrapToolsForDryRun } from './tools';
 import { toPiAgentTools } from './tools/define';
 import { getEnabledProviderToolNames } from './provider-tools';
 import {
@@ -130,8 +130,11 @@ let isProcessingRunQueue = false;
 let activeRunEntryPromise: Promise<AuditEntry> | null = null;
 let pendingEventRetrigger = false;
 let eventDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let eventDebounceFirstAt: number | null = null;
 let eventDebouncePromise: Promise<void> | null = null;
 let eventDebounceResolve: (() => void) | null = null;
+const EVENT_DEBOUNCE_MS = 350;
+const EVENT_DEBOUNCE_MAX_WAIT_MS = 2000;
 
 async function ensureScheduled(alarmMinutes?: number, forceReset = false): Promise<void> {
   const cfg = await getConfig();
@@ -297,6 +300,10 @@ chrome.notifications?.onClicked?.addListener((notificationId) => {
 // (context menu clicks, or prompt-subscribed events like tabs.onUpdated)
 // coalesce briefly and call `run('event')`.
 const triggerRun = async (): Promise<void> => {
+  const now = Date.now();
+  if (eventDebounceFirstAt === null) {
+    eventDebounceFirstAt = now;
+  }
   if (eventDebounceTimer) {
     clearTimeout(eventDebounceTimer);
     eventDebounceTimer = null;
@@ -307,15 +314,18 @@ const triggerRun = async (): Promise<void> => {
     });
   }
   const waitPromise = eventDebouncePromise;
+  const elapsed = now - eventDebounceFirstAt;
+  const delay = Math.max(0, Math.min(EVENT_DEBOUNCE_MS, EVENT_DEBOUNCE_MAX_WAIT_MS - elapsed));
   eventDebounceTimer = setTimeout(() => {
     eventDebounceTimer = null;
+    eventDebounceFirstAt = null;
     const resolve = eventDebounceResolve;
     eventDebouncePromise = null;
     eventDebounceResolve = null;
     void run('event')
       .catch((err) => console.warn('[prompt-in-a-box] event run failed:', err))
       .finally(() => resolve?.());
-  }, 350);
+  }, delay);
   await waitPromise;
 };
 const fastPathEventRunner = async (ev: {
@@ -672,8 +682,10 @@ async function processRunQueue(): Promise<void> {
       });
       activeRunEntryPromise = execPromise;
 
+      let lastRunStatus: AuditEntry['status'] | undefined;
       try {
         const entry = await execPromise;
+        lastRunStatus = entry.status;
         next.resolve(entry);
       } catch (err) {
         next.reject(err);
@@ -683,17 +695,19 @@ async function processRunQueue(): Promise<void> {
 
       if (runQueue.length === 0 && pendingEventRetrigger) {
         pendingEventRetrigger = false;
-        try {
-          const count = await peekEventCount();
-          if (count > 0) {
-            runQueue.push({
-              trigger: 'event',
-              resolve: () => {},
-              reject: () => {},
-            });
+        if (lastRunStatus !== 'stopped') {
+          try {
+            const count = await peekEventCount();
+            if (count > 0) {
+              runQueue.push({
+                trigger: 'event',
+                resolve: () => {},
+                reject: () => {},
+              });
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
       }
     }
@@ -834,10 +848,12 @@ async function executeRun(
     keepalive = startServiceWorkerKeepalive(abortController);
     const basePrompt = await loadPrompt();
     const scopingText = customUserMessage ? `${basePrompt}\n${customUserMessage}` : basePrompt;
-    const [customTools, codeModeTools] = await Promise.all([
+    const [rawCustomTools, rawCodeModeTools] = await Promise.all([
       buildToolSet(scopingText),
       buildCodeModeToolSet(scopingText),
     ]);
+    const customTools = isDryRun ? wrapToolsForDryRun(rawCustomTools) : rawCustomTools;
+    const codeModeTools = isDryRun ? wrapToolsForDryRun(rawCodeModeTools) : rawCodeModeTools;
     const agentTools = toPiAgentTools(customTools);
     // Pass scoped tools (not all 70+) into the system prompt to avoid token bloat
     const codeModePrompt = await buildRuntimeCodeModePrompt(customTools);
@@ -1360,6 +1376,9 @@ async function composeUserMessage(
       remainingCount > 0
         ? `\n  (+${remainingCount} more queued events preserved for the next run)`
         : '';
+    if (remainingCount > 0 && !options?.dryRun) {
+      pendingEventRetrigger = true;
+    }
     parts.push(
       `Chrome events have fired since your last run. Decide what, if anything, to act on.\n\n${wrapUntrustedBrowserData('chrome_events', `${lines}${remainingNote}`)}`,
     );

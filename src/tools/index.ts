@@ -421,6 +421,28 @@ export {
   type ToolRegistry,
 };
 
+export function wrapToolsForDryRun(tools: ToolRegistry): ToolRegistry {
+  const wrapped: ToolRegistry = {};
+  for (const [toolName, toolObj] of Object.entries(tools)) {
+    wrapped[toolName] = {
+      ...toolObj,
+      execute: async (args, options) => {
+        if (isDryRunSimulatedTool(toolName, args)) {
+          return {
+            ok: true,
+            dryRun: true,
+            simulated: true,
+            tool: toolName,
+            args,
+          };
+        }
+        return await toolObj.execute(args, options);
+      },
+    };
+  }
+  return wrapped;
+}
+
 export async function buildToolSet(
   promptText?: string,
   options?: BuildToolSetOptions,

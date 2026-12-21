@@ -10,7 +10,7 @@
 
 import {
   APIError,
-  bindFetch,
+  wrapFetch,
   composeAbortSignal,
   createApiHttpError,
   mergeHeaderRecords,
@@ -197,7 +197,7 @@ export class GoogleGenAI {
           : 'v1beta';
     this.defaultTimeout = http.timeout;
     this.defaultHeaders = http.headers ? { ...http.headers } : {};
-    this.fetchImpl = bindFetch(http.fetch);
+    this.fetchImpl = wrapFetch(http.fetch);
 
     this.models = {
       generateContentStream: (params) => this.generateContentStream(params),

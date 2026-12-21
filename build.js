@@ -566,7 +566,18 @@ async function copyAndOptimizeStaticAssets(outDir, { includeStudio, prod }) {
     writeFileSync(destPath, html, 'utf8');
   }
 
-  if (!includeStudio) {
+  if (includeStudio) {
+    const catalogSrc = resolve('src/generated-examples.json');
+    if (existsSync(catalogSrc)) {
+      const catalogDest = join(outDir, 'examples-catalog.json');
+      if (prod) {
+        const parsed = JSON.parse(readFileSync(catalogSrc, 'utf8'));
+        writeFileSync(catalogDest, JSON.stringify(parsed), 'utf8');
+      } else {
+        cpSync(catalogSrc, catalogDest);
+      }
+    }
+  } else {
     rmSync(join(outDir, 'studio.html'), { force: true });
     rmSync(join(outDir, 'studio.js'), { force: true });
     rmSync(join(outDir, 'studio.js.map'), { force: true });
@@ -736,7 +747,7 @@ async function runCli() {
 
   const sandboxEntry = 'src/sandbox.ts';
 
-  const catalog = generateExamplesCatalog();
+  generateExamplesCatalog();
   mkdirSync(outDir, { recursive: true });
   // Remove stale hashed chunks from previous builds (and stale source maps on --prod)
   rmSync(join(outDir, 'chunks'), { recursive: true, force: true });
@@ -749,9 +760,6 @@ async function runCli() {
   }
 
   await copyAndOptimizeStaticAssets(outDir, { includeStudio, prod });
-  if (includeStudio) {
-    writeFileSync(join(outDir, 'examples-catalog.json'), JSON.stringify(catalog, null, 2) + '\n', 'utf8');
-  }
 
   if (watch) {
     const manifestPlugin = {
@@ -907,9 +915,6 @@ async function runCli() {
           includeStudio: includeStudioInExamples,
           prod: examplesProd,
         });
-        if (includeStudioInExamples) {
-          writeFileSync(join(stageDir, 'examples-catalog.json'), JSON.stringify(catalog, null, 2) + '\n', 'utf8');
-        }
         assertNoSwDynamicChunkImports(stageDir);
         writeRuntimeManifest(stageDir, {
           includeStudio: includeStudioInExamples,

@@ -554,4 +554,111 @@ describe('Capabilities inference, Content Script Guard, Prompt Caching & Smart T
     assert.ok('cookies_get' in full);
     assert.ok(Object.keys(scoped).length < Object.keys(full).length * 0.6);
   });
+
+  it('caches granted permissions with onAdded/onRemoved invalidation and forwards runId to undo records', async () => {
+    const store: Record<string, unknown> = {};
+    const addedListeners: Array<() => void> = [];
+    const removedListeners: Array<() => void> = [];
+    let getAllCalls = 0;
+
+    const mockChrome = {
+      runtime: {
+        getManifest: () => ({ manifest_version: 3, name: 'Test Ext', permissions: ['storage'] }),
+        getURL: (p: string) => `chrome-extension://test-ext/${p}`,
+        sendMessage: async () => undefined,
+      },
+      permissions: {
+        getAll: async () => {
+          getAllCalls++;
+          return { permissions: ['storage', 'tabs'] };
+        },
+        contains: async ({ permissions }: { permissions: string[] }) =>
+          permissions.every((p) => p === 'storage' || p === 'tabs'),
+        onAdded: { addListener: (fn: () => void) => addedListeners.push(fn) },
+        onRemoved: { addListener: (fn: () => void) => removedListeners.push(fn) },
+      },
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: store[k] }),
+          set: async (obj: Record<string, unknown>) => Object.assign(store, obj),
+        },
+        sync: {
+          get: async (keys: string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const k of keys) {
+              if (k === 'pref') out[k] = 'old';
+            }
+            return out;
+          },
+          set: async () => undefined,
+        },
+      },
+    };
+    (globalThis as { chrome?: unknown }).chrome = mockChrome;
+
+    // Two discovery calls share the permission cache
+    const { discoverChromeApis, invokeChromeApi } = await import('../src/chrome-bridge');
+    await discoverChromeApis({ namespace: 'tabs' });
+    await discoverChromeApis({ namespace: 'tabs' });
+    assert.equal(getAllCalls, 1);
+
+    // Invalidating via onAdded forces a fresh getAll()
+    assert.ok(addedListeners.length >= 1);
+    addedListeners[0]();
+    await discoverChromeApis({ namespace: 'tabs' });
+    assert.equal(getAllCalls, 2);
+
+    // Invalidating via onRemoved also clears cache
+    assert.ok(removedListeners.length >= 1);
+    removedListeners[0]();
+    await discoverChromeApis({ namespace: 'tabs' });
+    assert.equal(getAllCalls, 3);
+
+    // runId is forwarded to action history for storage.sync.set
+    const callRes = await invokeChromeApi('storage.sync.set', [{ pref: 'new' }], {
+      dryRun: false,
+      runId: 'run-batch5-test',
+    });
+    assert.equal(callRes.ok, true);
+    const history = (store.__pib_action_history || []) as Array<{ runId: string; undo?: { kind: string } }>;
+    assert.ok(history.length >= 1);
+    assert.equal(history[0].runId, 'run-batch5-test');
+    assert.equal(history[0].undo?.kind, 'storage_sync_set');
+  });
+
+  it('returns ok: false from undoActionById when all inverse tab calls fail', async () => {
+    const store: Record<string, unknown> = {};
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: { sendMessage: async () => undefined },
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: store[k] }),
+          set: async (obj: Record<string, unknown>) => Object.assign(store, obj),
+        },
+      },
+      tabs: {
+        move: async () => {
+          throw new Error('No tab with id: 999');
+        },
+        update: async () => {
+          throw new Error('No tab with id: 999');
+        },
+      },
+    };
+
+    const { recordAction, undoActionById } = await import('../src/action-history');
+    const entry = await recordAction({
+      toolName: 'tab_move',
+      label: 'Moved missing tab',
+      runId: 'run-fail-undo',
+      undo: {
+        kind: 'tab_move',
+        previousPositions: [{ tabId: 999, windowId: 1, index: 0 }],
+      },
+    });
+    const res = await undoActionById(entry.id);
+    assert.equal(res.ok, false);
+    const history = (store.__pib_action_history || []) as Array<{ id: string; undone: boolean }>;
+    assert.equal(history.find((h) => h.id === entry.id)?.undone, false);
+  });
 });
