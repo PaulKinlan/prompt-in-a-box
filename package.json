@@ -24,14 +24,14 @@
     "icons": "node scripts/gen-icons.js"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-agent-core": "^1.11.0",
     "@earendil-works/pi-ai": "^1.10.0",
     "@earendil-works/pi-schema": "^1.10.0"
   },
   "devDependencies": {
-    "@types/chrome": "^0.3.5",
+    "@types/chrome": "^0.3.10",
     "esbuild": "^0.28.2",
-    "sharp": "^0.35.5",
-    "typescript": "^6.0.3"
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2"
   }
 }
